@@ -391,6 +391,39 @@ class LogoCleanupTest extends TestCase
         $this->assertCount(2, $this->bridge->payloadsFor('plaid_institution_logos'), 'the empty and the delete are published');
     }
 
+    /**
+     * Reconciliation (spec 141 T097). Contract §Institution logo: a trashed
+     * row is restored and rewritten "and save (one bridged publish)". A
+     * restore() followed by a save() is two publishes, the first carrying the
+     * emptied row with its old served id.
+     */
+    #[Test]
+    public function a_cleaned_up_logo_comes_back_at_the_next_check_after_relinking_in_one_publish(): void
+    {
+        $this->bridge = $this->enableRecordingBridge();
+        $item = $this->syncAddresses([]);
+        $this->scriptHealthWithLogo();
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->removeLink($item, keepData: false);
+        $this->tend();
+        $this->assertNotNull(PlaidInstitutionLogo::withTrashed()->sole()->deleted_at, 'premise: cleaned up after the last link went');
+
+        $this->secondLink();
+        $this->travel(25)->hours();
+        $this->bridge->reset();
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $row = PlaidInstitutionLogo::withTrashed()->sole();
+        $this->assertNull($row->deleted_at, 'restored');
+        $this->assertGreaterThan(0, (int) $row->byte_size);
+        $payloads = $this->bridge->payloadsFor('plaid_institution_logos');
+        $this->assertCount(1, $payloads, 'restored and rewritten in one publish');
+        $this->assertArrayHasKey('deleted_at', $payloads[0]['tableData']);
+        $this->assertNull($payloads[0]['tableData']['deleted_at']);
+        $this->assertSame($row->served_id, $payloads[0]['tableData']['served_id']);
+        $this->assertNotSame('', (string) $payloads[0]['tableData']['data']);
+    }
+
     #[Test]
     public function that_logo_is_kept_while_another_link_to_the_institution_remains(): void
     {

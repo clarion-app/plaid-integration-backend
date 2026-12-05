@@ -13,6 +13,7 @@ use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -34,10 +35,14 @@ class FetchMerchantLogoJob implements ShouldQueue, ShouldBeUnique
 
     public $uniqueFor = 120;
 
+    /** When tend queued this job (Unix seconds); carries no address. */
+    public int $queuedAt;
+
     public function __construct()
     {
         $this->timeout = (int) config('plaid-integration.logo_job_timeout', 30);
         $this->onQueue((string) config('plaid-integration.logo_queue', 'default'));
+        $this->queuedAt = Carbon::now()->getTimestamp();
     }
 
     public function uniqueId(): string
@@ -47,6 +52,14 @@ class FetchMerchantLogoJob implements ShouldQueue, ShouldBeUnique
 
     public function handle(MerchantLogoClaims $claims, LogoFetcher $fetcher, ImageVetter $vetter, LogoStore $store): void
     {
+        // The unique lock lasts uniqueFor, not until the job runs. A job that
+        // waited so long that its lock could lapse before it finishes may have
+        // a twin queued behind it, and a download behind both would wait for
+        // two fetches (FR-006). It does nothing; the next tend queues afresh.
+        if (Carbon::now()->getTimestamp() - $this->queuedAt > $this->uniqueFor - (int) $this->timeout) {
+            return;
+        }
+
         $row = $claims->nextCandidate();
         if ($row === null) {
             return;

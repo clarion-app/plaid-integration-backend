@@ -198,4 +198,40 @@ class LogoDownloadIsolationTest extends TestCase
         $this->assertSame($this->resultOf($control), $this->resultOf($lateId), 'the delayed download has the control run\'s result');
         $this->assertNoFailedJobs();
     }
+
+    /**
+     * Reconciliation (spec 141 T097). The unique lock of a queued logo job
+     * lasts uniqueFor (120 s), not until the job runs. On a worker that is
+     * behind by more than that, every tend run queues another logo job, and
+     * a download queued behind them waits for each fetch: more than one logo
+     * download (FR-006, SC-004, research R2 "at most one logo job is queued or
+     * running per node"). A job that waited too long to still hold its unique
+     * lock while it runs must therefore fetch nothing.
+     */
+    #[Test]
+    public function a_backlogged_worker_makes_at_most_one_logo_fetch_however_many_tend_runs_queued_a_job(): void
+    {
+        $this->cdn->script('/backlog-1.png', ['mode' => 'png', 'color' => [10, 20, 30]]);
+        $this->cdn->script('/backlog-2.png', ['mode' => 'png', 'color' => [40, 50, 60]]);
+        $this->cdn->script('/backlog-3.png', ['mode' => 'png', 'color' => [70, 80, 90]]);
+        $this->syncAddresses([$this->cdn->url('/backlog-1.png'), $this->cdn->url('/backlog-2.png'), $this->cdn->url('/backlog-3.png')]);
+
+        // The worker is busy elsewhere for six minutes while tend keeps running every minute.
+        for ($minute = 0; $minute < 6; $minute++) {
+            $this->travel(1)->minutes();
+            $this->tend();
+        }
+        $queued = count($this->queuedJobNames());
+        $this->assertGreaterThan(1, $queued, 'premise: the unique lock expired while the first job waited, so more were queued');
+
+        $requestsBefore = $this->cdn->requestCount();
+        for ($i = 0; $i < $queued; $i++) {
+            $this->workQueueOnce();
+        }
+
+        $this->assertSame(1, $this->cdn->requestCount() - $requestsBefore, 'a download behind this backlog waits for one logo download at most');
+        $this->assertSame([], $this->queuedJobNames());
+        $this->assertNoFailedJobs();
+        $this->assertSame(1, DB::table('plaid_merchant_logos')->where('attempts', '>', 0)->count(), 'the jobs that fetched nothing claimed nothing either');
+    }
 }

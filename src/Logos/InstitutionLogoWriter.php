@@ -93,7 +93,9 @@ class InstitutionLogoWriter
                     $row->user_id = $userId;
                     $row->institution_id = $institutionId;
                 } elseif ($row->trashed()) {
-                    $row->restore();
+                    // Not restore(): that saves (and publishes) the emptied row
+                    // first. The one save below restores and rewrites together.
+                    $row->deleted_at = null;
                 }
 
                 $row->served_id = (string) Str::uuid();
