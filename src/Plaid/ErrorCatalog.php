@@ -4,18 +4,51 @@ namespace ClarionApp\PlaidIntegration\Plaid;
 
 /**
  * What a failed download means for the link, keyed by PlaidError::$errorCode
- * (research R5, R6; plan D6). The user sees text from this fixed table only,
- * never Plaid's error_message or the transport's text.
+ * (research R5, R6; plan D6, D13). The user sees text from this fixed table
+ * only, never Plaid's error_message or the transport's text.
  *
- * US2 scope (T054): every code is transient: the link becomes `failed` and
- * the next attempt follows retry_ladder_minutes. The item-error rows
- * (needs_attention, disconnected, transactions_unavailable) arrive in T070.
+ * - OUTCOME_RETRY: transient. The link becomes `failed` and the next attempt
+ *   follows retry_ladder_minutes (T054).
+ * - OUTCOME_ATTENTION: an item error. The link becomes `needs_attention` with
+ *   the code as attention_reason; nothing is retried until it is repaired.
+ * - OUTCOME_UNAVAILABLE: the institution offers no transactions. The link
+ *   becomes `needs_attention`/`transactions_unavailable`; only removal helps.
+ * - OUTCOME_DISCONNECT: the access token no longer works. The link becomes
+ *   `disconnected`.
  */
 final class ErrorCatalog
 {
     public const OUTCOME_RETRY = 'retry';
+    public const OUTCOME_ATTENTION = 'attention';
+    public const OUTCOME_UNAVAILABLE = 'unavailable';
+    public const OUTCOME_DISCONNECT = 'disconnect';
 
-    private const MESSAGES = [
+    /** attention_reason for OUTCOME_UNAVAILABLE (data-model.md). */
+    public const REASON_TRANSACTIONS_UNAVAILABLE = 'transactions_unavailable';
+
+    public const TRANSACTIONS_UNAVAILABLE_MESSAGE = 'This institution does not provide transaction history through Plaid.';
+
+    /** Item errors that need the user (R5): code => plain sentence. */
+    private const ATTENTION = [
+        'ITEM_LOGIN_REQUIRED'     => 'Your institution needs you to sign in again. Use Repair to reconnect this link.',
+        'PENDING_DISCONNECT'      => 'Your institution is about to stop sharing data with Clarion. Use Repair to keep this link working.',
+        'PENDING_EXPIRATION'      => 'Your permission to share this institution\'s data is about to expire. Use Repair to renew it.',
+        'INVALID_CREDENTIALS'     => 'Your institution did not accept the saved sign-in details. Use Repair to sign in again.',
+        'ITEM_LOCKED'             => 'Your institution has locked this account after too many sign-in attempts. Unlock it with your institution, then use Repair.',
+        'USER_SETUP_REQUIRED'     => 'Your institution needs you to finish setting up your account on its website before Clarion can download. Then use Repair.',
+        'PASSWORD_RESET_REQUIRED' => 'Your institution needs you to reset your password. Reset it with your institution, then use Repair.',
+        'NO_ACCOUNTS'             => 'This link no longer shares any accounts with Clarion. Use Repair to choose the accounts to share.',
+        'ACCESS_NOT_GRANTED'      => 'You did not grant Clarion access to the data it needs from this institution. Use Repair to grant it.',
+    ];
+
+    private const UNAVAILABLE = ['PRODUCTS_NOT_SUPPORTED', 'PRODUCT_NOT_ENABLED'];
+
+    private const DISCONNECT = ['INVALID_ACCESS_TOKEN', 'ITEM_NOT_FOUND'];
+
+    public const DISCONNECTED_MESSAGE = 'Plaid no longer accepts this link. Remove it and link the institution again.';
+
+    /** Transient failures: code => plain sentence. */
+    private const RETRY_MESSAGES = [
         PlaidError::CODE_NETWORK      => 'Clarion could not reach Plaid. It will try again shortly.',
         PlaidError::CODE_SERVER       => 'Plaid had a temporary problem. Clarion will try again shortly.',
         PlaidError::CODE_RATE_LIMITED => 'Plaid asked Clarion to slow down. Clarion will try again shortly.',
@@ -32,13 +65,40 @@ final class ErrorCatalog
     /** @return string one of the OUTCOME_* constants */
     public static function outcome(PlaidError $error): string
     {
-        return self::OUTCOME_RETRY;
+        $code = $error->errorCode;
+
+        return match (true) {
+            array_key_exists($code, self::ATTENTION) => self::OUTCOME_ATTENTION,
+            in_array($code, self::UNAVAILABLE, true) => self::OUTCOME_UNAVAILABLE,
+            in_array($code, self::DISCONNECT, true)  => self::OUTCOME_DISCONNECT,
+            default                                  => self::OUTCOME_RETRY,
+        };
+    }
+
+    /**
+     * The attention_reason stored for a needs_attention outcome: the Plaid
+     * code, or transactions_unavailable. Null for the other outcomes.
+     */
+    public static function attentionReason(PlaidError $error): ?string
+    {
+        return match (self::outcome($error)) {
+            self::OUTCOME_ATTENTION   => $error->errorCode,
+            self::OUTCOME_UNAVAILABLE => self::REASON_TRANSACTIONS_UNAVAILABLE,
+            default                   => null,
+        };
     }
 
     /** A plain sentence for the user, at most 255 characters, from this table only. */
     public static function message(PlaidError $error): string
     {
-        return self::MESSAGES[$error->errorCode] ?? self::FALLBACK_MESSAGE;
+        $code = $error->errorCode;
+
+        return match (self::outcome($error)) {
+            self::OUTCOME_ATTENTION   => self::ATTENTION[$code],
+            self::OUTCOME_UNAVAILABLE => self::TRANSACTIONS_UNAVAILABLE_MESSAGE,
+            self::OUTCOME_DISCONNECT  => self::DISCONNECTED_MESSAGE,
+            default                   => self::RETRY_MESSAGES[$code] ?? self::FALLBACK_MESSAGE,
+        };
     }
 
     /**

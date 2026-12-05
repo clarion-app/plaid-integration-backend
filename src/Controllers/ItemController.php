@@ -94,11 +94,68 @@ class ItemController
 
     /**
      * POST /items/{id}/repaired (contracts/api.md): called after update-mode
-     * Link succeeds. T069 stub; T070 implements it.
+     * Link succeeds, with body {mode: repair|accounts} (default repair).
+     *
+     * - repair: the link must be needs_attention (not transactions_unavailable)
+     *   and not under the keys_changed overlay. It becomes active, its
+     *   attention and error fields are cleared, and a download is requested
+     *   through SyncDispatcher (which refuses needs_attention, so the status
+     *   is written first, in the same transaction).
+     * - accounts: the link must be active or failed and not under the
+     *   overlay. A download is requested; a repeat while one is queued
+     *   requests nothing more.
+     *
+     * Anything else is 409 with nothing written or queued. The rules are
+     * LinkAvailability::updateModeRefusal(), re-checked under the row lock.
      */
     public function repaired(Request $request, string $id): JsonResponse
     {
-        return response()->json([], 501);
+        $validated = $request->validate([
+            'mode' => ['nullable', 'string', 'in:repair,accounts'],
+        ]);
+        $mode = $validated['mode'] ?? LinkAvailability::MODE_REPAIR;
+
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->firstOrFail();
+        $credential = PlaidCredential::where('user_id', (string) $item->user_id)->first();
+
+        $refusal = DB::transaction(function () use ($item, $mode, $credential) {
+            $state = PlaidItemSyncState::where('plaid_item_id', $item->id)->lockForUpdate()->first();
+
+            $refusal = LinkAvailability::updateModeRefusal($item, $state, $mode, $credential);
+            if ($refusal !== null) {
+                return $refusal;
+            }
+
+            if ($mode === LinkAvailability::MODE_REPAIR) {
+                $state->status = PlaidItemSyncState::STATUS_ACTIVE;
+                $state->attention_reason = null;
+                $state->last_error_code = null;
+                $state->last_error_message = null;
+                $state->retry_count = 0;
+                $state->next_retry_at = null;
+                $state->save();
+            }
+
+            $outcome = $this->dispatcher->request((string) $item->id);
+            if (!in_array($outcome, [SyncDispatcher::QUEUED, SyncDispatcher::ALREADY_SYNCING], true)) {
+                // Cannot happen under the lock (active/failed are syncable);
+                // refuse rather than report a download that was not requested.
+                throw new \LogicException('SyncDispatcher refused a repaired link: '.$outcome);
+            }
+
+            return null;
+        });
+
+        if ($refusal !== null) {
+            return response()->json(array_filter($refusal, fn ($v) => $v !== null), 409);
+        }
+
+        $item = $item->fresh(['syncState', 'accounts']);
+        ItemStatusBroadcast::send($item);
+
+        return ItemResource::make($item)->response()->setStatusCode(200);
     }
 
     /**

@@ -4,6 +4,7 @@ namespace ClarionApp\PlaidIntegration\Http\Resources;
 
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\SyncStamps;
 use DateTimeInterface;
 use Illuminate\Http\Request;
@@ -38,14 +39,27 @@ class ItemResource extends JsonResource
 
         $status = $state?->status ?? PlaidItemSyncState::STATUS_SYNCING_HISTORY;
         $showsMessage = in_array($status, [PlaidItemSyncState::STATUS_FAILED, PlaidItemSyncState::STATUS_NEEDS_ATTENTION], true);
+        $attentionReason = $status === PlaidItemSyncState::STATUS_NEEDS_ATTENTION ? $state?->attention_reason : null;
+        $message = $showsMessage ? $state?->last_error_message : null;
+
+        // The keys_changed overlay (R1, data-model.md): computed here, never
+        // stored. A link being removed or already disconnected keeps its own
+        // status: removal works without matching keys.
+        $overlaid = !in_array($status, [PlaidItemSyncState::STATUS_REMOVING, PlaidItemSyncState::STATUS_DISCONNECTED], true)
+            && LinkAvailability::keysChanged($item);
+        if ($overlaid) {
+            $status = PlaidItemSyncState::STATUS_NEEDS_ATTENTION;
+            $attentionReason = LinkAvailability::REASON_KEYS_CHANGED;
+            $message = LinkAvailability::KEYS_CHANGED_MESSAGE;
+        }
 
         $data = [
             'id'                       => $item->id,
             'institution_name'         => $item->institution_name,
             'status'                   => $status,
             'syncing'                  => $state !== null && SyncStamps::isSyncing($state),
-            'attention_reason'         => $status === PlaidItemSyncState::STATUS_NEEDS_ATTENTION ? $state?->attention_reason : null,
-            'message'                  => $showsMessage ? $state?->last_error_message : null,
+            'attention_reason'         => $attentionReason,
+            'message'                  => $message,
             'no_transactions_reported' => $state?->update_status === self::HISTORY_COMPLETE && !$item->transactions()->exists(),
             'revoke_unconfirmed'       => (bool) ($state?->revoke_unconfirmed ?? false),
             'last_success_at'          => self::iso($state?->last_success_at),

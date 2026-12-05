@@ -155,7 +155,8 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
     }
 
     /**
-     * A failed download (T054, research R5): the link becomes `failed` with a
+     * A failed download (T054, research R5). An item error goes to
+     * recordItemError(); otherwise the link becomes `failed` with a
      * plain message from ErrorCatalog, and the next attempt is written as
      * next_retry_at from retry_ladder_minutes for the sweep to request. The
      * job never queues itself. Once the ladder is used up, next_retry_at is
@@ -164,6 +165,13 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
      */
     private function recordFailure(PlaidItemSyncState $state, PlaidError $error): void
     {
+        $outcome = ErrorCatalog::outcome($error);
+        if ($outcome !== ErrorCatalog::OUTCOME_RETRY) {
+            $this->recordItemError($state, $error, $outcome);
+
+            return;
+        }
+
         // A failure streak counts from the first failure after a success,
         // readiness poll or other state.
         $failures = $state->status === PlaidItemSyncState::STATUS_FAILED ? (int) $state->retry_count + 1 : 1;
@@ -174,6 +182,25 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
         $state->last_error_message = ErrorCatalog::message($error);
         $state->retry_count = min(255, $failures);
         $state->next_retry_at = $delay === null ? null : Carbon::now()->addMinutes($delay);
+    }
+
+    /**
+     * An item error (T070, research R5): needs_attention with the code (or
+     * transactions_unavailable) as attention_reason, or disconnected when the
+     * access token no longer works. Nothing is retried: next_retry_at is
+     * cleared and the sweep skips both states until the user repairs or
+     * removes the link. The cursor and stored rows are kept (FR-021, FR-023).
+     */
+    private function recordItemError(PlaidItemSyncState $state, PlaidError $error, string $outcome): void
+    {
+        $state->status = $outcome === ErrorCatalog::OUTCOME_DISCONNECT
+            ? PlaidItemSyncState::STATUS_DISCONNECTED
+            : PlaidItemSyncState::STATUS_NEEDS_ATTENTION;
+        $state->attention_reason = ErrorCatalog::attentionReason($error);
+        $state->last_error_code = $error->errorCode;
+        $state->last_error_message = ErrorCatalog::message($error);
+        $state->retry_count = 0;
+        $state->next_retry_at = null;
     }
 
     /**
@@ -216,6 +243,7 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
         $state->next_retry_at = null;
         $state->last_error_code = null;
         $state->last_error_message = null;
+        $state->attention_reason = null;
 
         if ($state->update_status === 'HISTORICAL_UPDATE_COMPLETE') {
             $state->status = PlaidItemSyncState::STATUS_ACTIVE;

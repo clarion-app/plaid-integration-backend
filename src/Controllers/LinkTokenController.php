@@ -6,6 +6,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
+use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -15,9 +16,10 @@ use Illuminate\Http\Request;
  * client_user_id. Plaid failures give a fixed plain message, never text from
  * Plaid or the transport.
  *
- * US1 scope (T039): new links. With item_id it makes an update-mode token for
- * the caller's own link; the state rules for repair and accounts mode
- * (409 keys_changed, transactions_unavailable, …) land in T070.
+ * Without item_id the token is for a new link. With item_id it is an
+ * update-mode token for the caller's own link (mode repair, the default, or
+ * accounts), refused with 409 by LinkAvailability::updateModeRefusal()
+ * before Plaid is called (T070).
  */
 class LinkTokenController
 {
@@ -41,15 +43,24 @@ class LinkTokenController
         }
 
         $accessToken = null;
+        $mode = $validated['mode'] ?? LinkAvailability::MODE_REPAIR;
         $itemId = $validated['item_id'] ?? null;
         if (is_string($itemId) && $itemId !== '') {
-            $item = PlaidItem::where('user_id', $userId)->where('id', $itemId)->first();
+            $item = PlaidItem::where('user_id', $userId)->where('id', $itemId)->with('syncState')->first();
             if ($item === null) {
                 return response()->json(['error' => 'not_found'], 404);
             }
+
+            // Update mode (repair or accounts): the state rules come before
+            // any Plaid call (contracts/api.md §POST /link-token).
+            $refusal = LinkAvailability::updateModeRefusal($item, $item->syncState, $mode, $credential);
+            if ($refusal !== null) {
+                return response()->json(array_filter($refusal, fn ($v) => $v !== null), 409);
+            }
+
             $accessToken = $item->secret?->access_token;
             if (!is_string($accessToken) || $accessToken === '') {
-                return response()->json(['error' => 'disconnected'], 409);
+                return response()->json(['error' => 'link_unavailable'], 409);
             }
         }
 
@@ -57,7 +68,7 @@ class LinkTokenController
             $token = $this->factory->forCredential($credential)->createLinkToken(
                 $userId,
                 $accessToken,
-                $accessToken !== null && ($validated['mode'] ?? null) === 'accounts',
+                $accessToken !== null && $mode === LinkAvailability::MODE_ACCOUNTS,
             );
         } catch (PlaidError) {
             return self::unavailable();

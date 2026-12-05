@@ -4,7 +4,7 @@ namespace ClarionApp\PlaidIntegration\Console;
 
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
-use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
+use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
@@ -66,12 +66,11 @@ class SyncPlaidItemsCommand extends Command
             $item = $state->item;
             $userId = (string) $item->user_id;
             if (!array_key_exists($userId, $fingerprints)) {
-                $credential = PlaidCredential::where('user_id', $userId)->first();
-                $fingerprints[$userId] = $credential ? KeyFingerprint::forCredential($credential) : null;
+                $fingerprints[$userId] = LinkAvailability::fingerprintOf(PlaidCredential::where('user_id', $userId)->first());
             }
 
-            if ($fingerprints[$userId] === null || $fingerprints[$userId] !== $item->key_fingerprint) {
-                continue; // keys_changed overlay (LinkAvailability): not syncable (R1)
+            if (LinkAvailability::keysChangedAgainst($item, $fingerprints[$userId])) {
+                continue; // keys_changed overlay: not syncable (R1)
             }
 
             $dispatcher->request((string) $item->id);
