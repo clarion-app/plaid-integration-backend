@@ -1,0 +1,381 @@
+<?php
+
+namespace Tests;
+
+use ClarionApp\Backend\Models\User;
+use ClarionApp\PlaidIntegration\Models\PlaidCredential;
+use ClarionApp\PlaidIntegration\PlaidIntegrationServiceProvider;
+use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Orchestra\Testbench\TestCase as BaseTestCase;
+use Tests\Support\PlaidStandInServer;
+use Tests\Support\RecordingMultiChain;
+use Tests\Support\ScriptedPlaidTransport;
+
+/**
+ * Fast-suite base class (SQLite :memory:, bridge disabled), following
+ * life-log-backend's tests/TestCase.php.
+ *
+ * No migration is ever run here. Every table is declared by hand;
+ * declarePlaidTables() must stay identical, column for column, to
+ * database/migrations/2026_12_04_000001_create_plaid_tables.php (T081 (e)).
+ */
+abstract class TestCase extends BaseTestCase
+{
+    /** Sentinels (tasks.md safety rules). Never a real secret. */
+    public const SENTINEL_SECRET = 'SENTINEL-PLAID-SECRET-137';
+    public const SENTINEL_ACCESS_TOKEN = 'access-sandbox-SENTINEL-137';
+    public const SENTINEL_CLIENT_ID = 'SENTINEL-CLIENT-ID-137';
+
+    /** @var list<PlaidStandInServer> servers to stop in tearDown */
+    private array $standIns = [];
+
+    protected function getPackageProviders($app): array
+    {
+        return [
+            PlaidIntegrationServiceProvider::class,
+        ];
+    }
+
+    protected function getEnvironmentSetUp($app): void
+    {
+        $app['config']->set('database.default', 'sqlite');
+        $app['config']->set('database.connections.sqlite', [
+            'driver'   => 'sqlite',
+            'database' => ':memory:',
+            'prefix'   => '',
+        ]);
+
+        $app['config']->set('app.key', 'base64:'.base64_encode(random_bytes(32)));
+
+        // Disable bridge by default — tests opt in via enableRecordingBridge()
+        $app['config']->set('eloquent-multichain-bridge.disabled', true);
+
+        // Session-driver api guard so actingAs() works.
+        $app['config']->set('auth.defaults.guard', 'api');
+        $app['config']->set('auth.guards.api', [
+            'driver'   => 'session',
+            'provider' => 'users',
+        ]);
+        $app['config']->set('auth.providers.users', [
+            'driver' => 'eloquent',
+            'model'  => User::class,
+        ]);
+
+        // A real database queue: sync and removal tests dispatch the job and
+        // run it with queue:work --once (tasks.md "Drive the job").
+        $app['config']->set('queue.default', 'database');
+        $app['config']->set('queue.connections.database', [
+            'driver'       => 'database',
+            'connection'   => null,
+            'table'        => 'jobs',
+            'queue'        => 'default',
+            'retry_after'  => 90,
+            'after_commit' => false,
+        ]);
+        $app['config']->set('queue.batching', [
+            'database' => 'sqlite',
+            'table'    => 'job_batches',
+        ]);
+        $app['config']->set('queue.failed', [
+            'driver'   => 'database-uuids',
+            'database' => 'sqlite',
+            'table'    => 'failed_jobs',
+        ]);
+
+        // Database cache, so Cache::lock and ShouldBeUnique locks are real rows.
+        $app['config']->set('cache.default', 'database');
+        $app['config']->set('cache.stores.database', [
+            'driver'          => 'database',
+            'connection'      => null,
+            'table'           => 'cache',
+            'lock_connection' => null,
+            'lock_table'      => 'cache_locks',
+        ]);
+    }
+
+    protected function defineEnvironment($app): void
+    {
+        if (!class_exists('App\Http\Controllers\Controller')) {
+            eval('namespace App\Http\Controllers { class Controller { } }');
+        }
+
+        // Stub multichain service (no-op by default)
+        $app->singleton('multichain', function () {
+            return new class {
+                public function __call($method, $arguments) { return null; }
+                public function publish($stream, $key, $value) { return 'stub-txid'; }
+                public function liststreams($stream) { throw new \Exception('not found'); }
+                public function create($type, $name, $private) { return null; }
+                public function subscribe($stream) { return null; }
+            };
+        });
+    }
+
+    protected function defineDatabaseMigrations(): void
+    {
+        Schema::create('users', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->string('name');
+            $table->string('email')->unique();
+            $table->timestamp('email_verified_at')->nullable();
+            $table->string('password');
+            $table->rememberToken();
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('data_stream_registries', function (Blueprint $table) {
+            $table->id();
+            $table->string('class_name')->unique();
+            $table->string('data_stream');
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('jobs', function (Blueprint $table) {
+            $table->id();
+            $table->string('queue')->index();
+            $table->longText('payload');
+            $table->unsignedTinyInteger('attempts');
+            $table->unsignedInteger('reserved_at')->nullable();
+            $table->unsignedInteger('available_at');
+            $table->unsignedInteger('created_at');
+        });
+
+        Schema::create('job_batches', function (Blueprint $table) {
+            $table->string('id')->primary();
+            $table->string('name');
+            $table->integer('total_jobs');
+            $table->integer('pending_jobs');
+            $table->integer('failed_jobs');
+            $table->longText('failed_job_ids');
+            $table->mediumText('options')->nullable();
+            $table->integer('cancelled_at')->nullable();
+            $table->integer('created_at');
+            $table->integer('finished_at')->nullable();
+        });
+
+        Schema::create('failed_jobs', function (Blueprint $table) {
+            $table->id();
+            $table->string('uuid')->unique();
+            $table->text('connection');
+            $table->text('queue');
+            $table->longText('payload');
+            $table->longText('exception');
+            $table->timestamp('failed_at')->useCurrent();
+        });
+
+        Schema::create('cache', function (Blueprint $table) {
+            $table->string('key')->primary();
+            $table->mediumText('value');
+            $table->integer('expiration');
+        });
+
+        Schema::create('cache_locks', function (Blueprint $table) {
+            $table->string('key')->primary();
+            $table->string('owner');
+            $table->integer('expiration');
+        });
+
+        $this->declarePlaidTables();
+    }
+
+    /**
+     * The six package tables, exactly per data-model.md. Keep identical to the
+     * package migration (T020); T081 diffs the two column for column.
+     */
+    protected function declarePlaidTables(): void
+    {
+        Schema::create('plaid_credentials', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id');
+            $table->string('environment', 16);
+            $table->text('client_id');
+            $table->text('secret');
+            $table->string('key_fingerprint', 64);
+            $table->string('redirect_uri', 512)->nullable();
+            $table->timestamp('secret_updated_at');
+            $table->timestamps();
+            $table->softDeletes();
+
+            $table->unique(['user_id', 'deleted_at']);
+        });
+
+        Schema::create('plaid_items', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id')->index();
+            $table->string('plaid_item_id', 64);
+            $table->string('institution_id', 64)->nullable();
+            $table->string('institution_name', 255);
+            $table->string('key_fingerprint', 64);
+            $table->timestamp('disconnected_at')->nullable();
+            $table->timestamps();
+            $table->softDeletes();
+
+            $table->unique(['user_id', 'plaid_item_id']);
+        });
+
+        Schema::create('plaid_item_secrets', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_item_id')->unique();
+            $table->uuid('user_id');
+            $table->text('access_token');
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('plaid_item_sync_states', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_item_id')->unique();
+            $table->uuid('user_id');
+            $table->string('status', 24);
+            $table->string('attention_reason', 48)->nullable();
+            $table->text('cursor')->nullable();
+            $table->string('update_status', 48)->nullable();
+            $table->timestamp('last_success_at')->nullable();
+            $table->timestamp('last_attempt_at')->nullable();
+            $table->string('last_error_code', 64)->nullable();
+            $table->string('last_error_message', 255)->nullable();
+            $table->unsignedTinyInteger('retry_count')->default(0);
+            $table->timestamp('next_retry_at')->nullable()->index();
+            $table->timestamp('readiness_deadline')->nullable();
+            $table->timestamp('sync_requested_at')->nullable();
+            $table->timestamp('sync_started_at')->nullable();
+            $table->timestamp('sync_heartbeat_at')->nullable();
+            $table->timestamp('sync_finished_at')->nullable();
+            $table->timestamp('removal_requested_at')->nullable();
+            $table->boolean('removal_keep_data')->nullable();
+            $table->boolean('revoke_unconfirmed')->default(false);
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('plaid_accounts', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id')->index();
+            $table->uuid('plaid_item_id')->index();
+            $table->string('plaid_account_id', 64);
+            $table->string('name', 255);
+            $table->string('official_name', 255)->nullable();
+            $table->string('mask', 16)->nullable();
+            $table->string('type', 32);
+            $table->string('subtype', 48)->nullable();
+            $table->string('currency_code', 16)->nullable();
+            $table->boolean('currency_is_official');
+            $table->decimal('current_balance', 19, 4)->nullable();
+            $table->decimal('available_balance', 19, 4)->nullable();
+            $table->timestamp('balance_updated_at')->nullable();
+            $table->timestamp('closed_at')->nullable();
+            $table->timestamps();
+            $table->softDeletes();
+
+            $table->unique(['user_id', 'plaid_account_id']);
+        });
+
+        Schema::create('plaid_transactions', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id');
+            $table->uuid('plaid_account_id');
+            $table->string('plaid_transaction_id', 64);
+            $table->string('pending_transaction_id', 64)->nullable();
+            $table->date('date');
+            $table->date('authorized_date')->nullable();
+            $table->string('name', 512);
+            $table->string('merchant_name', 255)->nullable();
+            $table->decimal('amount', 19, 4);
+            $table->string('currency_code', 16)->nullable();
+            $table->boolean('currency_is_official');
+            $table->string('category_primary', 128)->nullable();
+            $table->string('category_detailed', 128)->nullable();
+            $table->boolean('pending');
+            $table->timestamps();
+            $table->softDeletes();
+
+            $table->unique(['user_id', 'plaid_transaction_id']);
+            $table->index(['user_id', 'date']);
+            $table->index(['plaid_account_id', 'date']);
+        });
+    }
+
+    /**
+     * Turn the bridge on with a recording spy in place of MultiChain.
+     *
+     * The bridged models name their own $stream, so no data_stream_registries
+     * row is needed.
+     */
+    public function enableRecordingBridge(): RecordingMultiChain
+    {
+        $spy = new RecordingMultiChain();
+        $this->app->singleton('multichain', fn () => $spy);
+        // The facade caches the resolved instance.
+        \ClarionApp\MultiChain\Facades\MultiChain::clearResolvedInstance('multichain');
+        config(['eloquent-multichain-bridge.disabled' => false]);
+
+        return $spy;
+    }
+
+    protected function makeUser(array $attributes = []): User
+    {
+        return User::forceCreate($attributes + [
+            'id'       => (string) Str::uuid(),
+            'name'     => 'Test User '.Str::random(6),
+            'email'    => Str::random(10).'@example.test',
+            'password' => 'not-a-real-hash',
+        ]);
+    }
+
+    /**
+     * Script Plaid's HTTP responses (PlaidResponses builders, Throwables or
+     * callables) and bind the transport's Guzzle client into the container.
+     * The real PlaidClient still runs.
+     */
+    protected function scriptPlaid(array $responses = []): ScriptedPlaidTransport
+    {
+        $transport = ScriptedPlaidTransport::make();
+        foreach ($responses as $response) {
+            $transport->push($response);
+        }
+        $transport->bind($this->app);
+
+        return $transport;
+    }
+
+    /** Store the sentinel keys as $user's Plaid credentials. */
+    protected function sentinelCredentials(User $user, string $environment = 'sandbox', ?string $redirectUri = null): PlaidCredential
+    {
+        $credential = new PlaidCredential();
+        $credential->forceFill([
+            'user_id'           => $user->id,
+            'environment'       => $environment,
+            'client_id'         => self::SENTINEL_CLIENT_ID,
+            'secret'            => self::SENTINEL_SECRET,
+            'key_fingerprint'   => KeyFingerprint::of($environment, self::SENTINEL_CLIENT_ID),
+            'redirect_uri'      => $redirectUri,
+            'secret_updated_at' => now(),
+        ])->save();
+
+        return $credential->fresh();
+    }
+
+    /** Start the php -S stand-in Plaid server; it is stopped in tearDown. */
+    protected function startPlaidStandIn(): PlaidStandInServer
+    {
+        $server = PlaidStandInServer::start();
+        $this->standIns[] = $server;
+
+        return $server;
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->standIns as $server) {
+            $server->stop();
+        }
+        $this->standIns = [];
+
+        parent::tearDown();
+    }
+}

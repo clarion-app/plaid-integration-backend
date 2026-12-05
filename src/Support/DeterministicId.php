@@ -1,0 +1,30 @@
+<?php
+
+namespace ClarionApp\PlaidIntegration\Support;
+
+use Ramsey\Uuid\Uuid;
+
+/**
+ * Deterministic UUIDv5 ids for accounts and transactions (research R3).
+ *
+ * If a database transaction rolls back after some rows were already published
+ * to the bridge, the retry republishes the same ids, which peers apply as
+ * UPDATEs instead of inserting duplicates. The name hashed is
+ * "{userId}:{plaidId}" (data-model.md).
+ */
+final class DeterministicId
+{
+    /** Fixed namespaces. Never change them: every stored id depends on them. */
+    public const TRANSACTION_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-137000000001';
+    public const ACCOUNT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-137000000002';
+
+    public static function transaction(string $userId, string $plaidTransactionId): string
+    {
+        return Uuid::uuid5(self::TRANSACTION_NAMESPACE, $userId.':'.$plaidTransactionId)->toString();
+    }
+
+    public static function account(string $userId, string $plaidAccountId): string
+    {
+        return Uuid::uuid5(self::ACCOUNT_NAMESPACE, $userId.':'.$plaidAccountId)->toString();
+    }
+}
