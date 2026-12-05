@@ -281,6 +281,7 @@ final class PlaidResponses
         ?string $categoryPrimary = 'FOOD_AND_DRINK',
         ?string $categoryDetailed = 'FOOD_AND_DRINK_COFFEE',
         array $detail = [],
+        ?string $logoUrl = null,
     ): array {
         $entry = [
             'transaction_id'           => $transactionId,
@@ -295,7 +296,7 @@ final class PlaidResponses
             'name'                     => $name,
             'merchant_name'            => $merchantName,
             'merchant_entity_id'       => null,
-            'logo_url'                 => null,
+            'logo_url'                 => $logoUrl,
             'website'                  => null,
             'payment_channel'          => 'in store',
             'pending'                  => $pending,

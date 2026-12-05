@@ -164,4 +164,22 @@ trait LinksInstitutions
     {
         return \Illuminate\Support\Facades\Artisan::call('plaid:check-health');
     }
+
+    /**
+     * Let logo work run for $minutes of simulated time: each step moves the
+     * clock on by $stepMinutes, runs `plaid:tend-logos`, and, when it queued a
+     * logo job, lets a real worker take the queue until it is empty (a few
+     * jobs at most). Nothing is called directly: only the command and the queue.
+     */
+    protected function runLogoWork(int $minutes, int $stepMinutes = 1): void
+    {
+        for ($elapsed = 0; $elapsed < $minutes; $elapsed += $stepMinutes) {
+            $this->travel($stepMinutes)->minutes();
+            \Illuminate\Support\Facades\Artisan::call('plaid:tend-logos');
+
+            for ($i = 0; $i < 5 && \Illuminate\Support\Facades\DB::table('jobs')->count() > 0; $i++) {
+                $this->workQueueOnce();
+            }
+        }
+    }
 }

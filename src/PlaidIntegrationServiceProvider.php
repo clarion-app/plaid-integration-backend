@@ -6,6 +6,7 @@ use ClarionApp\Backend\ClarionPackageServiceProvider;
 use ClarionApp\PlaidIntegration\Assistant\AssistantOffering;
 use ClarionApp\PlaidIntegration\Console\CheckPlaidHealthCommand;
 use ClarionApp\PlaidIntegration\Console\SyncPlaidItemsCommand;
+use ClarionApp\PlaidIntegration\Console\TendPlaidLogosCommand;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use Illuminate\Console\Scheduling\Schedule;
 use Dedoc\Scramble\Scramble;
@@ -37,7 +38,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([SyncPlaidItemsCommand::class, CheckPlaidHealthCommand::class]);
+            $this->commands([SyncPlaidItemsCommand::class, CheckPlaidHealthCommand::class, TendPlaidLogosCommand::class]);
         }
 
         $this->scheduleSweep();

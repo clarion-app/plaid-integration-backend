@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\RealDatabase\Concerns\RunsLogoJobs;
 
 /**
  * Text and blob bounds of the logo tables on the production engine (data-model
@@ -23,7 +24,22 @@ use PHPUnit\Framework\Attributes\Test;
 #[Group('real-db')]
 class LogoLengthTest extends RealDatabaseTestCase
 {
-    protected array $seedTables = ['plaid_merchant_logos', 'plaid_logo_images', 'plaid_institution_logos', 'jobs', 'failed_jobs'];
+    use RunsLogoJobs;
+
+    protected array $seedTables = ['plaid_merchant_logos', 'plaid_logo_images', 'plaid_institution_logos', 'plaid_transactions', 'jobs', 'failed_jobs'];
+
+    protected function defineEnvironment($app): void
+    {
+        parent::defineEnvironment($app);
+        $this->configureLogoQueue($app);
+    }
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->createLogoQueueTables();
+    }
 
     private function merchant(string $url, array $attributes = []): PlaidMerchantLogo
     {
@@ -137,5 +153,102 @@ class LogoLengthTest extends RealDatabaseTestCase
         $this->assertSame(262144, (int) $row->n, 'a plain BLOB would have refused the write');
         $this->assertSame(hash('sha256', $bytes), $row->h);
         $this->assertSame(hash('sha256', $bytes), hash('sha256', (string) PlaidLogoImage::findOrFail($image->id)->data));
+    }
+
+    // ---------------------------------------------------------------- through the job (T040)
+
+    #[Test]
+    public function a_512_character_multibyte_address_is_stored_whole_and_fetched_by_the_real_job(): void
+    {
+        $this->assertReady();
+        $cdn = $this->startCdn();
+
+        $url = 'https://logos.stand-in.test/'.str_repeat('é', 484);
+        $this->assertSame(512, mb_strlen($url, 'UTF-8'), 'premise: 512 characters');
+        $this->peerTransaction((string) Str::uuid(), $url);
+
+        for ($i = 0; $i < 3; $i++) {
+            $this->tendAndWork();
+        }
+
+        $row = DB::table('plaid_merchant_logos')->first();
+        $this->assertNotNull($row, 'discovery made a row for the 512-character address');
+        $this->assertSame($url, $row->url, 'the address is stored whole, never cut');
+        $this->assertSame('stored', $row->status, 'and the job fetched it');
+        $this->assertSame(1, $cdn->requestCount());
+        $this->assertSame(0, DB::table('failed_jobs')->count());
+    }
+
+    #[Test]
+    public function every_failure_code_the_real_job_writes_fits_its_column_under_strict_mode(): void
+    {
+        $this->assertReady();
+        config(['plaid-integration.logo_fetch_seconds' => 2, 'plaid-integration.logo_connect_seconds' => 1]);
+        $cdn = $this->startCdn(['private.stand-in.test' => ['10.0.0.5'], 'gone.stand-in.test' => []]);
+        $host = 'logos.stand-in.test';
+
+        $cdn->script('/s404', ['mode' => 'status', 'status' => 404]);
+        $cdn->script('/s410', ['mode' => 'status', 'status' => 410]);
+        $cdn->script('/s429', ['mode' => 'status', 'status' => 429]);
+        $cdn->script('/s599', ['mode' => 'status', 'status' => 599]);
+        $cdn->script('/s403', ['mode' => 'status', 'status' => 403]);
+        $cdn->script('/svg', ['mode' => 'svg']);
+        $cdn->script('/html', ['mode' => 'html']);
+        $cdn->script('/gzip', ['mode' => 'gzip']);
+        $cdn->script('/corrupt', ['mode' => 'corrupt']);
+        $cdn->script('/bigdim', ['mode' => 'big_dimensions']);
+        $cdn->script('/big', ['mode' => 'oversized_with_length']);
+        $cdn->script('/slow', ['mode' => 'sleep_past_timeout', 'seconds' => 8]);
+        $cdn->script('/private', ['mode' => 'redirect', 'location' => 'https://private.stand-in.test/x.png']);
+        $cdn->script('/r1', ['mode' => 'redirect', 'location' => "https://{$host}/r2"]);
+        $cdn->script('/r2', ['mode' => 'redirect', 'location' => "https://{$host}/r3"]);
+        $cdn->script('/r3', ['mode' => 'redirect', 'location' => "https://{$host}/r4"]);
+        $cdn->script('/r4', ['mode' => 'redirect', 'location' => "https://{$host}/r5"]);
+
+        $expected = [
+            "https://{$host}/s404"    => ['refused', 'not_found', 404],
+            "https://{$host}/s410"    => ['refused', 'not_found', 410],
+            "https://{$host}/s429"    => ['retrying', 'http_error', 429],
+            "https://{$host}/s599"    => ['retrying', 'http_error', 599],
+            "https://{$host}/s403"    => ['refused', 'http_error', 403],
+            "https://{$host}/svg"     => ['refused', 'unsupported_format', null],
+            "https://{$host}/html"    => ['refused', 'unsupported_format', null],
+            "https://{$host}/gzip"    => ['refused', 'not_an_image', null],
+            "https://{$host}/corrupt" => ['refused', 'corrupt', null],
+            "https://{$host}/bigdim"  => ['refused', 'too_large_dimensions', null],
+            "https://{$host}/big"     => ['refused', 'too_large', null],
+            "https://{$host}/slow"    => ['retrying', 'timeout', null],
+            "https://{$host}/private" => ['refused', 'redirect_refused', null],
+            "https://{$host}/r1"      => ['refused', 'too_many_redirects', null],
+            'https://127.0.0.1/x'     => ['refused', 'address_refused', null],
+            'https://untrusted.stand-in.test/tls' => ['retrying', 'tls_failed', null],
+            'https://gone.stand-in.test/nowhere'  => ['retrying', 'unreachable', null],
+        ];
+
+        $userId = (string) Str::uuid();
+        foreach (array_keys($expected) as $address) {
+            $this->peerTransaction($userId, $address);
+        }
+
+        for ($i = 0; $i < count($expected) + 3; $i++) {
+            $this->travel(1)->minutes();
+            $this->tendAndWork();
+        }
+
+        foreach ($expected as $address => [$status, $failure, $http]) {
+            $row = DB::table('plaid_merchant_logos')->where('url', $address)->first();
+            $this->assertNotNull($row, "a row for {$address}");
+            $this->assertSame($status, $row->status, $address);
+            $this->assertSame($failure, $row->failure, $address);
+            $this->assertSame($http, $row->http_status === null ? null : (int) $row->http_status, $address);
+            $this->assertLessThanOrEqual(32, strlen((string) $row->failure));
+        }
+        $this->assertSame(0, DB::table('failed_jobs')->count(), 'strict mode refused no write: no job failed');
+
+        // `gave_up` is written by the command itself.
+        $this->merchant('https://logos.stand-in.test/exhausted', ['status' => 'retrying', 'attempts' => 5, 'failure' => 'timeout', 'next_attempt_at' => now()->subHour(), 'last_attempt_at' => now()->subDay()]);
+        $this->peerTransaction($userId, 'https://logos.stand-in.test/exhausted');
+        $this->tendAndWork();
+        $this->assertSame('gave_up', DB::table('plaid_merchant_logos')->where('url', 'https://logos.stand-in.test/exhausted')->value('failure'));
     }
 }

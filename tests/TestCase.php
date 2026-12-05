@@ -13,7 +13,12 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Orchestra\Testbench\TestCase as BaseTestCase;
+use ClarionApp\PlaidIntegration\Logos\HostResolver;
+use ClarionApp\PlaidIntegration\Logos\LogoHttp;
+use Tests\Support\FixedHostResolver;
+use Tests\Support\LogoStandInServer;
 use Tests\Support\PlaidStandInServer;
+use Tests\Support\StandInLogoHttp;
 use Tests\Support\RecordingBroadcaster;
 use Tests\Support\RecordingMultiChain;
 use Tests\Support\ScriptedPlaidTransport;
@@ -37,6 +42,23 @@ abstract class TestCase extends BaseTestCase
 
     /** @var list<PlaidStandInServer> servers to stop in tearDown */
     private array $standIns = [];
+
+    /** @var list<LogoStandInServer> logo stand-ins to destroy in tearDown */
+    private array $logoStandIns = [];
+
+    /** The seams bindLogoStandIn() put in the container. */
+    protected ?FixedHostResolver $logoResolver = null;
+    protected ?StandInLogoHttp $logoHttp = null;
+
+    /** Public addresses the stand-in hosts resolve to by default (never contacted: CONNECT_TO moves the socket). */
+    public const LOGO_PUBLIC_HOSTS = [
+        'logos.stand-in.test'      => ['93.184.215.14'],
+        'redirect.stand-in.test'   => ['93.184.215.15'],
+        'untrusted.stand-in.test'  => ['93.184.215.16'],
+        'other.stand-in.test'      => ['93.184.215.17'],
+        'third.stand-in.test'      => ['93.184.215.18'],
+        'fourth.stand-in.test'     => ['93.184.215.19'],
+    ];
 
     protected function getPackageProviders($app): array
     {
@@ -584,12 +606,45 @@ abstract class TestCase extends BaseTestCase
         return $server;
     }
 
+    /** Start the TLS logo stand-in; it is destroyed in tearDown. */
+    protected function startLogoStandIn(): LogoStandInServer
+    {
+        $server = LogoStandInServer::start();
+        $this->logoStandIns[] = $server;
+
+        return $server;
+    }
+
+    /**
+     * Bind the two logo seams and nothing else: HostResolver to a
+     * FixedHostResolver (the stand-in hosts resolve to public addresses unless
+     * $hostMap says otherwise) and LogoHttp to a StandInLogoHttp that sends
+     * the socket to $server. AddressPolicy is never bound or changed.
+     *
+     * @param array<string, list<string>> $hostMap overrides over LOGO_PUBLIC_HOSTS
+     */
+    protected function bindLogoStandIn(LogoStandInServer $server, array $hostMap = []): FixedHostResolver
+    {
+        $this->logoResolver = new FixedHostResolver(array_replace(self::LOGO_PUBLIC_HOSTS, $hostMap));
+        $this->logoHttp = new StandInLogoHttp($server->port, $server->caPath());
+
+        $this->app->instance(HostResolver::class, $this->logoResolver);
+        $this->app->instance(LogoHttp::class, $this->logoHttp);
+
+        return $this->logoResolver;
+    }
+
     protected function tearDown(): void
     {
         foreach ($this->standIns as $server) {
             $server->stop();
         }
         $this->standIns = [];
+
+        foreach ($this->logoStandIns as $server) {
+            $server->destroy();
+        }
+        $this->logoStandIns = [];
 
         parent::tearDown();
     }

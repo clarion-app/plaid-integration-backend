@@ -64,6 +64,44 @@ class HealthScheduleTest extends TestCase
         $this->assertFalse($event->runInBackground, 'the sweep still runs in the foreground');
     }
 
+    #[Test]
+    public function the_logo_tend_command_runs_every_minute_in_the_foreground_with_an_explicit_five_minute_mutex_after_the_health_command(): void
+    {
+        $tend = $this->indexOf('plaid:tend-logos');
+        $health = $this->indexOf('plaid:check-health');
+        $sweep = $this->indexOf('plaid:sync-items');
+
+        $this->assertNotNull($tend, 'plaid:tend-logos is scheduled');
+        $this->assertNotNull($health);
+        $this->assertNotNull($sweep);
+        $this->assertGreaterThan($health, $tend, 'the logo command is registered after the health command');
+        $this->assertGreaterThan($sweep, $tend);
+
+        $event = $this->events()[$tend];
+        $this->assertSame('* * * * *', $event->expression);
+        $this->assertTrue($event->withoutOverlapping, 'it never overlaps itself');
+        $this->assertSame(5, $event->expiresAt, 'the mutex expires in logo_tend_mutex_minutes, not the 24-hour default');
+        $this->assertSame((int) config('plaid-integration.logo_tend_mutex_minutes'), $event->expiresAt);
+        $this->assertFalse($event->runInBackground, 'it makes no network call, so it runs in the foreground');
+    }
+
+    #[Test]
+    public function the_sweep_and_the_health_command_are_unchanged_by_the_logo_command(): void
+    {
+        $sweep = $this->events()[$this->indexOf('plaid:sync-items')];
+        $this->assertSame('* * * * *', $sweep->expression);
+        $this->assertSame((int) config('plaid-integration.sweep_mutex_minutes'), $sweep->expiresAt);
+        $this->assertFalse($sweep->runInBackground);
+
+        $health = $this->events()[$this->indexOf('plaid:check-health')];
+        $this->assertSame('*/5 * * * *', $health->expression);
+        $this->assertSame(10, $health->expiresAt);
+        $this->assertTrue($health->runInBackground);
+
+        $tendEvents = array_filter($this->events(), fn (Event $e) => str_contains((string) $e->command, ' plaid:tend-logos'));
+        $this->assertCount(1, $tendEvents, 'the logo command is scheduled exactly once');
+    }
+
     /** @return array<string, array{0: string, 1: mixed}> */
     public static function badSettings(): array
     {
