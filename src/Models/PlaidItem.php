@@ -29,10 +29,21 @@ class PlaidItem extends Model
         'institution_name',
         'key_fingerprint',
         'disconnected_at',
+        'consent_expires_at',
+        'bank_last_success_at',
+        'bank_last_failure_at',
+        'health_checked_at',
+        'health_problem',
+        'repaired_at',
     ];
 
     protected $casts = [
-        'disconnected_at' => 'datetime',
+        'disconnected_at'      => 'datetime',
+        'consent_expires_at'   => 'datetime',
+        'bank_last_success_at' => 'datetime',
+        'bank_last_failure_at' => 'datetime',
+        'health_checked_at'    => 'datetime',
+        'repaired_at'          => 'datetime',
     ];
 
     protected function textBounds(): array
@@ -41,7 +52,29 @@ class PlaidItem extends Model
             'plaid_item_id'    => 64,
             'institution_id'   => 64,
             'institution_name' => 255,
+            'health_problem'   => 255,
         ];
+    }
+
+    /**
+     * The owner's institution details for this link: the loaded `institution`
+     * relation when set, otherwise the row for this user and institution id.
+     * Always scoped to the owner; null when the link has no institution id.
+     */
+    public function institutionRecord(): ?PlaidInstitution
+    {
+        if ($this->relationLoaded('institution')) {
+            return $this->getRelation('institution');
+        }
+
+        if ($this->institution_id === null) {
+            return null;
+        }
+
+        return PlaidInstitution::query()
+            ->where('user_id', $this->user_id)
+            ->where('institution_id', $this->institution_id)
+            ->first();
     }
 
     public function secret(): HasOne

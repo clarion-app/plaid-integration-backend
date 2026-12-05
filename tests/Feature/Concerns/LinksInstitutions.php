@@ -132,4 +132,36 @@ trait LinksInstitutions
             ->where('plaid_item_id', $itemId)
             ->update(['detail_backfill' => 'pending', 'detail_backfill_started_at' => null]);
     }
+
+    /**
+     * Put one link in the state it has when it predates connection health: the
+     * migration adds the six health columns with `ADD COLUMN`, which gives every
+     * existing row NULL in each (ConnectionHealthMigrationTest asserts that on
+     * the real engine), and no poll row exists for it. With
+     * $nullInstitutionId the link also lacks an institution id, as a link made
+     * before Link reported one does.
+     */
+    protected function predateHealth(string $itemId, bool $nullInstitutionId = false): void
+    {
+        $columns = [
+            'consent_expires_at'   => null,
+            'bank_last_success_at' => null,
+            'bank_last_failure_at' => null,
+            'health_checked_at'    => null,
+            'health_problem'       => null,
+            'repaired_at'          => null,
+        ];
+        if ($nullInstitutionId) {
+            $columns['institution_id'] = null;
+        }
+
+        \Illuminate\Support\Facades\DB::table('plaid_items')->where('id', $itemId)->update($columns);
+        \Illuminate\Support\Facades\DB::table('plaid_item_health_polls')->where('plaid_item_id', $itemId)->delete();
+    }
+
+    /** Run `plaid:check-health` through Artisan and return its exit code. */
+    protected function runHealthCheck(): int
+    {
+        return \Illuminate\Support\Facades\Artisan::call('plaid:check-health');
+    }
 }

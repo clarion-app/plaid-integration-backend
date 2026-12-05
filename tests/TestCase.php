@@ -25,7 +25,8 @@ use Tests\Support\ScriptedPlaidTransport;
  * No migration is ever run here. Every table is declared by hand;
  * declarePlaidTables() must stay identical, column for column, to
  * database/migrations/2026_12_04_000001_create_plaid_tables.php plus
- * database/migrations/2026_12_05_000001_add_transaction_detail.php.
+ * database/migrations/2026_12_05_000001_add_transaction_detail.php plus
+ * database/migrations/2026_12_06_000001_add_connection_health.php.
  */
 abstract class TestCase extends BaseTestCase
 {
@@ -189,9 +190,9 @@ abstract class TestCase extends BaseTestCase
     }
 
     /**
-     * The six package tables, exactly per data-model.md. Keep identical to the
-     * two package migrations (create_plaid_tables and add_transaction_detail),
-     * columns, indexes and defaults.
+     * The package tables, exactly per data-model.md. Keep identical to the
+     * three package migrations (create_plaid_tables, add_transaction_detail
+     * and add_connection_health), columns, indexes and defaults.
      */
     protected function declarePlaidTables(): void
     {
@@ -218,10 +219,57 @@ abstract class TestCase extends BaseTestCase
             $table->string('institution_name', 255);
             $table->string('key_fingerprint', 64);
             $table->timestamp('disconnected_at')->nullable();
+            $table->dateTime('consent_expires_at')->nullable();
+            $table->dateTime('bank_last_success_at')->nullable();
+            $table->dateTime('bank_last_failure_at')->nullable();
+            $table->timestamp('health_checked_at')->nullable();
+            $table->string('health_problem', 255)->nullable();
+            $table->timestamp('repaired_at')->nullable();
             $table->timestamps();
             $table->softDeletes();
 
             $table->unique(['user_id', 'plaid_item_id']);
+        });
+
+        Schema::create('plaid_institutions', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id');
+            $table->string('institution_id', 64);
+            $table->string('name', 255)->nullable();
+            $table->string('website', 512)->nullable();
+            $table->boolean('oauth')->nullable();
+            $table->string('health', 16)->nullable();
+            $table->timestamp('health_checked_at')->nullable();
+            $table->timestamps();
+            $table->softDeletes();
+
+            $table->unique(['user_id', 'institution_id']);
+        });
+
+        Schema::create('plaid_item_health_polls', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_item_id')->unique();
+            $table->uuid('user_id');
+            $table->timestamp('next_check_at')->nullable()->index();
+            $table->timestamp('last_attempt_at')->nullable();
+            $table->timestamp('recheck_due_at')->nullable();
+            $table->timestamp('last_recheck_at')->nullable();
+            $table->string('last_error_code', 64)->nullable();
+            $table->unsignedTinyInteger('consecutive_failures')->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('plaid_institution_polls', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id');
+            $table->string('institution_id', 64);
+            $table->timestamp('next_check_at')->nullable();
+            $table->timestamp('last_attempt_at')->nullable();
+            $table->string('last_error_code', 64)->nullable();
+            $table->unsignedTinyInteger('consecutive_failures')->default(0);
+            $table->timestamps();
+
+            $table->unique(['user_id', 'institution_id']);
         });
 
         Schema::create('plaid_item_secrets', function (Blueprint $table) {

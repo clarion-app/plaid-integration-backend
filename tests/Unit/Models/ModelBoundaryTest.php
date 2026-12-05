@@ -5,11 +5,17 @@ namespace Tests\Unit\Models;
 use ClarionApp\EloquentMultiChainBridge\EloquentMultiChainBridge;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
+use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
+use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
+use ClarionApp\PlaidIntegration\Models\PlaidInstitutionPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Test;
@@ -37,7 +43,7 @@ class ModelBoundaryTest extends TestCase
             $this->assertNotContains(
                 EloquentMultiChainBridge::class,
                 class_uses_recursive($unbridged),
-                "{$unbridged} must never be bridged (constitution §III)"
+                "{$unbridged} must never be bridged"
             );
         }
     }
@@ -295,6 +301,204 @@ class ModelBoundaryTest extends TestCase
         $this->assertArrayNotHasKey('detail_backfill', $state->toArray());
         $this->assertArrayNotHasKey('detail_backfill_started_at', $state->toArray());
         $this->assertArrayNotHasKey('cursor', $state->toArray());
+    }
+
+    private const HEALTH_COLUMNS = [
+        'consent_expires_at', 'bank_last_success_at', 'bank_last_failure_at',
+        'health_checked_at', 'health_problem', 'repaired_at',
+    ];
+
+    #[Test]
+    public function the_six_connection_health_columns_are_fillable_on_an_item(): void
+    {
+        $fillable = (new PlaidItem())->getFillable();
+
+        foreach (self::HEALTH_COLUMNS as $column) {
+            $this->assertContains($column, $fillable, "{$column} must be fillable");
+        }
+    }
+
+    #[Test]
+    public function the_five_health_instants_on_an_item_read_as_datetimes(): void
+    {
+        $item = new PlaidItem();
+        $item->setRawAttributes([
+            'consent_expires_at'   => '2027-03-01 12:00:00',
+            'bank_last_success_at' => '2026-12-05 08:00:00',
+            'bank_last_failure_at' => '2026-12-04 20:30:00',
+            'health_checked_at'    => '2026-12-06 09:00:00',
+            'repaired_at'          => '2026-12-06 09:30:00',
+        ], true);
+
+        foreach (['consent_expires_at', 'bank_last_success_at', 'bank_last_failure_at', 'health_checked_at', 'repaired_at'] as $column) {
+            $this->assertInstanceOf(\Carbon\CarbonInterface::class, $item->{$column}, "{$column} reads as a date");
+        }
+        $this->assertSame('2027-03-01 12:00:00', $item->consent_expires_at->format('Y-m-d H:i:s'));
+    }
+
+    #[Test]
+    public function an_item_cuts_a_long_health_problem_to_255_characters(): void
+    {
+        $bounds = (new \ReflectionMethod(PlaidItem::class, 'textBounds'))->invoke(new PlaidItem());
+        $this->assertSame(255, $bounds['health_problem'] ?? null);
+
+        $item = new PlaidItem();
+        $item->health_problem = str_repeat('é', 300);
+
+        $this->assertSame(255, mb_strlen((string) $item->health_problem, 'UTF-8'));
+    }
+
+    #[Test]
+    public function an_items_institution_record_is_the_owners_own_row(): void
+    {
+        $owner = $this->makeUser();
+        $other = $this->makeUser();
+
+        $mine = $this->saveInstitution($owner->id, 'ins_shared_1', 'Mine');
+        $theirs = $this->saveInstitution($other->id, 'ins_shared_1', 'Theirs');
+
+        $item = new PlaidItem();
+        $item->forceFill(['user_id' => $owner->id, 'institution_id' => 'ins_shared_1']);
+
+        $record = $item->institutionRecord();
+        $this->assertNotNull($record, 'the owner has a row for this institution');
+        $this->assertSame($mine->id, $record->id);
+        $this->assertSame('Mine', $record->name);
+        $this->assertNotSame($theirs->id, $record->id, 'never another user\'s row for the same institution id');
+
+        $stranger = new PlaidItem();
+        $stranger->forceFill(['user_id' => $this->makeUser()->id, 'institution_id' => 'ins_shared_1']);
+        $this->assertNull($stranger->institutionRecord(), 'a user with no row of their own gets none');
+    }
+
+    #[Test]
+    public function an_item_without_an_institution_id_has_no_institution_record(): void
+    {
+        $owner = $this->makeUser();
+        $this->saveInstitution($owner->id, 'ins_shared_1', 'Mine');
+
+        $item = new PlaidItem();
+        $item->forceFill(['user_id' => $owner->id, 'institution_id' => null]);
+
+        $this->assertNull($item->institutionRecord());
+    }
+
+    #[Test]
+    public function the_institution_model_is_bridged_uuid_keyed_and_soft_deleted(): void
+    {
+        $uses = class_uses_recursive(PlaidInstitution::class);
+
+        $this->assertContains(EloquentMultiChainBridge::class, $uses, 'institution facts are bridged');
+        $this->assertContains(HasUuids::class, $uses);
+        $this->assertContains(SoftDeletes::class, $uses);
+        $this->assertContains(CutsPlaidText::class, $uses);
+        $this->assertSame('plaid_institutions', $this->streamOf(new PlaidInstitution()));
+    }
+
+    #[Test]
+    public function the_institution_model_bounds_its_text_and_casts_its_values(): void
+    {
+        $bounds = (new \ReflectionMethod(PlaidInstitution::class, 'textBounds'))->invoke(new PlaidInstitution());
+        $this->assertSame(['institution_id' => 64, 'name' => 255, 'website' => 512, 'health' => 16], array_intersect_key(
+            $bounds,
+            ['institution_id' => 1, 'name' => 1, 'website' => 1, 'health' => 1]
+        ));
+
+        $institution = new PlaidInstitution();
+        $institution->setRawAttributes(['oauth' => 1, 'health_checked_at' => '2026-12-06 09:00:00'], true);
+        $this->assertTrue($institution->oauth, 'oauth reads as a boolean');
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $institution->health_checked_at);
+
+        $institution->setRawAttributes(['oauth' => 0], true);
+        $this->assertFalse($institution->oauth);
+    }
+
+    #[Test]
+    public function an_institution_save_publishes_on_its_own_stream(): void
+    {
+        $bridge = $this->enableRecordingBridge();
+
+        $this->saveInstitution($this->makeUser()->id, 'ins_fixture_1', 'First Platypus Bank');
+
+        $this->assertContains('plaid_institutions', $bridge->streams());
+    }
+
+    #[Test]
+    public function the_poll_models_have_uuid_keys_but_no_soft_deletes_and_no_bridge(): void
+    {
+        foreach ([PlaidItemHealthPoll::class, PlaidInstitutionPoll::class] as $model) {
+            $uses = class_uses_recursive($model);
+
+            $this->assertContains(HasUuids::class, $uses, "{$model} has a UUID key");
+            $this->assertNotContains(SoftDeletes::class, $uses, "{$model}: a soft-deleted row would keep its unique key and block every later claim");
+            $this->assertNotContains(EloquentMultiChainBridge::class, $uses, "{$model} is per-node bookkeeping and never bridged");
+        }
+    }
+
+    #[Test]
+    public function saving_the_poll_rows_publishes_nothing_on_the_bridge(): void
+    {
+        $user = $this->makeUser();
+        $bridge = $this->enableRecordingBridge();
+
+        $itemPoll = new PlaidItemHealthPoll();
+        $itemPoll->forceFill([
+            'plaid_item_id'        => (string) Str::uuid(),
+            'user_id'              => $user->id,
+            'next_check_at'        => now()->addHours(12),
+            'last_error_code'      => 'RATE_LIMIT_EXCEEDED',
+            'consecutive_failures' => 1,
+        ])->save();
+
+        $institutionPoll = new PlaidInstitutionPoll();
+        $institutionPoll->forceFill([
+            'user_id'        => $user->id,
+            'institution_id' => 'ins_fixture_1',
+            'next_check_at'  => now()->addHours(24),
+        ])->save();
+
+        $this->assertNotNull($itemPoll->fresh(), 'premise: the item poll row was written');
+        $this->assertNotNull($institutionPoll->fresh(), 'premise: the institution poll row was written');
+        $this->assertSame([], $bridge->streams(), 'poll rows publish nothing');
+    }
+
+    #[Test]
+    public function the_poll_models_read_their_instants_as_dates_and_cut_the_error_code_to_64(): void
+    {
+        $itemPoll = new PlaidItemHealthPoll();
+        $itemPoll->setRawAttributes([
+            'next_check_at'    => '2026-12-06 21:00:00',
+            'last_attempt_at'  => '2026-12-06 09:00:00',
+            'recheck_due_at'   => '2026-12-06 09:02:00',
+            'last_recheck_at'  => '2026-12-05 09:02:00',
+        ], true);
+        foreach (['next_check_at', 'last_attempt_at', 'recheck_due_at', 'last_recheck_at'] as $column) {
+            $this->assertInstanceOf(\Carbon\CarbonInterface::class, $itemPoll->{$column}, "{$column} reads as a date");
+        }
+
+        $institutionPoll = new PlaidInstitutionPoll();
+        $institutionPoll->setRawAttributes(['next_check_at' => '2026-12-07 09:00:00', 'last_attempt_at' => '2026-12-06 09:00:00'], true);
+        foreach (['next_check_at', 'last_attempt_at'] as $column) {
+            $this->assertInstanceOf(\Carbon\CarbonInterface::class, $institutionPoll->{$column}, "{$column} reads as a date");
+        }
+
+        foreach ([new PlaidItemHealthPoll(), new PlaidInstitutionPoll()] as $poll) {
+            $poll->last_error_code = str_repeat('E', 100);
+            $this->assertSame(64, mb_strlen((string) $poll->last_error_code), get_class($poll).' last_error_code cut');
+        }
+    }
+
+    private function saveInstitution(string $userId, string $institutionId, string $name): PlaidInstitution
+    {
+        $institution = new PlaidInstitution();
+        $institution->forceFill([
+            'id'             => (string) Str::uuid(),
+            'user_id'        => $userId,
+            'institution_id' => $institutionId,
+            'name'           => $name,
+        ])->save();
+
+        return $institution;
     }
 
     private function makeItemSecret(): PlaidItemSecret

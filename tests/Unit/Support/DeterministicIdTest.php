@@ -78,4 +78,40 @@ class DeterministicIdTest extends TestCase
             DeterministicId::account(self::USER_A, 'acc-fixture-1'),
         );
     }
+
+    #[Test]
+    public function an_institution_id_is_a_v5_uuid_in_its_own_namespace(): void
+    {
+        $id = DeterministicId::institution(self::USER_A, 'ins_fixture_1');
+
+        $this->assertTrue(Uuid::isValid($id), "'{$id}' is not a UUID");
+        $fields = Uuid::fromString($id)->getFields();
+        $this->assertSame(5, $fields->getVersion());
+        $this->assertSame(Uuid::RFC_4122, $fields->getVariant());
+
+        $this->assertSame(
+            Uuid::uuid5('5f1b7a8e-3c2d-4e6f-9a1b-140000000001', self::USER_A.':ins_fixture_1')->toString(),
+            $id,
+            'the name hashed is "{userId}:{institutionId}" in the fixed institution namespace'
+        );
+        $this->assertSame($id, DeterministicId::institution(self::USER_A, 'ins_fixture_1'), 'the same inputs give the same id');
+    }
+
+    #[Test]
+    public function an_institution_id_differs_by_user_and_by_institution(): void
+    {
+        $base = DeterministicId::institution(self::USER_A, 'ins_fixture_1');
+
+        $this->assertNotSame($base, DeterministicId::institution(self::USER_B, 'ins_fixture_1'));
+        $this->assertNotSame($base, DeterministicId::institution(self::USER_A, 'ins_fixture_2'));
+    }
+
+    #[Test]
+    public function an_institution_id_differs_from_an_account_or_transaction_id_for_the_same_inputs(): void
+    {
+        $institution = DeterministicId::institution(self::USER_A, 'same-plaid-id');
+
+        $this->assertNotSame($institution, DeterministicId::account(self::USER_A, 'same-plaid-id'));
+        $this->assertNotSame($institution, DeterministicId::transaction(self::USER_A, 'same-plaid-id'));
+    }
 }

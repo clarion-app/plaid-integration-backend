@@ -117,6 +117,125 @@ final class PlaidResponses
         return $response;
     }
 
+    /**
+     * /item/get as Plaid sends it. A null time is sent as JSON null (Plaid's
+     * "not reported" / "no expiry"); to leave a key out of the body, name its
+     * dotted path in $omit (for example 'item.consent_expiration_time').
+     * $overrides is merged recursively over the body after $omit is applied.
+     *
+     * @param list<string> $omit dotted paths to remove
+     */
+    public static function itemGet(
+        ?string $consentExpiresAt = null,
+        ?string $lastSuccess = null,
+        ?string $lastFailure = null,
+        string $institutionId = 'ins_fixture_1',
+        array $overrides = [],
+        array $omit = [],
+    ): array {
+        $body = [
+            'item'       => [
+                'item_id'                 => 'item-fixture-0001',
+                'institution_id'          => $institutionId,
+                'institution_name'        => 'Plaid Side Name',
+                'available_products'      => [],
+                'billed_products'         => ['transactions'],
+                'consent_expiration_time' => $consentExpiresAt,
+                'error'                   => null,
+                'update_type'             => 'background',
+                'webhook'                 => '',
+            ],
+            'status'     => [
+                'transactions' => [
+                    'last_successful_update' => $lastSuccess,
+                    'last_failed_update'     => $lastFailure,
+                ],
+            ],
+            'request_id' => 'req-item-get-1',
+        ];
+
+        foreach ($omit as $path) {
+            self::forget($body, explode('.', $path));
+        }
+
+        return self::ok(array_replace_recursive($body, $overrides));
+    }
+
+    /**
+     * /institutions/get_by_id as Plaid sends it. Its health incident carries a
+     * title that must never be stored. Name the dotted path of a key in $omit
+     * to leave it out of the body (for example 'institution.status').
+     *
+     * @param list<string> $omit dotted paths to remove
+     */
+    public static function institution(
+        string $id = 'ins_fixture_1',
+        ?string $name = 'First Platypus Bank',
+        ?string $url = 'https://www.platypus.example',
+        ?bool $oauth = false,
+        ?string $transactionsStatus = 'HEALTHY',
+        ?string $loginsStatus = 'HEALTHY',
+        array $overrides = [],
+        array $omit = [],
+    ): array {
+        $status = [];
+        if ($transactionsStatus !== null) {
+            $status['transactions_updates'] = [
+                'status'             => $transactionsStatus,
+                'last_status_change' => '2026-12-05T01:00:00Z',
+                'breakdown'          => ['success' => 0.95, 'error_plaid' => 0.03, 'error_institution' => 0.02],
+            ];
+        }
+        if ($loginsStatus !== null) {
+            $status['item_logins'] = [
+                'status'             => $loginsStatus,
+                'last_status_change' => '2026-12-05T01:00:00Z',
+                'breakdown'          => ['success' => 0.99, 'error_plaid' => 0.0, 'error_institution' => 0.01],
+            ];
+        }
+        $status['health_incidents'] = [[
+            'start_date'      => '2026-12-05T00:00:00Z',
+            'end_date'        => null,
+            'title'           => 'SENTINEL-INCIDENT-TITLE: transactions are delayed',
+            'incident_updates' => [['description' => 'SENTINEL-INCIDENT-UPDATE', 'status' => 'INVESTIGATING', 'updated_date' => '2026-12-05T00:30:00Z']],
+        ]];
+
+        $body = [
+            'institution' => [
+                'institution_id'  => $id,
+                'name'            => $name,
+                'products'        => ['transactions'],
+                'country_codes'   => ['US'],
+                'url'             => $url,
+                'primary_color'   => '#003366',
+                'logo'            => null,
+                'routing_numbers' => [],
+                'oauth'           => $oauth,
+                'status'          => $status,
+            ],
+            'request_id'  => 'req-institution-1',
+        ];
+
+        foreach ($omit as $path) {
+            self::forget($body, explode('.', $path));
+        }
+
+        return self::ok(array_replace_recursive($body, $overrides));
+    }
+
+    private static function forget(array &$array, array $path): void
+    {
+        $key = array_shift($path);
+        if ($path === []) {
+            unset($array[$key]);
+
+            return;
+        }
+        if (isset($array[$key]) && is_array($array[$key])) {
+            self::forget($array[$key], $path);
+        }
+    }
+
     public static function itemRemove(): array
     {
         return self::ok(['request_id' => 'req-item-remove-1']);

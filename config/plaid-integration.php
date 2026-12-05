@@ -43,6 +43,40 @@ return [
     // of earlier links: at most one link is started per window.
     'detail_backfill_spacing_minutes' => (int) env('PLAID_DETAIL_BACKFILL_SPACING_MINUTES', 10),
 
+    // Connection health: hours between scheduled /item/get checks per link.
+    'health_check_hours' => 12,
+
+    // Hours between /institutions/get_by_id checks per user and institution.
+    'institution_check_hours' => 24,
+
+    // Minutes after a repair before the one follow-up check of that link.
+    'repair_recheck_delay_minutes' => 2,
+
+    // Most Plaid calls one plaid:check-health run makes.
+    'health_calls_per_run' => 10,
+
+    // Wall-time budget of one plaid:check-health run, checked before each call.
+    'health_run_seconds' => 45,
+
+    // Expiry of the health command's withoutOverlapping mutex, minutes.
+    'health_mutex_minutes' => 10,
+
+    // HTTP timeouts of the client the health checks build, seconds.
+    'health_http_timeout_seconds' => 10,
+    'health_http_connect_timeout_seconds' => 5,
+
+    // Consent counts as expiring soon within this many days (inclusive).
+    'consent_warning_days' => 7,
+
+    // A link is stale when its last bank success is older than this many hours.
+    'bank_stale_hours' => 48,
+
+    // Oldest institution health, in hours, that still counts as current.
+    'institution_health_fresh_hours' => 26,
+
+    // Longest a just-repaired link shows "awaiting check", in hours.
+    'consent_awaiting_check_hours' => 13,
+
     // Queue the package's jobs run on.
     'queue' => env('PLAID_QUEUE', 'default'),
 ];
