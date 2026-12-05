@@ -159,6 +159,15 @@ class ItemController
     }
 
     /**
+     * DELETE /items/{id}?keep_data=true|false (contracts/api.md, FR-024).
+     * T077 stub: no behaviour yet (T078).
+     */
+    public function destroy(Request $request, string $id): JsonResponse
+    {
+        return response()->json([], 501);
+    }
+
+    /**
      * Exchange the public token, refuse a duplicate (removing the new Item at
      * Plaid), otherwise store the link, its token and its sync state in one
      * transaction and request the first download after commit.

@@ -21,6 +21,7 @@ Route::group(['middleware'=>['auth:api'], 'prefix'=>$this->routePrefix ], functi
     Route::get('items/{id}', [ItemController::class, 'show']);
     Route::post('items/{id}/refresh', [ItemController::class, 'refresh']);
     Route::post('items/{id}/repaired', [ItemController::class, 'repaired']);
+    Route::delete('items/{id}', [ItemController::class, 'destroy']);
 
     // §Transactions
     Route::get('transactions', [TransactionController::class, 'index']);
