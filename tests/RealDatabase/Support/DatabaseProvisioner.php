@@ -236,7 +236,7 @@ class DatabaseProvisioner
 
             $output = trim($pingProcess->getOutput());
             if ($pingProcess->isSuccessful() && str_contains($output, 'alive')) {
-                return new ConnectionSpec(
+                $spec = new ConnectionSpec(
                     driver: 'mysql',
                     host: '127.0.0.1',
                     port: $port,
@@ -246,11 +246,38 @@ class DatabaseProvisioner
                     origin: 'ephemeral',
                     containerId: $this->containerId,
                 );
+
+                // The image's entrypoint first runs a temporary, socket-only
+                // server to set the password and create the database, then
+                // restarts. The in-container ping can answer during that
+                // window while the published port does not, so ready means
+                // the connection the isolation guard and the tests will use.
+                if (self::acceptsConnections($spec)) {
+                    return $spec;
+                }
             }
 
             sleep(2);
         }
 
         return null;
+    }
+
+    /** Whether the named database answers over the published port. */
+    private static function acceptsConnections(ConnectionSpec $spec): bool
+    {
+        try {
+            $pdo = new \PDO(
+                "mysql:host={$spec->host};port={$spec->port};dbname={$spec->database}",
+                $spec->username,
+                $spec->password,
+                [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION, \PDO::ATTR_TIMEOUT => 5]
+            );
+            $pdo->query('SELECT 1');
+
+            return true;
+        } catch (\PDOException) {
+            return false;
+        }
     }
 }

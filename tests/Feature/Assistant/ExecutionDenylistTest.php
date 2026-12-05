@@ -5,6 +5,9 @@ namespace Tests\Feature\Assistant;
 use ClarionApp\Backend\ApiManager;
 use ClarionApp\LlmClient\LlmClientServiceProvider;
 use ClarionApp\LlmClient\Services\ApiCallValidator;
+use ClarionApp\LlmClient\Services\McpToolExecutor;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Concerns\GeneratesApiDescription;
@@ -44,8 +47,8 @@ class ExecutionDenylistTest extends TestCase
         '/api/clarion-app/plaid-integration/credentials',
         '/clarion-app/plaid-integration/link-token',
         '/api/clarion-app/plaid-integration/link-token',
-        '/clarion-app/plaid-integration/items/*/repaired',
-        '/api/clarion-app/plaid-integration/items/*/repaired',
+        '/clarion-app/plaid-integration/items/*/repaired*',
+        '/api/clarion-app/plaid-integration/items/*/repaired*',
     ];
 
     /** @var list<string> */
@@ -97,5 +100,71 @@ class ExecutionDenylistTest extends TestCase
             $this->assertContains($pattern, $denylist, "[$order] shipped default '$pattern' was lost");
         }
         $this->assertContains('DELETE', config('llm-client.confirm_methods'), "[$order] DELETE must still need confirmation");
+    }
+
+    /**
+     * Link ids that end the offered refresh path early: the HTTP client drops
+     * everything from '?' or '#', so the request lands on the post-sign-in
+     * confirmation route instead.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function smuggledConfirmationIds(): array
+    {
+        $cases = [];
+        foreach (self::bootOrders() as $order => [$value]) {
+            $cases["$order, query"] = [$value, 'link-1/repaired?'];
+            $cases["$order, fragment"] = [$value, 'link-1/repaired#'];
+        }
+
+        return $cases;
+    }
+
+    /**
+     * The tool-server path validates the path after the arguments are put in.
+     * A link id that turns the refresh path into the post-sign-in confirmation
+     * must be refused there, as a direct call to it is.
+     */
+    #[DataProvider('smuggledConfirmationIds')]
+    #[Test]
+    public function a_refresh_whose_link_id_reaches_the_post_sign_in_confirmation_is_refused(string $order, string $id): void
+    {
+        $this->boot_in($order);
+
+        $details = (array) ApiManager::getOperationDetails('plaidIntegration.links.refresh');
+        $this->assertNotEmpty($details, "[$order] plaidIntegration.links.refresh: ApiManager has no details for it");
+
+        $resolved = app(McpToolExecutor::class)->extractArguments(['path' => ['id' => $id]], (string) $details['path']);
+        $path = $resolved['path'];
+
+        $reached = Route::getRoutes()->match(Request::create('/api'.$path, 'POST'))->getActionName();
+        $this->assertStringEndsWith(
+            'ItemController@repaired',
+            $reached,
+            "[$order] premise: POST /api$path should reach the post-sign-in confirmation"
+        );
+
+        $verdict = ApiCallValidator::validate('plaidIntegration.links.refresh', strtoupper((string) $details['method']), $path)['status'];
+        $this->assertSame(
+            'reject',
+            $verdict,
+            "[$order] plaidIntegration.links.refresh with link id '$id' ($path) reaches plaidIntegration.links.confirmUpdate and should be 'reject', got '$verdict'"
+        );
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function a_refresh_with_an_ordinary_link_id_is_still_allowed(string $order): void
+    {
+        $this->boot_in($order);
+
+        $details = (array) ApiManager::getOperationDetails('plaidIntegration.links.refresh');
+        $resolved = app(McpToolExecutor::class)->extractArguments(['path' => ['id' => 'link-1']], (string) $details['path']);
+
+        $this->assertSame(
+            'allow',
+            ApiCallValidator::validate('plaidIntegration.links.refresh', strtoupper((string) $details['method']), $resolved['path'])['status'],
+            "[$order] plaidIntegration.links.refresh with an ordinary link id should be 'allow'"
+        );
     }
 }

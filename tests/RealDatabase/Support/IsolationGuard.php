@@ -49,9 +49,16 @@ class IsolationGuard
         }
 
         // Check 4: Schema must be empty (no tables the harness did not create).
-        $schemaEmpty = $this->checkSchemaEmpty($spec);
+        // A server that cannot be reached has not shown an empty schema, so
+        // it is refused too, but named as unreachable: blaming tables there
+        // would send the reader after a leak that never happened.
+        $connectionError = null;
+        $schemaEmpty = $this->checkSchemaEmpty($spec, $connectionError);
         $checks['schema_is_empty'] = $schemaEmpty;
-        if (!$schemaEmpty) {
+        $checks['schema_reachable'] = $connectionError === null;
+        if ($connectionError !== null) {
+            $refusals[] = "could not connect to check that the schema is empty ({$connectionError})";
+        } elseif (!$schemaEmpty) {
             $refusals[] = 'schema contains pre-existing tables';
         }
 
@@ -71,10 +78,12 @@ class IsolationGuard
     }
 
     /**
-     * Check that the schema is empty (no tables exist).
+     * Check that the schema is empty (no tables exist). When the server
+     * cannot be reached, $connectionError receives the driver's message.
      */
-    private function checkSchemaEmpty(ConnectionSpec $spec): bool
+    private function checkSchemaEmpty(ConnectionSpec $spec, ?string &$connectionError = null): bool
     {
+        $connectionError = null;
         try {
             $dsn = "mysql:host={$spec->host};port={$spec->port};dbname={$spec->database}";
             $pdo = new PDO(
@@ -92,8 +101,10 @@ class IsolationGuard
             $tables = $statement->fetchAll(PDO::FETCH_COLUMN);
 
             return empty($tables);
-        } catch (PDOException) {
+        } catch (PDOException $e) {
             // If we can't connect, the schema check is inconclusive — refuse.
+            $connectionError = str_replace($spec->password, '***', $e->getMessage());
+
             return false;
         }
     }

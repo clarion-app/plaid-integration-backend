@@ -25,14 +25,19 @@ class AssistantOffering
         ['plaidIntegration.links.refresh', 'POST', '/clarion-app/plaid-integration/items/{id}/refresh'],
     ];
 
-    /** Paths the assistant may never execute, in both the documented and the served form. */
+    /**
+     * Paths the assistant may never execute, in both the documented and the
+     * served form. The confirmation patterns end in '*' so a link id that
+     * cuts the refresh path short ("<id>/repaired?" or "<id>/repaired#") is
+     * refused too wherever the validator sees the filled-in path.
+     */
     public const DENYLIST_PATTERNS = [
         '/clarion-app/plaid-integration/credentials',
         '/api/clarion-app/plaid-integration/credentials',
         '/clarion-app/plaid-integration/link-token',
         '/api/clarion-app/plaid-integration/link-token',
-        '/clarion-app/plaid-integration/items/*/repaired',
-        '/api/clarion-app/plaid-integration/items/*/repaired',
+        '/clarion-app/plaid-integration/items/*/repaired*',
+        '/api/clarion-app/plaid-integration/items/*/repaired*',
     ];
 
     public function __invoke(OpenApi $openApi): void
