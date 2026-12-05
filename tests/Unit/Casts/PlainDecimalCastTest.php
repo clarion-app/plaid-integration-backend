@@ -95,6 +95,31 @@ class PlainDecimalCastTest extends TestCase
         $this->assertSame('0.0001', DecimalCastProbe::find($id)->amount);
     }
 
+    /**
+     * T081 (j), reconciliation defect D4: JSON allows a money number in
+     * exponent form, and PlaidClient::decode() keeps it as that exact string
+     * (e.g. "1234567890123.45678e1"). normalize() is what the syncer and
+     * AccountUpdater write, so expanding it through a PHP float would store a
+     * rounded amount. It must be expanded digit for digit.
+     */
+    #[Test]
+    #[DataProvider('exponentForms')]
+    public function exponent_notation_is_expanded_exactly_without_a_float(string $input, string $expected): void
+    {
+        $this->assertSame($expected, PlainDecimalCast::normalize($input));
+    }
+
+    public static function exponentForms(): array
+    {
+        return [
+            'beyond float precision' => ['1234567890123.45678e1', '12345678901234.5678'],
+            'negative, large'        => ['-98765432109876.5432E0', '-98765432109876.5432'],
+            'negative exponent'      => ['12345678901234567e-4', '1234567890123.4567'],
+            'small'                  => ['1.5e-4', '0.0002'],
+            'explicit plus'          => ['4.215E+1', '42.1500'],
+        ];
+    }
+
     #[Test]
     public function null_stays_null(): void
     {

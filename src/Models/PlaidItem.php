@@ -68,4 +68,18 @@ class PlaidItem extends Model
             'plaid_account_id',  // plaid_transactions.plaid_account_id → plaid_accounts.id
         );
     }
+
+    /**
+     * Whether the link's accounts and transactions are reported as
+     * disconnected (contracts/api.md: Account `disconnected`, transaction
+     * `account_disconnected`; FR-026): the link was removed with its data
+     * kept (disconnected_at), or Plaid disconnected it
+     * (INVALID_ACCESS_TOKEN / ITEM_NOT_FOUND), so it is never updated again.
+     * Reads the syncState relation; eager-load it for lists.
+     */
+    public function isDisconnected(): bool
+    {
+        return $this->disconnected_at !== null
+            || $this->syncState?->status === PlaidItemSyncState::STATUS_DISCONNECTED;
+    }
 }

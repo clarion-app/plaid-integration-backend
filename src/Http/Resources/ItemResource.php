@@ -38,7 +38,9 @@ class ItemResource extends JsonResource
         $state = $item->syncState;
 
         $status = $state?->status ?? PlaidItemSyncState::STATUS_SYNCING_HISTORY;
-        $showsMessage = in_array($status, [PlaidItemSyncState::STATUS_FAILED, PlaidItemSyncState::STATUS_NEEDS_ATTENTION], true);
+        // disconnected: the catalogue sentence of a Plaid disconnect (FR-022);
+        // a finished removal clears it, so a removed link shows none (D6).
+        $showsMessage = in_array($status, [PlaidItemSyncState::STATUS_FAILED, PlaidItemSyncState::STATUS_NEEDS_ATTENTION, PlaidItemSyncState::STATUS_DISCONNECTED], true);
         $attentionReason = $status === PlaidItemSyncState::STATUS_NEEDS_ATTENTION ? $state?->attention_reason : null;
         $message = $showsMessage ? $state?->last_error_message : null;
 

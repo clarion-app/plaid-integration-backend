@@ -214,6 +214,63 @@ class CredentialEndpointsTest extends TestCase
         $this->assertSame('secret-of-b-0001', $this->liveRow($b->id)->secret);
     }
 
+    /**
+     * T081 regression (reconciliation defect D5): removing the keys (FR-030)
+     * must not leave the encrypted secret and client id at rest in a
+     * soft-deleted row, as an access token is not left either
+     * (data-model.md PlaidItemSecret: force delete).
+     */
+    #[Test]
+    public function delete_leaves_no_key_material_at_rest(): void
+    {
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+
+        $this->actingAs($user, 'api')->deleteJson($this->api('/credentials'))->assertStatus(204);
+
+        $this->assertSame(0, DB::table('plaid_credentials')->where('user_id', $user->id)->count(), 'no row, live or soft-deleted, still holds the keys');
+    }
+
+    /**
+     * T081 regression (D5): one live key set per user. A unique
+     * (user_id, deleted_at) index never enforced that (NULLs are distinct in
+     * a unique index on MariaDB and SQLite), so two first saves racing (a
+     * double-clicked Save) stored two live rows, and DELETE removed only one
+     * of them. Here the second save arrives while the first is being written;
+     * both succeed and exactly one row remains, holding the later keys.
+     */
+    #[Test]
+    public function two_first_saves_racing_leave_exactly_one_key_set(): void
+    {
+        $user = $this->makeUser();
+        $nested = null;
+        PlaidCredential::creating(function () use (&$nested, $user) {
+            if ($nested !== null) {
+                return;
+            }
+            $nested = false;
+            $nested = $this->actingAs($user, 'api')->putJson($this->api('/credentials'), [
+                'environment' => 'sandbox',
+                'client_id'   => 'client-id-second-save-0001',
+                'secret'      => 'second-save-secret',
+            ]);
+        });
+
+        $first = $this->actingAs($user, 'api')->putJson($this->api('/credentials'), [
+            'environment' => 'sandbox',
+            'client_id'   => self::SENTINEL_CLIENT_ID,
+            'secret'      => self::SENTINEL_SECRET,
+        ]);
+
+        $this->assertNotNull($nested, 'premise: the second save ran during the first');
+        $nested->assertOk();
+        $first->assertOk();
+        $this->assertSame(1, DB::table('plaid_credentials')->where('user_id', $user->id)->count(), 'one key set per user');
+
+        $this->actingAs($user, 'api')->deleteJson($this->api('/credentials'))->assertStatus(204);
+        $this->getJson($this->api('/credentials'))->assertOk()->assertExactJson(['configured' => false]);
+    }
+
     #[Test]
     public function delete_returns_204_and_the_keys_are_gone(): void
     {
@@ -225,7 +282,7 @@ class CredentialEndpointsTest extends TestCase
         $this->assertNull($this->liveRow($user->id), 'no live row remains');
         $this->getJson($this->api('/credentials'))->assertOk()->assertExactJson(['configured' => false]);
 
-        // Keys can be entered again afterwards (unique (user_id, deleted_at)).
+        // Keys can be entered again afterwards (the row was force-deleted, D5).
         $this->putJson($this->api('/credentials'), [
             'environment' => 'sandbox',
             'client_id'   => self::SENTINEL_CLIENT_ID,

@@ -566,6 +566,70 @@ class RemoveItemTest extends TestCase
         $this->assertNothingMoreHappens($plaid);
     }
 
+    /**
+     * T080 decision (open item 2): a link Plaid disconnected will never be
+     * updated again (its token is gone), so its accounts and their
+     * transactions are marked disconnected like kept data, not only the link
+     * card (FR-026, spec Key Entities: an account "may be marked closed or
+     * disconnected"). disconnected_at itself still marks only a removal.
+     */
+    #[Test]
+    #[DataProvider('plaidDisconnectCodes')]
+    public function a_link_plaid_disconnected_marks_its_accounts_and_transactions_disconnected(string $type, string $code): void
+    {
+        $this->syncAgain($this->itemId, $this->plaid, [PlaidResponses::error($type, $code)]);
+        $this->assertSame('disconnected', $this->state()->status, "premise: {$code} disconnects the link");
+        $this->assertNull($this->item()->disconnected_at, 'premise: not a removal');
+
+        [$item] = $this->items();
+        $this->assertSame('disconnected', $item['status']);
+        $this->assertNotEmpty($item['accounts']);
+        foreach ($item['accounts'] as $account) {
+            $this->assertTrue($account['disconnected'], $account['name'].': an account of a link that no longer updates is marked disconnected');
+        }
+
+        $rows = $this->transactions();
+        $this->assertCount(3, $rows, 'stored transactions stay listed (FR-018)');
+        foreach ($rows as $row) {
+            $this->assertTrue($row['account_disconnected'], $row['id'].': each row of a link that no longer updates is marked disconnected');
+        }
+    }
+
+    /**
+     * T081 regression (reconciliation defect D6): the catalogue sentence for
+     * a Plaid disconnect was stored and never shown (the resource showed a
+     * message only for failed and needs_attention), so the user saw
+     * "disconnected" with no reason and no next step (FR-022). After the user
+     * removes the link, no such message remains.
+     */
+    #[Test]
+    #[DataProvider('plaidDisconnectCodes')]
+    public function a_link_plaid_disconnected_tells_the_user_why_and_what_to_do(string $type, string $code): void
+    {
+        $this->syncAgain($this->itemId, $this->plaid, [PlaidResponses::error($type, $code)]);
+
+        [$item] = $this->items();
+        $this->assertSame('disconnected', $item['status']);
+        $this->assertIsString($item['message'], "{$code}: a plain reason is shown (FR-022)");
+        $this->assertMatchesRegularExpression('/remove/i', $item['message'], 'it says what to do');
+        $this->assertStringNotContainsString($code, $item['message'], 'no raw code');
+
+        $this->noPlaidExpected();
+        $this->travel(1)->minutes();
+        $this->remove('true')->assertStatus(202);
+        $this->runQueuedRemoval();
+        [$kept] = $this->items();
+        $this->assertNull($kept['message'], 'a link the user removed shows no error message');
+    }
+
+    public static function plaidDisconnectCodes(): array
+    {
+        return [
+            'INVALID_ACCESS_TOKEN' => ['INVALID_INPUT', 'INVALID_ACCESS_TOKEN'],
+            'ITEM_NOT_FOUND'       => ['INVALID_INPUT', 'ITEM_NOT_FOUND'],
+        ];
+    }
+
     /** Spec: kept data is retained until the user deletes it. */
     #[Test]
     public function kept_data_can_be_deleted_later_by_removing_again(): void

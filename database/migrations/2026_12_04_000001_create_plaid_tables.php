@@ -32,7 +32,7 @@ return new class extends Migration
             $table->timestamps();
             $table->softDeletes();
 
-            $table->unique(['user_id', 'deleted_at']);
+            $table->unique('user_id'); // one key set per user; DELETE force-deletes (D5)
         });
 
         Schema::create('plaid_items', function (Blueprint $table) {

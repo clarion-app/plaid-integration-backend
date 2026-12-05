@@ -35,7 +35,7 @@ class TransactionResource extends JsonResource
             'category_primary'     => $tx->category_primary,
             'category_detailed'    => $tx->category_detailed,
             'pending'              => (bool) $tx->pending,
-            'account_disconnected' => $account?->item?->disconnected_at !== null,
+            'account_disconnected' => (bool) $account?->item?->isDisconnected(),
         ];
     }
 }

@@ -6,6 +6,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
 use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -47,6 +48,63 @@ class CredentialController
             $credential->user_id = (string) $request->user()->id;
         }
 
+        try {
+            $fingerprintChanged = $this->apply($credential, $validated, $creating);
+        } catch (UniqueConstraintViolationException) {
+            // Another first save for this user won the race (unique user_id):
+            // apply this one to the row it created, as an update.
+            $credential = $this->current($request);
+            if ($credential === null) {
+                throw new \LogicException('The competing key set disappeared.');
+            }
+            $fingerprintChanged = $this->apply($credential, $validated, false);
+        }
+
+        if ($fingerprintChanged) {
+            $this->broadcastLinks((string) $credential->user_id);
+        }
+
+        return response()->json($credential->toPublicArray());
+    }
+
+    /**
+     * Removing the keys (FR-030) force-deletes every row of the user's, so no
+     * encrypted secret or client id stays at rest (as for an access token,
+     * data-model.md PlaidItemSecret).
+     */
+    public function destroy(Request $request): Response
+    {
+        $userId = (string) $request->user()->id;
+        $rows = PlaidCredential::withTrashed()->where('user_id', $userId)->get();
+        foreach ($rows as $row) {
+            $row->forceDelete();
+        }
+        if ($rows->isNotEmpty()) {
+            $this->broadcastLinks($userId);
+        }
+
+        return response()->noContent();
+    }
+
+    /**
+     * After the fingerprint changes (a switch, a restore, a deletion), tell
+     * open screens each link's reported status, which now includes or drops
+     * the keys_changed overlay. Nothing is written to any link: the payload is
+     * computed when read. Each event() is in its own try/catch
+     * (ItemStatusBroadcast), so a broadcast never changes this response.
+     */
+    private function broadcastLinks(string $userId): void
+    {
+        PlaidItem::where('user_id', $userId)->orderBy('created_at')->orderBy('id')->get()
+            ->each(fn (PlaidItem $item) => ItemStatusBroadcast::send($item));
+    }
+
+    /**
+     * Write the validated keys to $credential. Returns whether the key
+     * fingerprint changed (a switch, a restore or a first save).
+     */
+    private function apply(PlaidCredential $credential, array $validated, bool $creating): bool
+    {
         $credential->environment = $validated['environment'];
 
         $clientId = $validated['client_id'] ?? null;
@@ -68,35 +126,7 @@ class CredentialController
         $credential->key_fingerprint = KeyFingerprint::forCredential($credential);
         $credential->save();
 
-        if ($previousFingerprint !== $credential->key_fingerprint) {
-            $this->broadcastLinks((string) $credential->user_id);
-        }
-
-        return response()->json($credential->toPublicArray());
-    }
-
-    public function destroy(Request $request): Response
-    {
-        $credential = $this->current($request);
-        if ($credential !== null) {
-            $credential->delete();
-            $this->broadcastLinks((string) $credential->user_id);
-        }
-
-        return response()->noContent();
-    }
-
-    /**
-     * After the fingerprint changes (a switch, a restore, a deletion), tell
-     * open screens each link's reported status, which now includes or drops
-     * the keys_changed overlay. Nothing is written to any link: the payload is
-     * computed when read. Each event() is in its own try/catch
-     * (ItemStatusBroadcast), so a broadcast never changes this response.
-     */
-    private function broadcastLinks(string $userId): void
-    {
-        PlaidItem::where('user_id', $userId)->orderBy('created_at')->orderBy('id')->get()
-            ->each(fn (PlaidItem $item) => ItemStatusBroadcast::send($item));
+        return $previousFingerprint !== $credential->key_fingerprint;
     }
 
     private function current(Request $request): ?PlaidCredential

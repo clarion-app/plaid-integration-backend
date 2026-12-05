@@ -32,7 +32,7 @@ class TransactionController
 
         $total = (clone $query)->count();
         $rows = $query
-            ->with(['account' => fn ($q) => $q->withTrashed()->with(['item' => fn ($i) => $i->withTrashed()])])
+            ->with(['account' => fn ($q) => $q->withTrashed()->with(['item' => fn ($i) => $i->withTrashed()->with('syncState')])])
             ->orderByDesc('date')
             ->orderByDesc('id')
             ->forPage($page, $perPage)

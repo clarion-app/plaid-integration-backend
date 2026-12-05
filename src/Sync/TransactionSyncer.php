@@ -2,6 +2,7 @@
 
 namespace ClarionApp\PlaidIntegration\Sync;
 
+use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
@@ -167,11 +168,14 @@ class TransactionSyncer
             $tx->plaid_transaction_id = $plaidId;
         }
 
+        $accountId = DeterministicId::account($userId, (string) ($entry['account_id'] ?? ''));
+        $this->ensureAccount($item, $userId, $accountId, (string) ($entry['account_id'] ?? ''));
+
         $iso = self::stringOrNull($entry['iso_currency_code'] ?? null);
         $category = is_array($entry['personal_finance_category'] ?? null) ? $entry['personal_finance_category'] : [];
 
         ChangeWriter::assign($tx, [
-            'plaid_account_id'       => DeterministicId::account($userId, (string) ($entry['account_id'] ?? '')),
+            'plaid_account_id'       => $accountId,
             'pending_transaction_id' => self::stringOrNull($entry['pending_transaction_id'] ?? null),
             'date'                   => (string) ($entry['date'] ?? ''),
             'authorized_date'        => self::stringOrNull($entry['authorized_date'] ?? null),
@@ -190,6 +194,34 @@ class TransactionSyncer
         }
 
         ChangeWriter::saveIfChanged($tx);
+    }
+
+    /**
+     * Every stored transaction belongs to an account row of its link, even
+     * before /accounts/get has described the account (it runs only after the
+     * whole loop, R5). Without this, a first download whose pages committed
+     * but whose /accounts/get never succeeded (Plaid failed it, or a removal
+     * committed between pages) left transactions no account, and therefore
+     * no link, owned: removal could not delete or mark them (reconciliation
+     * defect D1, FR-024 to FR-026). The placeholder holds only the ids;
+     * AccountUpdater fills it in, or marks it closed if /accounts/get does
+     * not list it.
+     */
+    private function ensureAccount(PlaidItem $item, string $userId, string $accountId, string $plaidAccountId): void
+    {
+        if ($plaidAccountId === '' || PlaidAccount::withTrashed()->whereKey($accountId)->exists()) {
+            return;
+        }
+
+        $account = new PlaidAccount();
+        $account->id = $accountId;
+        $account->user_id = $userId;
+        $account->plaid_item_id = $item->id;
+        $account->plaid_account_id = $plaidAccountId;
+        $account->name = '';
+        $account->type = '';
+        $account->currency_is_official = false;
+        $account->save();
     }
 
     private static function stringOrNull(mixed $value): ?string

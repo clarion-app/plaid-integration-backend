@@ -31,7 +31,7 @@ class AccountResource extends JsonResource
             'available_balance'  => $account->available_balance,
             'balance_updated_at' => ItemResource::iso($account->balance_updated_at),
             'closed'             => $account->closed_at !== null,
-            'disconnected'       => $account->item?->disconnected_at !== null,
+            'disconnected'       => (bool) $account->item?->isDisconnected(),
         ];
     }
 }

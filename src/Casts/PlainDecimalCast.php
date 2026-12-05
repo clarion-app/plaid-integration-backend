@@ -80,11 +80,32 @@ class PlainDecimalCast implements CastsAttributes
             return $value;
         }
 
-        if (!is_numeric($value)) {
+        // Exponent form ("1.5e-4", "4.215E+1"): JSON allows it for a money
+        // number, and PlaidClient keeps it as the exact string. Expanded digit
+        // for digit by moving the decimal point, never through a PHP float
+        // (T081 (j), reconciliation defect D4).
+        if (!preg_match('/^([+-]?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/', $value, $m)) {
             return $value;
         }
 
-        return sprintf('%.'.self::NORMALIZATION_PRECISION.'F', (float) $value);
+        [, $sign, $whole, $fraction, $exponent] = $m + [3 => '', 4 => '0'];
+        $digits = $whole.$fraction;
+        $point = strlen($whole) + (int) $exponent; // position of the point in $digits
+
+        if ($point <= 0) {
+            $plain = '0.'.str_repeat('0', -$point).$digits;
+        } elseif ($point >= strlen($digits)) {
+            $plain = $digits.str_repeat('0', $point - strlen($digits));
+        } else {
+            $plain = substr($digits, 0, $point).'.'.substr($digits, $point);
+        }
+
+        $plain = ltrim($plain, '0');
+        if ($plain === '' || $plain[0] === '.') {
+            $plain = '0'.$plain;
+        }
+
+        return ($sign === '-' ? '-' : '').$plain;
     }
 
     /** Round half-up away from zero to $scale places with bcmath. */

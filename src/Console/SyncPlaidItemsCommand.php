@@ -47,7 +47,7 @@ class SyncPlaidItemsCommand extends Command
 
         $this->requeuePendingRemovals($now);
 
-        $intervalStart = $now->copy()->subHours((int) config('plaid-integration.sync_interval_hours', 6));
+        $intervalStart = $now->copy()->subHours((int) config('plaid-integration.sync_interval_hours', 1));
 
         $due = PlaidItemSyncState::query()
             ->whereHas('item', fn (Builder $q) => $q->whereNull('disconnected_at'))
