@@ -5,6 +5,7 @@ namespace ClarionApp\PlaidIntegration;
 use ClarionApp\Backend\ClarionPackageServiceProvider;
 use ClarionApp\PlaidIntegration\Console\SyncPlaidItemsCommand;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
+use Illuminate\Console\Scheduling\Schedule;
 use RuntimeException;
 
 class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
@@ -34,10 +35,26 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             $this->commands([SyncPlaidItemsCommand::class]);
         }
 
+        $this->scheduleSweep();
+
         if(!$this->app->routesAreCached())
         {
             require __DIR__.'/../routes/api.php';
         }
+    }
+
+    /**
+     * The every-minute sweep (research R2, R5). The mutex expiry is explicit
+     * minutes, never the 24-hour default (MISTAKES L-3). The callback only
+     * registers the event: no query, no Plaid call, nothing queued.
+     */
+    private function scheduleSweep(): void
+    {
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+            $schedule->command(SyncPlaidItemsCommand::class)
+                ->everyMinute()
+                ->withoutOverlapping((int) config('plaid-integration.sweep_mutex_minutes', 5));
+        });
     }
 
     /**

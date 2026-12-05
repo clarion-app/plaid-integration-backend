@@ -12,7 +12,8 @@ use Illuminate\Support\Facades\DB;
  * the exchange, the every-minute sweep (readiness polls, retries, interval
  * runs) and, later, refresh and repair all come through request().
  *
- * Under lockForUpdate on the link's sync-state row it either reports
+ * Under lockForUpdate on the link's sync-state row it refuses a link that is
+ * needs_attention, removing or disconnected (`not_syncable`), reports
  * `already_syncing` (the stamps show a sync queued or running, SyncStamps) or
  * stamps sync_requested_at and queues the job after commit. The job never
  * dispatches itself.
@@ -22,6 +23,14 @@ class SyncDispatcher
     public const QUEUED = 'queued';
     public const ALREADY_SYNCING = 'already_syncing';
     public const MISSING = 'missing';
+    public const NOT_SYNCABLE = 'not_syncable';
+
+    /** Stored states no download may be requested in (data-model.md state machine). */
+    public const UNSYNCABLE_STATUSES = [
+        PlaidItemSyncState::STATUS_NEEDS_ATTENTION,
+        PlaidItemSyncState::STATUS_REMOVING,
+        PlaidItemSyncState::STATUS_DISCONNECTED,
+    ];
 
     public function request(string $itemId): string
     {
@@ -29,6 +38,9 @@ class SyncDispatcher
             $state = PlaidItemSyncState::where('plaid_item_id', $itemId)->lockForUpdate()->first();
             if ($state === null) {
                 return self::MISSING;
+            }
+            if (in_array($state->status, self::UNSYNCABLE_STATUSES, true)) {
+                return self::NOT_SYNCABLE;
             }
 
             $now = Carbon::now();

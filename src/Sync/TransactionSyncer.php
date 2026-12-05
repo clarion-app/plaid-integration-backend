@@ -6,44 +6,90 @@ use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClient;
+use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The /transactions/sync loop for one link (research R5).
+ * The /transactions/sync loop for one link (research R5, plan D4).
  *
- * - Each page's entries are applied in their own database transaction, as
- *   upserts keyed by (user_id, plaid_transaction_id) with DeterministicId ids
- *   (R3). Models are saved only when something changed.
- * - The cursor is stored only once has_more is false, so an interrupted loop
- *   replays from the last complete update.
+ * - Each page's `added`, `modified` and `removed` entries are applied in their
+ *   own database transaction: upserts keyed by (user_id, plaid_transaction_id)
+ *   with DeterministicId ids (R3), soft deletes for `removed`, and a re-added
+ *   transaction restores its soft-deleted row. Models are saved only when
+ *   something changed, so a replay publishes nothing (SC-004).
+ * - Every page transaction starts by re-reading the link's sync-state row
+ *   with lockForUpdate and writes nothing if the link is `removing` or
+ *   `disconnected`. Removal changes that row under the same lock, so no page
+ *   commits after a removal does. The same row lock serialises two runs of
+ *   one link on the real engine (FR-011).
+ * - The cursor is stored only with the page whose has_more is false (inside
+ *   that page's transaction), so an interrupted loop replays from the last
+ *   complete update.
+ * - TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION restarts the loop, within
+ *   the same run, from the cursor that began the update (kept in memory).
  * - The pages' own `accounts` arrays are ignored: accounts and balances come
  *   from /accounts/get after the loop (AccountUpdater).
- * - NOT_READY (right after linking) stores nothing and reports not ready;
- *   the job schedules the next readiness poll (R2).
- *
- * US1 scope (T041). Removed entries, the mutation restart and the per-page
- * removal re-check land in T053.
+ * - NOT_READY (right after linking) stores nothing; the job schedules the
+ *   next readiness poll (R2).
  */
 class TransactionSyncer
 {
     public const NOT_READY = 'NOT_READY';
 
-    /** @return bool false when Plaid reports NOT_READY; true once the update is applied */
-    public function sync(PlaidItem $item, PlaidItemSyncState $state, PlaidClient $client, string $accessToken): bool
-    {
-        $cursor = $state->cursor;
+    /** sync() outcomes */
+    public const APPLIED = 'applied';
+    public const NOT_READY_YET = 'not_ready';
+    public const STOPPED = 'stopped';
 
+    public const MUTATION_DURING_PAGINATION = 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION';
+
+    /** Restarts allowed in one run before the mutation error counts as a failure. */
+    public const MAX_RESTARTS = 3;
+
+    /**
+     * @return string APPLIED once the whole update is stored, NOT_READY_YET
+     *                when Plaid reports NOT_READY, STOPPED when the link is
+     *                being removed or is disconnected (nothing more written)
+     */
+    public function sync(PlaidItem $item, PlaidItemSyncState $state, PlaidClient $client, string $accessToken): string
+    {
+        $firstCursor = $state->cursor;
+        $restarts = 0;
+
+        while (true) {
+            try {
+                return $this->applyUpdate($item, $state, $client, $accessToken, $firstCursor);
+            } catch (PlaidError $e) {
+                if ($e->errorCode !== self::MUTATION_DURING_PAGINATION || $restarts >= self::MAX_RESTARTS) {
+                    throw $e;
+                }
+                $restarts++; // restart from the update's first cursor (R5)
+            }
+        }
+    }
+
+    private function applyUpdate(PlaidItem $item, PlaidItemSyncState $state, PlaidClient $client, string $accessToken, ?string $cursor): string
+    {
         do {
             $page = $client->syncTransactions($accessToken, $cursor);
-            $updateStatus = is_string($page['transactions_update_status'] ?? null) ? $page['transactions_update_status'] : null;
 
+            $updateStatus = is_string($page['transactions_update_status'] ?? null) ? $page['transactions_update_status'] : null;
             if ($updateStatus === self::NOT_READY) {
-                return false;
+                return self::NOT_READY_YET;
             }
 
-            DB::transaction(function () use ($item, $page) {
+            $next = $page['next_cursor'] ?? null;
+            $cursor = is_string($next) && $next !== '' ? $next : $cursor;
+            $hasMore = (bool) ($page['has_more'] ?? false);
+
+            $written = DB::transaction(function () use ($item, $state, $page, $hasMore, $cursor, $updateStatus) {
+                $locked = PlaidItemSyncState::whereKey($state->getKey())->lockForUpdate()->first();
+                if ($locked === null || self::isStopped($locked)) {
+                    return $locked;
+                }
+
                 foreach (['added', 'modified'] as $list) {
                     foreach ((array) ($page[$list] ?? []) as $entry) {
                         if (is_array($entry)) {
@@ -51,21 +97,53 @@ class TransactionSyncer
                         }
                     }
                 }
+                foreach ((array) ($page['removed'] ?? []) as $entry) {
+                    $this->remove($item, $entry);
+                }
+
+                $locked->sync_heartbeat_at = Carbon::now();
+                if (!$hasMore) {
+                    $locked->cursor = $cursor;
+                    $locked->update_status = $updateStatus;
+                }
+                $locked->save();
+
+                return $locked;
             });
 
-            $next = $page['next_cursor'] ?? null;
-            $cursor = is_string($next) && $next !== '' ? $next : $cursor;
-            $hasMore = (bool) ($page['has_more'] ?? false);
-
-            $state->sync_heartbeat_at = Carbon::now();
-            $state->save();
+            if ($written !== null) {
+                // Keep the job's copy in step with the row it locked.
+                $state->setRawAttributes($written->getAttributes(), true);
+            }
+            if ($written === null || self::isStopped($written)) {
+                return self::STOPPED;
+            }
         } while ($hasMore);
 
-        $state->cursor = $cursor;
-        $state->update_status = $updateStatus;
-        $state->save();
+        return self::APPLIED;
+    }
 
-        return true;
+    /** The link is being removed or is gone: nothing may be written for it (R5). */
+    public static function isStopped(PlaidItemSyncState $state): bool
+    {
+        return in_array($state->status, [PlaidItemSyncState::STATUS_REMOVING, PlaidItemSyncState::STATUS_DISCONNECTED], true);
+    }
+
+    /**
+     * Soft-delete a removed transaction. An id never stored, or a row already
+     * deleted, is left alone, so a replay is a no-op.
+     */
+    private function remove(PlaidItem $item, mixed $entry): void
+    {
+        $plaidId = is_array($entry) ? ($entry['transaction_id'] ?? null) : $entry;
+        if (!is_string($plaidId) || $plaidId === '') {
+            return;
+        }
+
+        $tx = PlaidTransaction::where('user_id', (string) $item->user_id)
+            ->where('plaid_transaction_id', $plaidId)
+            ->first();
+        $tx?->delete();
     }
 
     private function upsert(PlaidItem $item, array $entry): void

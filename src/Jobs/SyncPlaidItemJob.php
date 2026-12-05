@@ -5,11 +5,12 @@ namespace ClarionApp\PlaidIntegration\Jobs;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
-use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
 use ClarionApp\PlaidIntegration\Sync\AccountUpdater;
 use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
+use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\TransactionSyncer;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
@@ -18,6 +19,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Downloads one link's transactions, accounts and balances (research R2, R5).
@@ -36,7 +38,6 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
     use Dispatchable, InteractsWithQueue, Queueable;
 
     public const READINESS_FAILED_MESSAGE = 'Your institution did not make its transactions available in time. Clarion will try again later; if this keeps happening, remove the link and link it again.';
-    public const SYNC_FAILED_MESSAGE = 'Clarion could not download from Plaid. It will try again later.';
 
     public int $tries = 1;
 
@@ -97,7 +98,7 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
         // Keys missing or changed: the link is not syncable (the keys_changed
         // overlay, R1). Nothing is written to the link.
         $credential = PlaidCredential::where('user_id', $item->user_id)->first();
-        if ($credential === null || KeyFingerprint::forCredential($credential) !== $item->key_fingerprint) {
+        if ($credential === null || LinkAvailability::keysChanged($item, $credential)) {
             return;
         }
 
@@ -109,26 +110,70 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
         $client = $factory->forCredential($credential);
 
         try {
-            $ready = $syncer->sync($item, $state, $client, $accessToken);
-            if (!$ready) {
-                $this->scheduleReadinessPoll($state);
+            $outcome = $syncer->sync($item, $state, $client, $accessToken);
+            if ($outcome === TransactionSyncer::STOPPED) {
+                return; // removal committed: write nothing more (R5)
+            }
+            if ($outcome === TransactionSyncer::NOT_READY_YET) {
+                $this->writeState($state, fn (PlaidItemSyncState $locked) => $this->scheduleReadinessPoll($locked));
 
                 return;
             }
 
             $accounts->update($item, $client, $accessToken);
         } catch (PlaidError $e) {
-            // US1 scope: record the failure with a fixed message. The error
-            // catalogue and retry ladder come in T054/T070.
-            $state->status = PlaidItemSyncState::STATUS_FAILED;
-            $state->last_error_code = $e->errorCode;
-            $state->last_error_message = self::SYNC_FAILED_MESSAGE;
-            $state->save();
+            $this->writeState($state, fn (PlaidItemSyncState $locked) => $this->recordFailure($locked, $e));
 
             return;
         }
 
-        $this->recordSuccess($state);
+        $this->writeState($state, fn (PlaidItemSyncState $locked) => $this->recordSuccess($locked));
+    }
+
+    /**
+     * Apply $change to the link's sync-state row under lockForUpdate, unless
+     * the link is being removed or is disconnected (R5), then bring the job's
+     * copy in step with the row.
+     */
+    private function writeState(PlaidItemSyncState $state, callable $change): void
+    {
+        $written = DB::transaction(function () use ($state, $change) {
+            $locked = PlaidItemSyncState::whereKey($state->getKey())->lockForUpdate()->first();
+            if ($locked === null || TransactionSyncer::isStopped($locked)) {
+                return $locked;
+            }
+
+            $change($locked);
+            $locked->save();
+
+            return $locked;
+        });
+
+        if ($written !== null) {
+            $state->setRawAttributes($written->getAttributes(), true);
+        }
+    }
+
+    /**
+     * A failed download (T054, research R5): the link becomes `failed` with a
+     * plain message from ErrorCatalog, and the next attempt is written as
+     * next_retry_at from retry_ladder_minutes for the sweep to request. The
+     * job never queues itself. Once the ladder is used up, next_retry_at is
+     * cleared and the interval-based run applies. Stored transactions and the
+     * cursor are untouched (FR-023).
+     */
+    private function recordFailure(PlaidItemSyncState $state, PlaidError $error): void
+    {
+        // A failure streak counts from the first failure after a success,
+        // readiness poll or other state.
+        $failures = $state->status === PlaidItemSyncState::STATUS_FAILED ? (int) $state->retry_count + 1 : 1;
+        $delay = ErrorCatalog::retryDelayMinutes($failures);
+
+        $state->status = PlaidItemSyncState::STATUS_FAILED;
+        $state->last_error_code = $error->errorCode;
+        $state->last_error_message = ErrorCatalog::message($error);
+        $state->retry_count = min(255, $failures);
+        $state->next_retry_at = $delay === null ? null : Carbon::now()->addMinutes($delay);
     }
 
     /**
@@ -154,7 +199,6 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
             $state->retry_count = 0;
             $state->last_error_code = null;
             $state->last_error_message = self::READINESS_FAILED_MESSAGE;
-            $state->save();
 
             return;
         }
@@ -162,7 +206,6 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
         $step = min((int) $state->retry_count, count($ladder) - 1);
         $state->next_retry_at = $now->copy()->addMinutes((int) $ladder[$step]);
         $state->retry_count = min(255, (int) $state->retry_count + 1);
-        $state->save();
     }
 
     /** The data-model state machine on success. */
@@ -179,7 +222,5 @@ class SyncPlaidItemJob implements ShouldQueue, ShouldBeUnique
         } elseif ($state->status === PlaidItemSyncState::STATUS_FAILED) {
             $state->status = PlaidItemSyncState::STATUS_SYNCING_HISTORY;
         }
-
-        $state->save();
     }
 }

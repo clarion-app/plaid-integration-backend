@@ -12,6 +12,7 @@ use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
 use ClarionApp\PlaidIntegration\Sync\DuplicateLinkDetector;
 use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
+use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -55,11 +56,40 @@ class ItemController
     }
 
     /**
-     * POST /items/{id}/refresh (contracts/api.md). T052 stub: T054 implements it.
+     * POST /items/{id}/refresh (contracts/api.md, FR-012): request a download
+     * now through SyncDispatcher. 202 {queued: true}, or {queued: false,
+     * reason: already_syncing} when the stamps show one queued or running.
+     * 409 when the link is needs_attention (including the keys_changed
+     * overlay), removing or disconnected; nothing is requested then.
      */
     public function refresh(Request $request, string $id): JsonResponse
     {
-        return response()->json([], 501);
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->with('syncState')
+            ->firstOrFail();
+
+        $status = $item->syncState?->status;
+        if ($status === null || in_array($status, SyncDispatcher::UNSYNCABLE_STATUSES, true)) {
+            return response()->json(['error' => 'not_syncable', 'status' => $status], 409);
+        }
+        if (LinkAvailability::keysChanged($item)) {
+            return response()->json(['error' => 'not_syncable', 'status' => PlaidItemSyncState::STATUS_NEEDS_ATTENTION, 'attention_reason' => 'keys_changed'], 409);
+        }
+
+        $outcome = $this->dispatcher->request((string) $item->id);
+        if ($outcome === SyncDispatcher::QUEUED) {
+            return response()->json(['queued' => true], 202);
+        }
+        if ($outcome === SyncDispatcher::ALREADY_SYNCING) {
+            return response()->json(['queued' => false, 'reason' => SyncDispatcher::ALREADY_SYNCING], 202);
+        }
+        if ($outcome === SyncDispatcher::NOT_SYNCABLE) {
+            // The state changed between the check above and the dispatcher's lock.
+            return response()->json(['error' => 'not_syncable'], 409);
+        }
+
+        abort(404);
     }
 
     /**

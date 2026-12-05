@@ -25,7 +25,10 @@ use Illuminate\Support\Carbon;
  * syncing_history inside their readiness window (their polls come from
  * next_retry_at), and links under the keys_changed overlay.
  *
- * Minimal version (T041): T055 adds the schedule entry and pending removals.
+ * The due-link query is backed by the index on next_retry_at. The provider
+ * schedules this command every minute with withoutOverlapping
+ * (sweep_mutex_minutes). Re-queuing pending removals (`removing` links with a
+ * due next_retry_at) arrives with RemovePlaidItemJob in T078.
  */
 class SyncPlaidItemsCommand extends Command
 {
@@ -40,11 +43,7 @@ class SyncPlaidItemsCommand extends Command
 
         $due = PlaidItemSyncState::query()
             ->whereHas('item', fn (Builder $q) => $q->whereNull('disconnected_at'))
-            ->whereNotIn('status', [
-                PlaidItemSyncState::STATUS_NEEDS_ATTENTION,
-                PlaidItemSyncState::STATUS_REMOVING,
-                PlaidItemSyncState::STATUS_DISCONNECTED,
-            ])
+            ->whereNotIn('status', SyncDispatcher::UNSYNCABLE_STATUSES)
             ->where(function (Builder $q) use ($now, $intervalStart) {
                 $q->where('next_retry_at', '<=', $now)
                     ->orWhere(function (Builder $interval) use ($now, $intervalStart) {
@@ -72,7 +71,7 @@ class SyncPlaidItemsCommand extends Command
             }
 
             if ($fingerprints[$userId] === null || $fingerprints[$userId] !== $item->key_fingerprint) {
-                continue; // keys_changed overlay: not syncable (R1)
+                continue; // keys_changed overlay (LinkAvailability): not syncable (R1)
             }
 
             $dispatcher->request((string) $item->id);

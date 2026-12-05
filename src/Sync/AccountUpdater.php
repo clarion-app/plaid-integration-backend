@@ -4,6 +4,7 @@ namespace ClarionApp\PlaidIntegration\Sync;
 
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClient;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
@@ -18,6 +19,8 @@ use Illuminate\Support\Facades\DB;
  *   so an unchanged re-download leaves every row clean (finding M2, SC-004).
  * - A stored account missing from the list gets closed_at; one that
  *   reappears has it cleared (FR-034).
+ * - The writes run under lockForUpdate on the link's sync-state row and are
+ *   skipped when the link is removing or disconnected (R5).
  */
 class AccountUpdater
 {
@@ -31,6 +34,13 @@ class AccountUpdater
         $userId = (string) $item->user_id;
 
         DB::transaction(function () use ($item, $listed, $now, $userId) {
+            // Same rule as a sync page (R5): nothing is written once removal
+            // has committed, and the row lock orders this after it.
+            $state = PlaidItemSyncState::where('plaid_item_id', $item->id)->lockForUpdate()->first();
+            if ($state === null || TransactionSyncer::isStopped($state)) {
+                return;
+            }
+
             $seen = [];
             foreach ($listed as $entry) {
                 $plaidId = (string) ($entry['account_id'] ?? '');
