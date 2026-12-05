@@ -56,6 +56,7 @@ class CheckPlaidHealthCommand extends Command
         $this->deadline = Carbon::now()->addSeconds((int) config('plaid-integration.health_run_seconds', 45));
 
         try {
+            $this->recheckItems($factory, $writer);
             $this->checkItems($factory, $writer);
             $this->checkInstitutions($factory, $writer);
         } catch (Throwable $e) {
@@ -68,6 +69,38 @@ class CheckPlaidHealthCommand extends Command
     private function canCall(int $limit): bool
     {
         return $this->calls < $limit && Carbon::now()->lt($this->deadline);
+    }
+
+    /**
+     * The post-repair rechecks: poll rows whose repair left a due recheck and
+     * whose last recheck is over 24 h ago, oldest first. They run before the
+     * scheduled checks and share their cap.
+     */
+    private function recheckItems(PlaidClientFactory $factory, HealthWriter $writer): void
+    {
+        $limit = $this->callCap - 1;
+        $now = Carbon::now();
+
+        $ids = PollableLinks::query()
+            ->join('plaid_item_health_polls as hp', 'hp.plaid_item_id', '=', 'plaid_items.id')
+            ->whereNotNull('hp.recheck_due_at')
+            ->where('hp.recheck_due_at', '<=', $now)
+            ->where(fn ($q) => $q->whereNull('hp.last_recheck_at')->orWhere('hp.last_recheck_at', '<=', $now->copy()->subDay()))
+            ->orderBy('hp.recheck_due_at')
+            ->orderBy('plaid_items.id')
+            ->pluck('plaid_items.id');
+
+        foreach ($ids as $id) {
+            if (!$this->canCall($limit)) {
+                return;
+            }
+
+            try {
+                $this->checkItem((string) $id, $factory, $writer, true);
+            } catch (Throwable $e) {
+                Log::warning('plaid-integration: health recheck of item '.$id.' failed: '.get_class($e));
+            }
+        }
     }
 
     private function checkItems(PlaidClientFactory $factory, HealthWriter $writer): void
@@ -97,14 +130,14 @@ class CheckPlaidHealthCommand extends Command
         }
     }
 
-    private function checkItem(string $id, PlaidClientFactory $factory, HealthWriter $writer): void
+    private function checkItem(string $id, PlaidClientFactory $factory, HealthWriter $writer, bool $recheck = false): void
     {
         $item = PlaidItem::query()->with(['syncState', 'secret'])->find($id);
         if ($item === null || !$this->pollable($item)) {
             return;
         }
 
-        if (!$this->claimItem($item)) {
+        if (!$this->claimItem($item, $recheck)) {
             return;
         }
         $this->calls++;
@@ -124,10 +157,14 @@ class CheckPlaidHealthCommand extends Command
         }
     }
 
-    /** Claim in a short transaction; false when the link is no longer due or pollable. */
-    private function claimItem(PlaidItem $item): bool
+    /**
+     * Claim in a short transaction; false when the link is no longer due or
+     * pollable. A recheck is due by recheck_due_at (and the 24 h rule), a
+     * scheduled check by next_check_at.
+     */
+    private function claimItem(PlaidItem $item, bool $recheck = false): bool
     {
-        return DB::transaction(function () use ($item) {
+        return DB::transaction(function () use ($item, $recheck) {
             $now = Carbon::now();
             PlaidItemHealthPoll::insertOrIgnore([[
                 'id'            => (string) Str::uuid(),
@@ -138,7 +175,16 @@ class CheckPlaidHealthCommand extends Command
             ]]);
 
             $poll = PlaidItemHealthPoll::where('plaid_item_id', $item->id)->lockForUpdate()->first();
-            if ($poll === null || ($poll->next_check_at !== null && $poll->next_check_at->gt($now))) {
+            if ($poll === null) {
+                return false;
+            }
+
+            $due = $recheck
+                ? $poll->recheck_due_at !== null
+                    && $poll->recheck_due_at->lte($now)
+                    && ($poll->last_recheck_at === null || $poll->last_recheck_at->lte($now->copy()->subDay()))
+                : $poll->next_check_at === null || $poll->next_check_at->lte($now);
+            if (!$due) {
                 return false;
             }
 
@@ -151,7 +197,7 @@ class CheckPlaidHealthCommand extends Command
                 'last_attempt_at' => $now,
                 'next_check_at'   => $now->copy()->addHours((int) config('plaid-integration.health_check_hours', 12)),
                 'recheck_due_at'  => null,
-            ])->save();
+            ] + ($recheck ? ['last_recheck_at' => $now] : []))->save();
 
             return true;
         });

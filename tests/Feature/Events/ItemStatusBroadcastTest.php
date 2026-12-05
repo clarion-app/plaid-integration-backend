@@ -27,7 +27,11 @@ class ItemStatusBroadcastTest extends TestCase
 
     private const ITEM_KEYS_WITHOUT_ACCOUNTS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
-        'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at',
+        'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'connection_health',
+    ];
+
+    private const CONNECTION_HEALTH_KEYS = [
+        'consent_expires_at', 'consent_state', 'consent_warning', 'checked_at', 'problem',
     ];
 
     private function assertNoSecretIn(string $text): void
@@ -55,6 +59,7 @@ class ItemStatusBroadcastTest extends TestCase
         }
         $payload = end($recorder->broadcasts)['payload'];
         $this->assertEqualsCanonicalizing(self::ITEM_KEYS_WITHOUT_ACCOUNTS, array_keys($payload), 'the Item resource without accounts');
+        $this->assertEqualsCanonicalizing(self::CONNECTION_HEALTH_KEYS, array_keys($payload['connection_health']));
         $this->assertSame($item->id, $payload['id']);
         $this->assertSame('syncing_history', $payload['status']);
         $this->assertNoSecretIn(json_encode($recorder->broadcasts));

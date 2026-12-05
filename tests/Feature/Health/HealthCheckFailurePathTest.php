@@ -149,6 +149,13 @@ class HealthCheckFailurePathTest extends TestCase
         }
         $this->assertStringContainsString(self::SENTENCES[$sentence], $bridge->allPayloadText(), 'peers receive the sentence, and only the sentence');
 
+        // The owner reads the same sentence, in the list and in the broadcast.
+        $listed = collect($this->actingAs($owner, 'api')->getJson($this->api('/items'))->assertOk()->json('data'))->firstWhere('id', $id);
+        $this->assertSame(self::SENTENCES[$sentence], $listed['connection_health']['problem'], 'GET /items carries the stored sentence');
+        $broadcast = array_values(array_filter($broadcasts->payloadsFor(\ClarionApp\PlaidIntegration\Events\PlaidItemStatusChanged::class), fn (array $p) => $p['id'] === $id));
+        $this->assertNotSame([], $broadcast, 'premise: the failure was broadcast for the link');
+        $this->assertSame(self::SENTENCES[$sentence], end($broadcast)['connection_health']['problem'], 'the broadcast carries the stored sentence');
+
         // The user's next actions still work, with Plaid answering normally again.
         $ok = $this->startPlaidStandIn();
         $ok->bind($this->app);

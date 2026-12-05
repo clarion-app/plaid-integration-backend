@@ -7,6 +7,7 @@ use ClarionApp\PlaidIntegration\Jobs\RemovePlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
+use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
@@ -21,6 +22,7 @@ use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * Institution links (contracts/api.md §POST /items, §GET /items). Every query
@@ -114,10 +116,13 @@ class ItemController
      * Link succeeds, with body {mode: repair|accounts} (default repair).
      *
      * - repair: the link must be needs_attention (not transactions_unavailable)
-     *   and not under the keys_changed overlay. It becomes active, its
-     *   attention and error fields are cleared, and a download is requested
-     *   through SyncDispatcher (which refuses needs_attention, so the status
-     *   is written first, in the same transaction).
+     *   or have a consent that expires within the warning window or has
+     *   expired, and not be under the keys_changed overlay. A needs_attention
+     *   link becomes active and its attention and error fields are cleared; a
+     *   renewal keeps its status. Either way repaired_at is stamped, one
+     *   health recheck is scheduled, and a download is requested through
+     *   SyncDispatcher (which refuses needs_attention, so the status is
+     *   written first, in the same transaction).
      * - accounts: the link must be active or failed and not under the
      *   overlay. A download is requested; a repeat while one is queued
      *   requests nothing more.
@@ -148,13 +153,19 @@ class ItemController
             }
 
             if ($mode === LinkAvailability::MODE_REPAIR) {
-                $state->status = PlaidItemSyncState::STATUS_ACTIVE;
-                $state->attention_reason = null;
-                $state->last_error_code = null;
-                $state->last_error_message = null;
-                $state->retry_count = 0;
-                $state->next_retry_at = null;
-                $state->save();
+                // Only a link that needed attention is rewritten; a renewal
+                // of an expiring consent keeps its status, error and retries.
+                if ($state->status === PlaidItemSyncState::STATUS_NEEDS_ATTENTION) {
+                    $state->status = PlaidItemSyncState::STATUS_ACTIVE;
+                    $state->attention_reason = null;
+                    $state->last_error_code = null;
+                    $state->last_error_message = null;
+                    $state->retry_count = 0;
+                    $state->next_retry_at = null;
+                    $state->save();
+                }
+
+                $this->recordRepair($item);
             }
 
             $outcome = $this->dispatcher->request((string) $item->id);
@@ -175,6 +186,36 @@ class ItemController
         ItemStatusBroadcast::send($item);
 
         return ItemResource::make($item)->response()->setStatusCode(200);
+    }
+
+    /**
+     * Stamp repaired_at and schedule the one post-repair health recheck, in
+     * the caller's transaction. The sync-state row is already locked, so the
+     * item row is locked second, as every other writer does.
+     */
+    private function recordRepair(PlaidItem $item): void
+    {
+        $now = Carbon::now();
+
+        $row = PlaidItem::query()->whereKey($item->id)->lockForUpdate()->first();
+        if ($row !== null) {
+            $row->repaired_at = $now;
+            $row->save();
+        }
+
+        $due = $now->copy()->addMinutes((int) config('plaid-integration.repair_recheck_delay_minutes', 2));
+        $updated = PlaidItemHealthPoll::where('plaid_item_id', $item->id)->update(['recheck_due_at' => $due, 'updated_at' => $now]);
+        if ($updated === 0) {
+            PlaidItemHealthPoll::insertOrIgnore([[
+                'id'             => (string) Str::uuid(),
+                'plaid_item_id'  => $item->id,
+                'user_id'        => $item->user_id,
+                'recheck_due_at' => $due,
+                'created_at'     => $now,
+                'updated_at'     => $now,
+            ]]);
+            PlaidItemHealthPoll::where('plaid_item_id', $item->id)->update(['recheck_due_at' => $due]);
+        }
     }
 
     /**

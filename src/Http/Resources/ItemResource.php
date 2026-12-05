@@ -4,11 +4,14 @@ namespace ClarionApp\PlaidIntegration\Http\Resources;
 
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
+use ClarionApp\PlaidIntegration\Sync\ConnectionHealth;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\SyncStamps;
 use DateTimeInterface;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Carbon;
 
 /**
  * The Item resource (contracts/api.md §GET /items). An allow-list: no
@@ -55,6 +58,24 @@ class ItemResource extends JsonResource
             $message = LinkAvailability::KEYS_CHANGED_MESSAGE;
         }
 
+        // Connection health: computed on read from stored facts and this
+        // node's clock, never stored. Consent is information only under the
+        // keys_changed overlay and for a stored needs_attention link.
+        $ending = in_array($state?->status, [PlaidItemSyncState::STATUS_REMOVING, PlaidItemSyncState::STATUS_DISCONNECTED], true);
+        $now = Carbon::now();
+        $consentState = ConnectionHealth::consentState($item, $now);
+        $renewable = in_array($state?->status, [
+            PlaidItemSyncState::STATUS_SYNCING_HISTORY,
+            PlaidItemSyncState::STATUS_ACTIVE,
+            PlaidItemSyncState::STATUS_FAILED,
+        ], true) && !$overlaid;
+
+        if ($renewable && $consentState === ConnectionHealth::CONSENT_EXPIRED) {
+            $status = PlaidItemSyncState::STATUS_NEEDS_ATTENTION;
+            $attentionReason = ErrorCatalog::REASON_CONSENT_EXPIRED;
+            $message = ErrorCatalog::CONSENT_EXPIRED_MESSAGE;
+        }
+
         $data = [
             'id'                       => $item->id,
             'institution_name'         => $item->institution_name,
@@ -66,6 +87,13 @@ class ItemResource extends JsonResource
             'revoke_unconfirmed'       => (bool) ($state?->revoke_unconfirmed ?? false),
             'last_success_at'          => self::iso($state?->last_success_at),
             'last_attempt_at'          => self::iso($state?->last_attempt_at),
+            'connection_health'        => [
+                'consent_expires_at' => self::iso($item->consent_expires_at),
+                'consent_state'      => $consentState,
+                'consent_warning'    => $renewable && $consentState === ConnectionHealth::CONSENT_EXPIRING_SOON,
+                'checked_at'         => self::iso($item->health_checked_at),
+                'problem'            => $ending ? null : $item->health_problem,
+            ],
         ];
 
         if ($this->withAccounts) {

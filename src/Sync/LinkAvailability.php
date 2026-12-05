@@ -7,6 +7,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
 use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
+use Illuminate\Support\Carbon;
 
 /**
  * The keys_changed overlay (research R1, R5; data-model.md §Link state
@@ -30,6 +31,13 @@ final class LinkAvailability
 
     /** Stored states in which accounts mode is allowed (FR-034, R11). */
     private const ACCOUNTS_STATUSES = [
+        PlaidItemSyncState::STATUS_ACTIVE,
+        PlaidItemSyncState::STATUS_FAILED,
+    ];
+
+    /** Stored states in which repair may renew an expiring or expired consent. */
+    private const RENEWAL_STATUSES = [
+        PlaidItemSyncState::STATUS_SYNCING_HISTORY,
         PlaidItemSyncState::STATUS_ACTIVE,
         PlaidItemSyncState::STATUS_FAILED,
     ];
@@ -62,7 +70,10 @@ final class LinkAvailability
      *   the original keys or remove the link;
      * - needs_attention/transactions_unavailable: `transactions_unavailable`
      *   (removal is the only way out);
-     * - repair on a link that is not needs_attention: `not_needs_attention`;
+     * - repair on a link that neither needs attention nor needs renewal
+     *   (its consent expires within the warning window or has expired, and
+     *   its stored status is syncing_history, active or failed):
+     *   `not_needs_attention`;
      * - accounts on a link that is not active or failed: `not_updatable`.
      *
      * @return array{error: string, message: ?string}|null
@@ -89,8 +100,9 @@ final class LinkAvailability
                 : ['error' => 'not_updatable', 'message' => null];
         }
 
-        return $status === PlaidItemSyncState::STATUS_NEEDS_ATTENTION
-            ? null
-            : ['error' => 'not_needs_attention', 'message' => null];
+        $repairable = $status === PlaidItemSyncState::STATUS_NEEDS_ATTENTION
+            || (in_array($status, self::RENEWAL_STATUSES, true) && ConnectionHealth::needsRenewal($item, Carbon::now()));
+
+        return $repairable ? null : ['error' => 'not_needs_attention', 'message' => null];
     }
 }

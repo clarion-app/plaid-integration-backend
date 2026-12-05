@@ -26,6 +26,11 @@ final class ErrorCatalog
     /** attention_reason for OUTCOME_UNAVAILABLE (data-model.md). */
     public const REASON_TRANSACTIONS_UNAVAILABLE = 'transactions_unavailable';
 
+    /** The computed overlay for an expired consent (shown, never stored). */
+    public const REASON_CONSENT_EXPIRED = 'consent_expired';
+
+    public const CONSENT_EXPIRED_MESSAGE = 'Your permission to share this institution\'s data has expired. Use Repair to renew it.';
+
     public const TRANSACTIONS_UNAVAILABLE_MESSAGE = 'This institution does not provide transaction history through Plaid.';
 
     /** Item errors that need the user (R5): code => plain sentence. */

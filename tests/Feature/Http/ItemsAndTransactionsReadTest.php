@@ -23,7 +23,11 @@ class ItemsAndTransactionsReadTest extends TestCase
 
     private const ITEM_KEYS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
-        'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts',
+        'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts', 'connection_health',
+    ];
+
+    private const CONNECTION_HEALTH_KEYS = [
+        'consent_expires_at', 'consent_state', 'consent_warning', 'checked_at', 'problem',
     ];
 
     private const ACCOUNT_KEYS = [
@@ -86,6 +90,7 @@ class ItemsAndTransactionsReadTest extends TestCase
 
         $item = $response->json('data.0');
         $this->assertEqualsCanonicalizing(self::ITEM_KEYS, array_keys($item));
+        $this->assertEqualsCanonicalizing(self::CONNECTION_HEALTH_KEYS, array_keys($item['connection_health']));
         $this->assertSame($itemId, $item['id']);
         $this->assertSame('First Platypus Bank', $item['institution_name']);
         $this->assertSame('active', $item['status']);

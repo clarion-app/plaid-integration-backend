@@ -7,6 +7,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\LinksInstitutions;
 use Tests\Support\Fixtures\PlaidResponses;
@@ -161,6 +162,74 @@ class RepairJourneyTest extends TestCase
         $this->assertSame('active', $item['status']);
         $this->assertNull($item['attention_reason']);
         $this->assertFalse($item['syncing']);
+    }
+
+    #[Test]
+    public function repairing_a_link_that_needs_attention_also_stamps_repaired_at_and_schedules_one_recheck(): void
+    {
+        $this->breakTheLogin();
+        $this->assertNull(DB::table('plaid_items')->where('id', $this->itemId)->value('repaired_at'), 'premise');
+        $this->assertNull(DB::table('plaid_item_health_polls')->where('plaid_item_id', $this->itemId)->value('recheck_due_at'), 'premise');
+
+        $this->travel(1)->minutes();
+        $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$this->itemId.'/repaired'), ['mode' => 'repair'])->assertOk();
+
+        $this->assertSame('active', $this->state()->status);
+        $this->assertNull($this->state()->attention_reason);
+        $this->assertNull($this->state()->last_error_code);
+        $this->assertSame(0, (int) $this->state()->retry_count);
+        $this->assertSame(Carbon::now()->toDateTimeString(), Carbon::parse(DB::table('plaid_items')->where('id', $this->itemId)->value('repaired_at'))->toDateTimeString());
+        $poll = DB::table('plaid_item_health_polls')->where('plaid_item_id', $this->itemId)->first();
+        $this->assertNotNull($poll, 'a poll row exists');
+        $this->assertSame(Carbon::now()->addMinutes(2)->toDateTimeString(), Carbon::parse($poll->recheck_due_at)->toDateTimeString());
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function renewableStatuses(): array
+    {
+        return ['active' => ['active'], 'failed' => ['failed'], 'syncing_history' => ['syncing_history']];
+    }
+
+    #[DataProvider('renewableStatuses')]
+    #[Test]
+    public function a_renewal_repair_of_an_expiring_link_keeps_its_status_error_and_retry_fields_and_schedules_the_recheck(string $status): void
+    {
+        DB::table('plaid_items')->where('id', $this->itemId)->update(['consent_expires_at' => Carbon::now()->addDays(3)]);
+        $fields = $status === 'failed'
+            ? ['last_error_code' => 'network', 'last_error_message' => 'Clarion could not reach Plaid. It will try again shortly.', 'retry_count' => 2, 'next_retry_at' => Carbon::now()->addMinutes(30)]
+            : [];
+        DB::table('plaid_item_sync_states')->where('plaid_item_id', $this->itemId)->update(['status' => $status] + $fields);
+        $before = $this->state()->getAttributes();
+        $this->travel(1)->minutes();
+
+        $this->plaid->route('/link/token/create', PlaidResponses::linkTokenCreate('link-sandbox-fixture-renew'));
+        $this->actingAs($this->user, 'api')->postJson($this->api('/link-token'), ['item_id' => $this->itemId, 'mode' => 'repair'])->assertOk();
+        $response = $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$this->itemId.'/repaired'), ['mode' => 'repair']);
+        $response->assertOk();
+
+        $state = $this->state();
+        $this->assertSame($status, $state->status, 'a renewal never changes the stored status');
+        $this->assertSame($before['last_error_code'], $state->last_error_code);
+        $this->assertSame($before['last_error_message'], $state->last_error_message);
+        $this->assertSame($before['retry_count'], $state->getAttributes()['retry_count']);
+        $this->assertSame($before['attention_reason'], $state->attention_reason);
+        $this->assertSame(1, DB::table('jobs')->count(), 'a download is requested');
+        $this->assertSame(Carbon::now()->toDateTimeString(), Carbon::parse(DB::table('plaid_items')->where('id', $this->itemId)->value('repaired_at'))->toDateTimeString());
+        $this->assertSame(
+            Carbon::now()->addMinutes(2)->toDateTimeString(),
+            Carbon::parse(DB::table('plaid_item_health_polls')->where('plaid_item_id', $this->itemId)->value('recheck_due_at'))->toDateTimeString()
+        );
+        $this->assertSame('awaiting_check', $response->json('data.connection_health.consent_state'));
+    }
+
+    #[Test]
+    public function a_refused_repair_stamps_nothing_and_schedules_nothing(): void
+    {
+        $this->travel(1)->minutes();
+        $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$this->itemId.'/repaired'), ['mode' => 'repair'])->assertStatus(409);
+
+        $this->assertNull(DB::table('plaid_items')->where('id', $this->itemId)->value('repaired_at'));
+        $this->assertNull(DB::table('plaid_item_health_polls')->where('plaid_item_id', $this->itemId)->value('recheck_due_at'));
     }
 
     #[Test]
