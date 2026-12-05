@@ -2,6 +2,7 @@
 
 namespace ClarionApp\PlaidIntegration\Sync;
 
+use Carbon\CarbonInterface;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
@@ -27,12 +28,20 @@ use Illuminate\Support\Facades\DB;
 class HealthWriter
 {
     /**
-     * A successful /item/get. Always saves: `health_checked_at` moves every
-     * time, so every successful check publishes the row and broadcasts once.
+     * A successful /item/get asked for at $askedAt (default now). Saves every
+     * time, because `health_checked_at` (set to $askedAt) moves, so every
+     * successful check publishes the row and broadcasts once. An answer asked
+     * for before the one already stored is older news and writes nothing.
      */
-    public function item(PlaidItem $item, array $response): bool
+    public function item(PlaidItem $item, array $response, ?CarbonInterface $askedAt = null): bool
     {
-        $saved = $this->locked($item, function (PlaidItem $row) use ($response): bool {
+        $askedAt ??= Carbon::now();
+
+        $saved = $this->locked($item, function (PlaidItem $row) use ($response, $askedAt): bool {
+            if (self::newerStored($row, $askedAt)) {
+                return false;
+            }
+
             $values = HealthValues::fromItemGet($response);
 
             foreach (['consent_expires_at', 'bank_last_success_at', 'bank_last_failure_at'] as $column) {
@@ -44,7 +53,7 @@ class HealthWriter
                 $row->institution_id = $values['institution_id'];
             }
 
-            $row->health_checked_at = Carbon::now();
+            $row->health_checked_at = $askedAt;
             $row->health_problem = null;
             $row->save();
 
@@ -55,15 +64,17 @@ class HealthWriter
     }
 
     /**
-     * A failed /item/get: the catalogue sentence, and nothing else. Saves
-     * only when the sentence changes.
+     * A failed /item/get asked for at $askedAt (default now): the catalogue
+     * sentence, and nothing else. Saves only when the sentence changes, and
+     * never over a success asked for later.
      */
-    public function itemFailed(PlaidItem $item, PlaidError $error): bool
+    public function itemFailed(PlaidItem $item, PlaidError $error, ?CarbonInterface $askedAt = null): bool
     {
         $message = HealthCheckCatalog::message($error);
+        $askedAt ??= Carbon::now();
 
-        $saved = $this->locked($item, function (PlaidItem $row) use ($message): bool {
-            if ($row->health_problem === $message) {
+        $saved = $this->locked($item, function (PlaidItem $row) use ($message, $askedAt): bool {
+            if (self::newerStored($row, $askedAt) || $row->health_problem === $message) {
                 return false;
             }
             $row->health_problem = $message;
@@ -139,6 +150,12 @@ class HealthWriter
 
             return $write($row) ? $row : null;
         });
+    }
+
+    /** A successful check asked for after $askedAt is already stored. */
+    private static function newerStored(PlaidItem $row, CarbonInterface $askedAt): bool
+    {
+        return $row->health_checked_at !== null && $row->health_checked_at->greaterThan($askedAt);
     }
 
     private function announce(?PlaidItem $saved): bool

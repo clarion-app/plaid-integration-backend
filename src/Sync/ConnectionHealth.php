@@ -28,10 +28,12 @@ final class ConnectionHealth
         $expires = $item->consent_expires_at;
         $inWindow = $expires->lessThanOrEqualTo($now->copy()->addDays(self::warningDays()));
 
+        // A check in the repair's own second is not counted as following it:
+        // stored times are whole seconds. The claim keeps the recheck then.
         $repaired = $item->repaired_at;
         if (
             $repaired !== null
-            && ($item->health_checked_at === null || $repaired->greaterThan($item->health_checked_at))
+            && ($item->health_checked_at === null || $repaired->greaterThanOrEqualTo($item->health_checked_at))
             && $inWindow
             && $now->lessThan($repaired->copy()->addHours((int) config('plaid-integration.consent_awaiting_check_hours', 13)))
         ) {

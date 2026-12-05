@@ -25,6 +25,11 @@ Downloads your bank and credit card transactions through [Plaid](https://plaid.c
 - **Removal** revokes access at Plaid and lets you keep or delete the downloaded transactions.
   - If Plaid cannot be reached, the scheduler retries the revoke.
   - After 24 hours the token is deleted anyway, and the link is flagged `revoke_unconfirmed`.
+- **Connection health.** Plaid cannot call a Clarion node, so the node asks Plaid on its own schedule with `plaid:check-health` (every five minutes, in the background, after the sweep):
+  - `/item/get` per link every 12 h, plus one check 2 minutes after a repair (at most one such recheck per link per 24 h), and `/institutions/get_by_id` once per 24 h per owner and institution, shared by that owner's links. That is at most 4 Plaid calls per link per day; opening screens, refreshes and downloads add none.
+  - Each call is claimed first in a short locked transaction that moves the link's next check forward, so overlapping runs never call twice and a failing link is retried at the normal cadence. A run makes at most 10 calls (the last is kept for institutions) and stops after 45 s. It queues nothing and never changes a link's status, so a failed or slow check never delays or blocks a download, repair or removal.
+  - What is shown: the consent expiry, an **expiry warning** from 7 days before it with **Repair** (which renews access without changing the link's status), an expired consent shown as needing repair (display only: downloads continue), "awaiting check" after a repair until a check asked for after the repair confirms the new date (at most 13 h), when Plaid last updated from the bank and whether its latest attempt failed, a **Stale** mark (no bank update for 48 h, or a failure after the last success), when Clarion last checked, and the institution's website, whether it signs in on its own site and Plaid's reported health. A failed download at an institution Plaid reported degraded or down within the last 26 h has its message prefixed with "Plaid reports that … is having problems right now."
+  - A failed check keeps every stored value and shows only Clarion's own sentence; rejected keys show nothing new. Plaid's text is validated and bounded (name 255, website 512 http(s) or dropped).
 
 ## Requirements on the host
 
@@ -38,11 +43,14 @@ Settings are in `config/plaid-integration.php`, published with the `clarion-conf
 - `readiness_poll_minutes`;
 - `revoke_give_up_hours`;
 - `job_timeout` and `lock_seconds` (`lock_seconds` must exceed `job_timeout`);
-- `detail_backfill_spacing_minutes` (default 10).
+- `detail_backfill_spacing_minutes` (default 10);
+- health: `health_check_hours` (12), `institution_check_hours` (24), `repair_recheck_delay_minutes` (2), `health_calls_per_run` (10), `health_run_seconds` (45), `health_mutex_minutes` (10), `health_http_timeout_seconds` / `health_http_connect_timeout_seconds` (10 / 5), `consent_warning_days` (7), `bank_stale_hours` (48), `institution_health_fresh_hours` (26), `consent_awaiting_check_hours` (13). The provider refuses to boot when `health_check_hours < 12`, `institution_check_hours < 24`, `health_run_seconds >= 300` or `consent_awaiting_check_hours <= health_check_hours`: the first two would break the daily call budget, the last would let "awaiting check" lapse before a scheduled check.
+
+`plaid:check-health` is the first Clarion event that runs in the background: its mutex is released by `schedule:finish` when the run ends, so the scheduler's cache store must be shared between processes (the node's `database` store is).
 
 ## Bridge boundary
 
-Only `plaid_items`, `plaid_accounts` and `plaid_transactions` replicate over the multichain bridge. The following are local to the node and never replicated: `plaid_credentials` (Plaid keys), `plaid_item_secrets` (access tokens) and `plaid_item_sync_states` (cursor, sync bookkeeping and the re-download marker). A transaction's detail and an account's credit limit replicate with their rows; a peer never re-downloads a link it did not make.
+Only `plaid_items` (including its health columns), `plaid_institutions`, `plaid_accounts` and `plaid_transactions` replicate over the multichain bridge. `plaid_institutions` ids are deterministic per owner and institution, so two nodes never create two rows for one institution. The following are local to the node and never replicated: `plaid_credentials` (Plaid keys), `plaid_item_secrets` (access tokens), `plaid_item_sync_states` (cursor, sync bookkeeping and the re-download marker) and the health poll bookkeeping (`plaid_item_health_polls`, `plaid_institution_polls`). Only the node that holds a link's access token checks its health; other nodes show the copied values, with the expiry and Stale marks worked out against their own clock. A transaction's detail and an account's credit limit replicate with their rows; a peer never re-downloads a link it did not make.
 
 ## What the assistant may do
 
@@ -100,6 +108,10 @@ php artisan llm-client:reindex     # rebuilds the assistant's search index
 ```
 
 If `/docs/api` still shows the old ids, its cache may be warm from `scramble:cache`; `php artisan scramble:clear` resets it. The assistant does not read that cache.
+
+### Updating a node to the version with connection health
+
+This version adds one migration (`2026_12_06_000001_add_connection_health`). Apply it the same way, in one maintenance window, by the owner: stop the web server, the queue workers and the scheduler; deploy; `php artisan migrate`; start everything. Update every node that shares the bridge in the same window. Existing links keep working and gain their health information from their first check, with no re-linking. Afterwards `php artisan schedule:list` shows `plaid:check-health` after `plaid:sync-items`.
 
 ## Tests
 

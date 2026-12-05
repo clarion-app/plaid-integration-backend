@@ -199,7 +199,9 @@ class HealthWriteRaceTest extends RealDatabaseTestCase
         $last = end($itemPayloads)['entry']['tableData'];
         $this->assertNotNull($last['disconnected_at'], 'the last payload for the item says it is disconnected');
         foreach ($itemPayloads as $payload) {
-            $this->assertNull($payload['entry']['tableData']['health_checked_at'] ?? null, 'no payload carries a health write');
+            // A new link's first payload has only the columns it set; later ones have every column.
+            $data = $payload['entry']['tableData'];
+            $this->assertTrue(!array_key_exists('health_checked_at', $data) || $data['health_checked_at'] === null, 'no payload carries a health write');
         }
     }
 }

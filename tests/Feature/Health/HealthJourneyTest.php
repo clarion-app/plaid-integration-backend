@@ -433,4 +433,117 @@ class HealthJourneyTest extends TestCase
         $this->assertSame(self::SERVER_SENTENCE, $this->item($id)['connection_health']['problem']);
         $this->assertSame($expiry, Carbon::parse($this->item($id)['connection_health']['consent_expires_at'])->toDateTimeString());
     }
+
+    #[Test]
+    public function a_check_asked_before_a_repair_and_answered_after_it_does_not_confirm_the_repair(): void
+    {
+        $id = $this->linkPollable($this->owner, $this->plaid, 'mid', 'ins_mid');
+        $this->predateHealth($id);
+        $oldExpiry = Carbon::now()->addDays(5);
+        $this->answer = $this->itemAnswer('mid', $oldExpiry);
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->travelTo(Carbon::now()->addHours(12)->addMinute());
+        $repairedAt = null;
+        // The scheduled check is asked; while Plaid answers, the owner repairs.
+        $this->plaid->route('/item/get', function () use ($id, $oldExpiry, &$repairedAt) {
+            $this->travelTo(Carbon::now()->addSecond());
+            $repairedAt = Carbon::now();
+            $this->repair($id);
+            $this->travelTo(Carbon::now()->addSeconds(2));
+
+            return $this->itemAnswer('mid', $oldExpiry);
+        });
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->assertNotNull($repairedAt, 'premise: the repair happened during the call');
+        $this->assertSame('awaiting_check', $this->item($id)['connection_health']['consent_state'], 'an answer asked for before the repair says nothing about it');
+        $this->assertFalse($this->item($id)['connection_health']['consent_warning']);
+
+        $this->answer = $this->itemAnswer('mid', Carbon::now()->addDays(92));
+        $this->travelTo($repairedAt->copy()->addMinutes(2));
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame(1, $this->itemCallsSince($repairedAt->copy()->addMinutes(2), 'mid'), 'the recheck the repair scheduled ran');
+        $this->assertSame('ok', $this->item($id)['connection_health']['consent_state']);
+    }
+
+    #[Test]
+    public function a_check_answered_in_the_same_second_just_before_a_repair_does_not_confirm_the_repair(): void
+    {
+        $id = $this->linkPollable($this->owner, $this->plaid, 'sec', 'ins_sec');
+        $this->predateHealth($id);
+        $oldExpiry = Carbon::now()->addDays(5);
+        $this->answer = $this->itemAnswer('sec', $oldExpiry);
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->travelTo(Carbon::now()->addHours(12)->addMinute());
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame(Carbon::now()->toDateTimeString(), $this->itemRow($id)->health_checked_at->toDateTimeString(), 'premise: the scheduled check ran this second');
+
+        $repairedAt = Carbon::now();
+        $response = $this->repair($id);
+
+        $this->assertSame('awaiting_check', $response->json('data.connection_health.consent_state'), 'the check came before the repair, in the same second');
+        $this->assertSame('awaiting_check', $this->item($id)['connection_health']['consent_state']);
+
+        $this->answer = $this->itemAnswer('sec', Carbon::now()->addDays(92));
+        $this->travelTo($repairedAt->copy()->addMinutes(2));
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame('ok', $this->item($id)['connection_health']['consent_state']);
+    }
+
+    #[Test]
+    public function a_check_asked_in_the_same_second_just_after_a_repair_never_leaves_the_repair_awaiting_past_its_recheck(): void
+    {
+        $id = $this->linkPollable($this->owner, $this->plaid, 'aft', 'ins_aft');
+        $this->predateHealth($id);
+        // The repair did not renew: Plaid keeps reporting the old date.
+        $this->answer = $this->itemAnswer('aft', Carbon::now()->addDays(5));
+        $firstCheck = Carbon::now();
+        $this->assertSame(0, $this->runHealthCheck());
+
+        // The scheduled check falls due in the very second of the repair.
+        $this->travelTo($firstCheck->copy()->addHours(12));
+        $repairedAt = Carbon::now();
+        $this->repair($id);
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame(1, $this->itemCallsSince($repairedAt, 'aft'), 'premise: the scheduled check ran in the repair\'s second');
+
+        $this->travelTo($repairedAt->copy()->addMinutes(2));
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame(1, $this->itemCallsSince($repairedAt->copy()->addMinutes(2), 'aft'), 'the repair\'s recheck still ran');
+        $health = $this->item($id)['connection_health'];
+        $this->assertSame('expiring_soon', $health['consent_state'], 'the truthful warning is back after the recheck, not hidden for 13 h');
+        $this->assertTrue($health['consent_warning']);
+    }
+
+    #[Test]
+    public function an_answer_asked_for_earlier_never_overwrites_a_newer_one_stored_while_it_was_in_flight(): void
+    {
+        $id = $this->linkPollable($this->owner, $this->plaid, 'old', 'ins_old');
+        $this->predateHealth($id);
+        $oldExpiry = Carbon::now()->addDays(5);
+        $this->answer = $this->itemAnswer('old', $oldExpiry);
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->travelTo(Carbon::now()->addHours(12)->addMinute());
+        $newExpiry = Carbon::now()->addDays(92);
+        // A slow scheduled check; meanwhile the owner repairs and a second run
+        // makes the post-repair recheck, which Plaid answers with the new date.
+        $this->plaid->route('/item/get', function () use ($id, $oldExpiry, $newExpiry) {
+            $this->travelTo(Carbon::now()->addSecond());
+            $repairedAt = Carbon::now();
+            $this->repair($id);
+            $this->answer = $this->itemAnswer('old', $newExpiry);
+            $this->travelTo($repairedAt->copy()->addMinutes(2));
+            Artisan::call('plaid:check-health');
+            $this->assertSame($newExpiry->toDateTimeString(), $this->itemRow($id)->consent_expires_at?->toDateTimeString(), 'premise: the recheck stored the new date');
+
+            return $this->itemAnswer('old', $oldExpiry);
+        });
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->assertSame($newExpiry->toDateTimeString(), $this->itemRow($id)->consent_expires_at?->toDateTimeString(), 'the late, older answer is not stored over the newer one');
+        $this->assertSame('ok', $this->item($id)['connection_health']['consent_state']);
+    }
 }
