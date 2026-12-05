@@ -23,6 +23,8 @@ class TransactionController
     private const LIKE_ESCAPE = '!';
 
     /**
+     * List the owner's bank and card transactions, newest first, filtered by account (account_id), date range (from, to), amount range (min_amount, max_amount, compared without sign) and text search on the description or merchant (q)
+     *
      * @operationId plaidIntegration.transactions.list
      */
     public function index(TransactionIndexRequest $request): JsonResponse

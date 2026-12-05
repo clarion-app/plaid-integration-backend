@@ -1,0 +1,119 @@
+<?php
+
+namespace Tests\Feature\Assistant;
+
+use ClarionApp\Backend\ApiManager;
+use ClarionApp\LlmClient\Jobs\ReindexOperationsJob;
+use ClarionApp\LlmClient\Services\ApiCallValidator;
+use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
+use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\Test;
+use Tests\Concerns\DeclaresOperationIndexTable;
+use Tests\Concerns\GeneratesApiDescription;
+use Tests\Feature\Concerns\LinksInstitutions;
+use Tests\Support\Fixtures\PlaidResponses;
+use Tests\TestCase;
+
+/**
+ * The offered reads and the refresh, driven over HTTP as the assistant would
+ * call them (an authenticated user and the package's real routes), where the
+ * existing HTTP tests leave a gap: an owner with no keys or links, a refused
+ * refresh, and one filtered transactions call built from the indexed
+ * parameters and checked by the real call validator.
+ */
+class AssistantReadScopeTest extends TestCase
+{
+    use DeclaresOperationIndexTable;
+    use GeneratesApiDescription;
+    use LinksInstitutions;
+
+    protected function defineDatabaseMigrations(): void
+    {
+        parent::defineDatabaseMigrations();
+        $this->declareOperationIndexTable();
+    }
+
+    private function noSecretIn(string $text): void
+    {
+        foreach ([self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_SECRET, self::SENTINEL_CLIENT_ID, 'cursor-item-fixture'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text);
+        }
+    }
+
+    #[Test]
+    public function an_owner_with_no_keys_and_no_links_gets_empty_lists_and_404_for_a_link(): void
+    {
+        $owner = $this->makeUser();
+
+        $this->actingAs($owner, 'api')->getJson($this->api('/items'))->assertOk()->assertExactJson(['data' => []]);
+        $this->actingAs($owner, 'api')->getJson($this->api('/transactions'))->assertOk()
+            ->assertJsonPath('data', [])
+            ->assertJsonPath('meta.total', 0);
+        $this->actingAs($owner, 'api')->getJson($this->api('/items/00000000-0000-4000-8000-000000000000'))->assertStatus(404);
+        $this->actingAs($owner, 'api')->postJson($this->api('/items/00000000-0000-4000-8000-000000000000/refresh'))->assertStatus(404);
+    }
+
+    #[Test]
+    public function refresh_on_a_link_that_needs_attention_is_refused_plainly_with_no_secret(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($owner, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], [PlaidResponses::account('acc-1')]);
+        PlaidItemSyncState::where('plaid_item_id', $itemId)->firstOrFail()
+            ->forceFill(['status' => 'needs_attention', 'attention_reason' => 'ITEM_LOGIN_REQUIRED'])->save();
+
+        $response = $this->actingAs($owner, 'api')->postJson($this->api('/items/'.$itemId.'/refresh'))->assertStatus(409);
+
+        $this->assertSame('not_syncable', $response->json('error'));
+        $this->assertSame('needs_attention', $response->json('status'));
+        $this->noSecretIn($response->getContent());
+        $this->assertSame(0, DB::table('jobs')->count(), 'nothing may be queued for a link that needs attention');
+    }
+
+    #[Test]
+    public function one_filtered_transactions_call_built_from_the_indexed_parameters_returns_only_the_owners_matches(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $owner = $this->makeUser();
+        $other = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $this->sentinelCredentials($other);
+        $plaid = $this->scriptPlaidRoutes();
+
+        $this->linkAndSync($owner, $plaid, [
+            PlaidResponses::transaction('own-in-range', 'acc-1', amount: 4.50, date: '2026-11-12', name: 'STARBUCKS #1', merchantName: 'Starbucks'),
+            PlaidResponses::transaction('own-too-early', 'acc-1', amount: 4.50, date: '2026-10-12', name: 'STARBUCKS #1', merchantName: 'Starbucks'),
+            PlaidResponses::transaction('own-other-merchant', 'acc-1', amount: 9.00, date: '2026-11-13', name: 'Corner Market', merchantName: null),
+        ], [PlaidResponses::account('acc-1')]);
+        $this->linkAndSync($other, $plaid, [
+            PlaidResponses::transaction('foreign-in-range', 'acc-1', amount: 4.50, date: '2026-11-12', name: 'STARBUCKS #2', merchantName: 'Starbucks'),
+        ], [PlaidResponses::account('acc-1')], plaidItemId: 'item-fixture-other');
+
+        (new ReindexOperationsJob())->handle();
+
+        $id = 'plaidIntegration.transactions.list';
+        $row = DB::table('operation_search_index')->where('operation_id', $id)->first();
+        $this->assertNotNull($row, "$id: is not in the search index");
+        $indexed = array_keys((json_decode((string) $row->param_schema, true) ?: [])['query'] ?? []);
+        foreach (['q', 'from', 'to'] as $name) {
+            $this->assertContains($name, $indexed, "$id: the indexed parameters lack '$name'");
+        }
+
+        $query = [$indexed[array_search('q', $indexed, true)] => 'starbucks', 'from' => '2026-11-01', 'to' => '2026-11-30'];
+        $details = ApiManager::getOperationDetails($id);
+        $verdict = ApiCallValidator::validate($id, strtoupper($details['method']), $details['path']);
+        $this->assertSame('allow', $verdict['status'], "$id: the call validator did not allow the call: ".json_encode($verdict));
+
+        $response = $this->actingAs($owner, 'api')
+            ->getJson('/api'.$details['path'].'?'.http_build_query($query))
+            ->assertOk();
+
+        $byUuid = PlaidTransaction::withTrashed()->pluck('plaid_transaction_id', 'id')->all();
+        $returned = array_map(fn (array $row) => $byUuid[$row['id']] ?? 'unknown:'.$row['id'], $response->json('data'));
+        $this->assertSame(['own-in-range'], $returned);
+        $this->assertSame(1, $response->json('meta.total'));
+    }
+}

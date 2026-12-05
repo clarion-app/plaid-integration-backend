@@ -36,6 +36,8 @@ class ItemController
     }
 
     /**
+     * List the owner's bank links (connected banks and card issuers) with their accounts, balances, status and last update time
+     *
      * @operationId plaidIntegration.links.list
      */
     public function index(Request $request): AnonymousResourceCollection
@@ -50,6 +52,8 @@ class ItemController
     }
 
     /**
+     * Show one of the owner's bank links by id, with its accounts, balances, status and last update time
+     *
      * @operationId plaidIntegration.links.show
      */
     public function show(Request $request, string $id): ItemResource
@@ -63,6 +67,8 @@ class ItemController
     }
 
     /**
+     * Request a refresh of one of the owner's bank links: the new transactions Plaid already holds for it are downloaded in the background; it starts no sign-in and does not change the link's connection or accounts
+     *
      * POST /items/{id}/refresh (contracts/api.md, FR-012): request a download
      * now through SyncDispatcher. 202 {queued: true}, or {queued: false,
      * reason: already_syncing} when the stamps show one queued or running.
