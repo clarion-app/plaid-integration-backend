@@ -14,7 +14,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * What the assistant's call validator says about each of the twelve Plaid
+ * What the assistant's call validator says about each of the thirteen Plaid
  * operations, using the real validator and the real operation details.
  *
  * Config loading: the real LlmClientServiceProvider is loaded as an extra
@@ -32,6 +32,7 @@ class ExecutionDenylistTest extends TestCase
         'plaidIntegration.links.list'          => 'allow',
         'plaidIntegration.links.show'          => 'allow',
         'plaidIntegration.links.refresh'       => 'allow',
+        'plaidIntegration.links.fetchFromBank' => 'reject',
         'plaidIntegration.links.create'        => 'allow',
         'plaidIntegration.links.confirmUpdate' => 'reject',
         'plaidIntegration.links.remove'        => 'confirm',
@@ -50,6 +51,8 @@ class ExecutionDenylistTest extends TestCase
         '/api/clarion-app/plaid-integration/link-token',
         '/clarion-app/plaid-integration/items/*/repaired*',
         '/api/clarion-app/plaid-integration/items/*/repaired*',
+        '/clarion-app/plaid-integration/items/*/bank-fetch*',
+        '/api/clarion-app/plaid-integration/items/*/bank-fetch*',
         '/clarion-app/plaid-integration/logos/*',
         '/api/clarion-app/plaid-integration/logos/*',
     ];
@@ -68,7 +71,7 @@ class ExecutionDenylistTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function each_of_the_twelve_gets_its_pinned_verdict(string $order): void
+    public function each_of_the_thirteen_gets_its_pinned_verdict(string $order): void
     {
         $this->boot_in($order);
 
@@ -89,7 +92,7 @@ class ExecutionDenylistTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_packages_eight_patterns_are_present_once_and_the_shipped_defaults_remain(string $order): void
+    public function the_packages_ten_patterns_are_present_once_and_the_shipped_defaults_remain(string $order): void
     {
         $this->boot_in($order);
 
@@ -152,6 +155,55 @@ class ExecutionDenylistTest extends TestCase
             'reject',
             $verdict,
             "[$order] plaidIntegration.links.refresh with link id '$id' ($path) reaches plaidIntegration.links.confirmUpdate and should be 'reject', got '$verdict'"
+        );
+    }
+
+    /**
+     * Link ids that end the offered refresh path early and land on the BILLED
+     * fetch-from-the-bank route (spec 142 research R10): '/bank-fetch' plus a
+     * '?' or '#' that the HTTP client drops.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function smuggledBankFetchIds(): array
+    {
+        $cases = [];
+        foreach (self::bootOrders() as $order => [$value]) {
+            $cases["$order, query"] = [$value, 'link-1/bank-fetch?'];
+            $cases["$order, fragment"] = [$value, 'link-1/bank-fetch#'];
+        }
+
+        return $cases;
+    }
+
+    /**
+     * The offered refresh path, steered by a link id, would otherwise reach a
+     * call Plaid bills per request. The denylist pattern must catch it.
+     */
+    #[DataProvider('smuggledBankFetchIds')]
+    #[Test]
+    public function a_refresh_whose_link_id_reaches_the_bank_fetch_is_refused(string $order, string $id): void
+    {
+        $this->boot_in($order);
+
+        $details = (array) ApiManager::getOperationDetails('plaidIntegration.links.refresh');
+        $this->assertNotEmpty($details, "[$order] plaidIntegration.links.refresh: ApiManager has no details for it");
+
+        $resolved = app(McpToolExecutor::class)->extractArguments(['path' => ['id' => $id]], (string) $details['path']);
+        $path = $resolved['path'];
+
+        $reached = Route::getRoutes()->match(Request::create('/api'.$path, 'POST'))->getActionName();
+        $this->assertStringEndsWith(
+            'ItemController@fetchFromBank',
+            $reached,
+            "[$order] premise: POST /api$path should reach the billed fetch from the bank"
+        );
+
+        $verdict = ApiCallValidator::validate('plaidIntegration.links.refresh', strtoupper((string) $details['method']), $path)['status'];
+        $this->assertSame(
+            'reject',
+            $verdict,
+            "[$order] plaidIntegration.links.refresh with link id '$id' ($path) reaches plaidIntegration.links.fetchFromBank and should be 'reject', got '$verdict'"
         );
     }
 

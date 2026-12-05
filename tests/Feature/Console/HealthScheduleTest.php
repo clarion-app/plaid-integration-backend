@@ -263,14 +263,14 @@ class HealthScheduleTest extends TestCase
     }
 
     #[Test]
-    public function the_package_still_has_exactly_twelve_routes_all_behind_auth(): void
+    public function the_package_still_has_exactly_thirteen_routes_all_behind_auth(): void
     {
         $routes = array_filter(
             iterator_to_array(Route::getRoutes()),
             fn ($route) => str_contains($route->uri(), 'plaid-integration')
         );
 
-        $this->assertCount(12, $routes);
+        $this->assertCount(13, $routes);
         foreach ($routes as $route) {
             $this->assertContains('auth:api', $route->gatherMiddleware(), $route->uri().' requires auth:api');
         }

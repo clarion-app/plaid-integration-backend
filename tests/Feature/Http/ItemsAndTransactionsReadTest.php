@@ -8,7 +8,9 @@ use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\Feature\Concerns\FetchesFromBank;
 use Tests\Feature\Concerns\LinksInstitutions;
 use Tests\Feature\Concerns\SeedsLogoRows;
 use Tests\Feature\Concerns\ServesLogos;
@@ -23,11 +25,16 @@ use Tests\TestCase;
  */
 class ItemsAndTransactionsReadTest extends TestCase
 {
-    use LinksInstitutions, SeedsLogoRows, ServesLogos, StoresLogoBytes;
+    use FetchesFromBank, LinksInstitutions, SeedsLogoRows, ServesLogos, StoresLogoBytes;
 
     private const ITEM_KEYS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
         'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts', 'connection_health', 'institution',
+        'bank_fetch',
+    ];
+
+    private const BANK_FETCH_KEYS = [
+        'offered', 'reason', 'state', 'requested_at', 'in_progress_until', 'ended_at', 'outcome', 'message', 'retry_at',
     ];
 
     private const INSTITUTION_KEYS = ['name', 'website', 'oauth', 'health', 'health_checked_at', 'problem_reported', 'logo_id'];
@@ -533,5 +540,168 @@ class ItemsAndTransactionsReadTest extends TestCase
 
         $this->assertArrayHasKey('logo_id', $shown);
         $this->assertNull($shown['logo_id']);
+    }
+
+    // ----------------------------------------------------------- spec 142 T027: bank_fetch
+
+    #[Test]
+    public function every_item_carries_bank_fetch_with_exactly_the_apis_keys_and_an_idle_link_is_offered(): void
+    {
+        $this->setUpFetchLink();
+
+        $item = $this->itemJson();
+        $this->assertEqualsCanonicalizing(self::ITEM_KEYS, array_keys($item), 'the exact Item key set, bank_fetch included');
+        $bankFetch = $item['bank_fetch'];
+        $this->assertEqualsCanonicalizing(self::BANK_FETCH_KEYS, array_keys($bankFetch));
+        $this->assertTrue($bankFetch['offered']);
+        $this->assertSame('idle', $bankFetch['state']);
+        foreach (['reason', 'requested_at', 'in_progress_until', 'ended_at', 'outcome', 'message', 'retry_at'] as $key) {
+            $this->assertNull($bankFetch[$key], "an idle, offered fetch has a null {$key}");
+        }
+
+        $single = $this->actingAs($this->user, 'api')->getJson($this->api('/items/'.$this->itemId))->assertOk()->json('data');
+        $this->assertSame($bankFetch, $single['bank_fetch'], 'GET /items/{id} carries the same object');
+        $this->assertStringNotContainsString('attempt_id', json_encode($item));
+        $this->assertStringNotContainsString('last_error_code', json_encode($item));
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function refusalScenarios(): array
+    {
+        return [
+            'not_syncable (needs attention)' => ['not_syncable'],
+            'not_syncable (keys changed)'    => ['keys_changed'],
+            'other_node'                     => ['other_node'],
+            'history_downloading'            => ['history_downloading'],
+            'in_progress'                    => ['in_progress'],
+            'too_soon'                       => ['too_soon'],
+        ];
+    }
+
+    #[DataProvider('refusalScenarios')]
+    #[Test]
+    public function offered_is_false_with_the_409_code_and_sentence_whenever_the_post_would_be_refused(string $scenario): void
+    {
+        $this->setUpFetchLink();
+        $this->scriptQuietDownloads();
+        $state = fn () => PlaidItemSyncState::where('plaid_item_id', $this->itemId)->sole();
+        switch ($scenario) {
+            case 'not_syncable':
+                $state()->forceFill(['status' => 'needs_attention', 'attention_reason' => 'ITEM_LOGIN_REQUIRED',
+                    'last_error_message' => 'Your institution needs you to sign in again. Use Repair to reconnect this link.'])->save();
+                break;
+            case 'keys_changed':
+                $this->actingAs($this->user, 'api')->putJson($this->api('/credentials'), [
+                    'environment' => 'sandbox', 'client_id' => self::SENTINEL_CLIENT_ID.'-OTHER', 'secret' => '', 'redirect_uri' => null,
+                ])->assertOk();
+                break;
+            case 'other_node':
+                \ClarionApp\PlaidIntegration\Models\PlaidItemSecret::where('plaid_item_id', $this->itemId)->forceDelete();
+                break;
+            case 'history_downloading':
+                $state()->forceFill(['update_status' => 'NOT_READY'])->save();
+                break;
+            case 'in_progress':
+                $this->acceptFetch();
+                break;
+            case 'too_soon':
+                $this->acceptFetch();
+                $this->sweepMinutes(20);
+                $this->travelTo($this->acceptedAt->copy()->addMinutes(25));
+                break;
+        }
+
+        $bankFetch = $this->bankFetchJson();
+        $refusal = $this->postFetch();
+        $refusal->assertStatus(409);
+
+        $this->assertFalse($bankFetch['offered'], 'offered is false when the POST would be refused');
+        $this->assertSame($refusal->json('error'), $bankFetch['reason'], 'reason is the 409 code');
+        $this->assertSame($refusal->json('message'), $bankFetch['message'], 'message is the 409 sentence');
+        $this->assertNotNull($bankFetch['message']);
+        $this->assertSame($refusal->json('retry_at') === null, $bankFetch['retry_at'] === null);
+        if ($refusal->json('retry_at') !== null) {
+            $this->assertTrue(Carbon::parse($refusal->json('retry_at'))->equalTo(Carbon::parse($bankFetch['retry_at'])), 'retry_at is the same instant');
+        }
+        if ($scenario === 'in_progress') {
+            $this->assertSame('in_progress', $bankFetch['state']);
+        }
+        if ($scenario === 'too_soon') {
+            $this->assertSame('ended', $bankFetch['state']);
+            $this->assertNotNull($bankFetch['retry_at']);
+        }
+    }
+
+    #[Test]
+    public function in_progress_until_is_the_computed_display_bound(): void
+    {
+        $this->setUpFetchLink();
+        $this->acceptFetch();
+
+        // following_up: accepted_at + ladder total (15) + margin (5).
+        $until = $this->bankFetchJson()['in_progress_until'];
+        $this->assertNotNull($until);
+        $this->assertSame($this->acceptedAt->copy()->addMinutes(20)->toDateTimeString(), Carbon::parse($until)->toDateTimeString());
+
+        // requesting (a request whose process is still answering): requested_at + call timeout + 60 s.
+        DB::table('plaid_bank_fetches')->delete();
+        $requestedAt = Carbon::now();
+        DB::table('plaid_bank_fetches')->insert([
+            'id' => (string) \Illuminate\Support\Str::uuid(), 'plaid_item_id' => $this->itemId, 'user_id' => $this->user->id,
+            'state' => 'requesting', 'attempt_id' => (string) \Illuminate\Support\Str::uuid(), 'requested_at' => $requestedAt->toDateTimeString(),
+            'checks_used' => 0, 'created_at' => $requestedAt->toDateTimeString(), 'updated_at' => $requestedAt->toDateTimeString(),
+        ]);
+        $bankFetch = $this->bankFetchJson();
+        $this->assertSame('in_progress', $bankFetch['state']);
+        $this->assertSame(
+            $requestedAt->copy()->addSeconds((int) config('plaid-integration.bank_fetch_http_timeout_seconds') + 60)->toDateTimeString(),
+            Carbon::parse($bankFetch['in_progress_until'])->toDateTimeString()
+        );
+    }
+
+    #[Test]
+    public function get_items_adds_no_per_item_query_for_bank_fetch(): void
+    {
+        $this->setUpFetchLink();
+        $this->plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet());
+        $reads = function (): array {
+            $queries = [];
+            DB::listen(function ($query) use (&$queries) {
+                $queries[] = $query->sql;
+            });
+            $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk();
+            $count = fn (string $table) => count(array_filter($queries, fn (string $sql) => str_contains($sql, $table)));
+
+            return [
+                'plaid_bank_fetches'  => $count('plaid_bank_fetches'),
+                'plaid_action_memos'  => $count('plaid_action_memos'),
+                'plaid_credentials'   => $count('plaid_credentials'),
+                'plaid_item_secrets'  => $count('plaid_item_secrets'),
+            ];
+        };
+        $this->seedFetchRow($this->itemId, 'ended');
+        $one = $reads();
+
+        foreach (['b', 'c', 'd'] as $key) {
+            $id = $this->linkAndSync($this->user, $this->plaid, [PlaidResponses::transaction('tx-'.$key, 'acc-'.$key)], [PlaidResponses::account('acc-'.$key)],
+                $this->linkRequestBody(institutionId: 'ins_'.$key, institutionName: 'Fixture Bank '.$key, accounts: [['id' => 'acc-'.$key, 'mask' => '0000', 'type' => 'depository', 'subtype' => 'checking']]),
+                'item-'.$key);
+            $this->seedFetchRow($id, $key === 'b' ? 'idle' : 'ended');
+        }
+        $four = $reads();
+
+        $this->assertSame(1, $four['plaid_bank_fetches'], 'one eager load of the fetch rows, however many links');
+        $this->assertSame($one, $four, 'GET /items reads each of these tables as often for four links as for one');
+        $this->assertLessThanOrEqual(1, $four['plaid_action_memos']);
+        $this->assertLessThanOrEqual(1, $four['plaid_credentials'], 'the keys are read once per request, not per item');
+    }
+
+    private function seedFetchRow(string $itemId, string $state): void
+    {
+        $now = Carbon::now()->toDateTimeString();
+        DB::table('plaid_bank_fetches')->insert([
+            'id' => (string) \Illuminate\Support\Str::uuid(), 'plaid_item_id' => $itemId, 'user_id' => $this->user->id,
+            'state' => $state, 'checks_used' => 0, 'created_at' => $now, 'updated_at' => $now,
+        ]);
     }
 }

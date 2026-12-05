@@ -9,6 +9,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\Feature\Concerns\FetchesFromBank;
 use Tests\Feature\Concerns\LinksInstitutions;
 use Tests\Feature\Concerns\ServesLogos;
 use Tests\Support\Fixtures\PlaidResponses;
@@ -22,13 +23,14 @@ use Tests\TestCase;
  */
 class ItemStatusBroadcastTest extends TestCase
 {
-    use LinksInstitutions, ServesLogos;
+    use FetchesFromBank, LinksInstitutions, ServesLogos;
 
     private const EVENT = PlaidItemStatusChanged::class;
 
     private const ITEM_KEYS_WITHOUT_ACCOUNTS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
         'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'connection_health', 'institution',
+        'bank_fetch',
     ];
 
     private const INSTITUTION_KEYS = ['name', 'website', 'oauth', 'health', 'health_checked_at', 'problem_reported', 'logo_id'];
@@ -184,5 +186,87 @@ class ItemStatusBroadcastTest extends TestCase
         $this->assertIsArray($payload['institution']);
         $this->assertEqualsCanonicalizing(self::INSTITUTION_KEYS, array_keys($payload['institution']));
         $this->assertNull($payload['institution']['logo_id']);
+    }
+
+    // ----------------------------------------------------------- spec 142 T027: bank_fetch broadcasts
+
+    /** @return list<array> the broadcast payloads of the event, in order */
+    private function itemPayloads(\Tests\Support\RecordingBroadcaster $recorder): array
+    {
+        return $recorder->payloadsFor(self::EVENT);
+    }
+
+    #[Test]
+    public function the_status_changed_event_carries_bank_fetch_when_a_fetch_is_claimed_accepted_and_ended_by_the_sweep(): void
+    {
+        $this->setUpFetchLink();
+        $this->scriptQuietDownloads();
+        $recorder = $this->recordBroadcasts();
+
+        $this->acceptFetch();
+        $payloads = $this->itemPayloads($recorder);
+        $this->assertGreaterThanOrEqual(2, count($payloads), 'one broadcast when the fetch is claimed and one when Plaid has accepted it');
+        foreach ($payloads as $payload) {
+            $this->assertEqualsCanonicalizing(self::ITEM_KEYS_WITHOUT_ACCOUNTS, array_keys($payload), 'the Item resource without accounts, now with bank_fetch');
+            $this->assertSame('in_progress', $payload['bank_fetch']['state']);
+            $this->assertSame('private-User.'.$this->user->id, $recorder->broadcasts[0]['channels'][0]);
+        }
+        $this->assertNotNull(end($payloads)['bank_fetch']['in_progress_until'], 'the accepted broadcast carries the display bound');
+        $this->assertNoSecretIn(json_encode($recorder->broadcasts));
+
+        // The last sweep, which ends the fetch, is run with no worker after it.
+        $this->sweepMinutes(15);
+        $recorder->reset();
+        $this->sweepAt(16);
+        $ended = array_values(array_filter($this->itemPayloads($recorder), fn (array $p) => $p['bank_fetch']['state'] === 'ended'));
+        $this->assertCount(1, $ended, 'the sweep step that ends the fetch broadcasts the new state');
+        $this->assertSame('nothing_new', $ended[0]['bank_fetch']['outcome']);
+        $this->assertNotNull($ended[0]['bank_fetch']['ended_at']);
+
+        $this->assertEquals(
+            $ended[0]['bank_fetch'],
+            $this->bankFetchJson(),
+            'the broadcast equals what GET /items reports'
+        );
+    }
+
+    #[Test]
+    public function the_status_changed_event_is_sent_when_plaid_answers_the_fetch_with_a_failure(): void
+    {
+        $this->setUpFetchLink();
+        $recorder = $this->recordBroadcasts();
+        $this->plaid->route('/transactions/refresh', PlaidResponses::error('INSTITUTION_ERROR', 'INSTITUTION_NOT_RESPONDING'));
+
+        $this->postFetch()->assertStatus(200)->assertJsonPath('data.bank_fetch.outcome', 'failed');
+
+        $payloads = $this->itemPayloads($recorder);
+        $this->assertNotSame([], $payloads, 'a failed fetch is broadcast');
+        $last = end($payloads);
+        $this->assertSame('ended', $last['bank_fetch']['state']);
+        $this->assertSame('failed', $last['bank_fetch']['outcome']);
+        $this->assertNotNull($last['bank_fetch']['message']);
+        $this->assertNoSecretIn(json_encode($recorder->broadcasts));
+        $this->assertStringNotContainsString('fixture error message', json_encode($recorder->broadcasts), 'no Plaid text is broadcast');
+    }
+
+    #[Test]
+    public function a_broadcaster_that_throws_changes_neither_the_202_nor_the_fetch_row_nor_the_sweeps_end(): void
+    {
+        $this->setUpFetchLink();
+        $this->scriptQuietDownloads();
+        $recorder = $this->recordBroadcasts(throws: true);
+        $this->plaid->route('/transactions/refresh', PlaidResponses::transactionsRefresh());
+
+        $this->postFetch()->assertStatus(202)->assertJsonPath('data.bank_fetch.state', 'in_progress');
+        $this->acceptedAt = \Illuminate\Support\Carbon::now();
+        $this->assertGreaterThan(0, $recorder->attempts, 'the fetch tried to broadcast');
+        $this->assertSame('following_up', $this->fetchRow()->state, 'the fetch row is still written');
+
+        $this->sweepMinutes(16);
+
+        $row = $this->fetchRow();
+        $this->assertSame('ended', $row->state, 'the sweep still ends the fetch');
+        $this->assertSame('nothing_new', $row->outcome);
+        $this->assertSame(1, $this->callsTo('/transactions/refresh'));
     }
 }

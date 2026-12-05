@@ -145,6 +145,18 @@ class ItemController
     }
 
     /**
+     * Ask Plaid to fetch this link's newest transactions from the bank now (billed by Plaid per call); Clarion then downloads the result by itself over the next minutes
+     *
+     * Shape-only stub (spec 142 T024-T032): answers 501 until T033-T040.
+     *
+     * @operationId plaidIntegration.links.fetchFromBank
+     */
+    public function fetchFromBank(Request $request, string $id): JsonResponse
+    {
+        return response()->json(['error' => 'not_implemented'], 501);
+    }
+
+    /**
      * Confirm that signing in again at the bank worked, so the link is usable again or its accounts are updated
      *
      * POST /items/{id}/repaired (contracts/api.md): called after update-mode
