@@ -39,6 +39,10 @@ return [
     'http_timeout_seconds' => 30,
     'http_connect_timeout_seconds' => 10,
 
+    // Minutes between starts of the one-time transaction detail re-download
+    // of earlier links: at most one link is started per window.
+    'detail_backfill_spacing_minutes' => (int) env('PLAID_DETAIL_BACKFILL_SPACING_MINUTES', 10),
+
     // Queue the package's jobs run on.
     'queue' => env('PLAID_QUEUE', 'default'),
 ];

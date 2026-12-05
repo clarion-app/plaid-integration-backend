@@ -244,4 +244,47 @@ class ItemsAndTransactionsReadTest extends TestCase
         $this->getJson($this->api('/items'))->assertStatus(401);
         $this->getJson($this->api('/transactions'))->assertStatus(401);
     }
+
+    #[Test]
+    public function the_backfill_marker_and_its_start_time_appear_in_no_response_and_no_broadcast(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($user, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], $this->accounts());
+        $this->markAsPredatingDetail($itemId);
+        $broadcasts = $this->recordBroadcasts();
+
+        $this->travel(5)->minutes();
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('plaid:sync-items'));
+        $this->assertSame('running', \Illuminate\Support\Facades\DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('detail_backfill'),
+            'premise: the re-download is running');
+        $reads = function () use ($user, $itemId): array {
+            return [
+                'GET /items'        => $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk()->getContent(),
+                'GET /items/{id}'   => $this->actingAs($user, 'api')->getJson($this->api('/items/'.$itemId))->assertOk()->getContent(),
+                'GET /transactions' => $this->actingAs($user, 'api')->getJson($this->api('/transactions'))->assertOk()->getContent(),
+            ];
+        };
+        $running = $reads();
+
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(
+                added: [PlaidResponses::transaction('tx-1', 'acc-1', detail: PlaidResponses::fullDetail())],
+                nextCursor: 'cursor-backfill',
+                updateStatus: 'HISTORICAL_UPDATE_COMPLETE',
+            ),
+        ], $this->accounts());
+        $this->assertSame('done', \Illuminate\Support\Facades\DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('detail_backfill'), 'premise: it completed');
+        $done = $reads();
+
+        $this->assertNotSame([], $broadcasts->broadcasts, 'premise: the download broadcast its status');
+        $bodies = array_merge($running, $done, ['broadcasts' => json_encode($broadcasts->broadcasts)]);
+        foreach ($bodies as $where => $body) {
+            foreach (['detail_backfill', 'detail_backfill_started_at'] as $forbidden) {
+                $this->assertStringNotContainsString($forbidden, $body, "{$where} never carries {$forbidden}");
+            }
+        }
+    }
 }

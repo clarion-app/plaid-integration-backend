@@ -10,6 +10,8 @@ use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 
 /**
  * The every-minute sweep (research R2). Requests, through SyncDispatcher, a
@@ -84,7 +86,67 @@ class SyncPlaidItemsCommand extends Command
             $dispatcher->request((string) $item->id);
         }
 
+        $this->requestDetailBackfills($dispatcher, $now);
+
         return self::SUCCESS;
+    }
+
+    /**
+     * At most one link per spacing window gets its one-time detail
+     * re-download, oldest link first. A held lock or a recent start skips the
+     * step; a failure for one link is logged with its id only.
+     */
+    private function requestDetailBackfills(SyncDispatcher $dispatcher, Carbon $now): void
+    {
+        $lock = Cache::lock('plaid-detail-backfill-start', 60);
+        if (!$lock->get()) {
+            return;
+        }
+
+        try {
+            $spacing = (int) config('plaid-integration.detail_backfill_spacing_minutes', 10);
+            $windowStart = $now->copy()->subMinutes($spacing);
+
+            $recent = PlaidItemSyncState::query()
+                ->where('detail_backfill_started_at', '>', $windowStart->toDateTimeString())
+                ->exists();
+            if ($recent) {
+                return;
+            }
+
+            $candidates = PlaidItemSyncState::query()
+                ->where('detail_backfill', 'pending')
+                ->whereNotNull('cursor')
+                ->whereIn('status', [PlaidItemSyncState::STATUS_ACTIVE, PlaidItemSyncState::STATUS_SYNCING_HISTORY])
+                ->whereNull('next_retry_at')
+                ->whereHas('item', fn (Builder $q) => $q->whereNull('disconnected_at'))
+                ->with('item')
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->get();
+
+            $fingerprints = [];
+            foreach ($candidates as $state) {
+                $item = $state->item;
+                $userId = (string) $item->user_id;
+                if (!array_key_exists($userId, $fingerprints)) {
+                    $fingerprints[$userId] = LinkAvailability::fingerprintOf(PlaidCredential::where('user_id', $userId)->first());
+                }
+                if (LinkAvailability::keysChangedAgainst($item, $fingerprints[$userId])) {
+                    continue;
+                }
+
+                try {
+                    $dispatcher->requestDetailBackfill((string) $item->id);
+                } catch (\Throwable $e) {
+                    Log::warning('Plaid detail re-download could not be started for item '.$item->id);
+                }
+
+                return; // one candidate per sweep
+            }
+        } finally {
+            $lock->release();
+        }
     }
 
     /** Removals whose revoke is due for another try (R5). */

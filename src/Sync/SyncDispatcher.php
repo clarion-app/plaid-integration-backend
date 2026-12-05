@@ -24,6 +24,7 @@ class SyncDispatcher
     public const ALREADY_SYNCING = 'already_syncing';
     public const MISSING = 'missing';
     public const NOT_SYNCABLE = 'not_syncable';
+    public const NOT_PENDING = 'not_pending';
 
     /** Stored states no download may be requested in (data-model.md state machine). */
     public const UNSYNCABLE_STATUSES = [
@@ -48,6 +49,44 @@ class SyncDispatcher
                 return self::ALREADY_SYNCING;
             }
 
+            $state->sync_requested_at = $now;
+            $state->save();
+
+            SyncPlaidItemJob::dispatch($itemId)->afterCommit();
+
+            return self::QUEUED;
+        });
+    }
+
+    /**
+     * Start the one-time detail re-download of an earlier link: the only code
+     * that resets a cursor. Clearing readiness_deadline lets a NOT_READY
+     * answer open a fresh readiness window instead of failing the link on its
+     * long-past link-time deadline.
+     */
+    public function requestDetailBackfill(string $itemId): string
+    {
+        return DB::transaction(function () use ($itemId) {
+            $state = PlaidItemSyncState::where('plaid_item_id', $itemId)->lockForUpdate()->first();
+            if ($state === null) {
+                return self::MISSING;
+            }
+            if (in_array($state->status, self::UNSYNCABLE_STATUSES, true)) {
+                return self::NOT_SYNCABLE;
+            }
+
+            $now = Carbon::now();
+            if (SyncStamps::isSyncing($state, $now)) {
+                return self::ALREADY_SYNCING;
+            }
+            if ($state->detail_backfill !== 'pending') {
+                return self::NOT_PENDING;
+            }
+
+            $state->cursor = null;
+            $state->readiness_deadline = null;
+            $state->detail_backfill = 'running';
+            $state->detail_backfill_started_at = $now;
             $state->sync_requested_at = $now;
             $state->save();
 

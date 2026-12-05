@@ -314,6 +314,8 @@ class ItemController
             $state->plaid_item_id = $item->id;
             $state->user_id = $userId;
             $state->status = PlaidItemSyncState::STATUS_SYNCING_HISTORY;
+            // A new link's first download carries the detail already.
+            $state->detail_backfill = 'done';
             $state->readiness_deadline = Carbon::now()->addMinutes(array_sum($ladder));
             $state->save();
 

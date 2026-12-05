@@ -73,6 +73,8 @@ class TransactionSyncer
 
     private function applyUpdate(PlaidItem $item, PlaidItemSyncState $state, PlaidClient $client, string $accessToken, ?string $cursor): string
     {
+        $startedFromScratch = $cursor === null;
+
         do {
             $page = $client->syncTransactions($accessToken, $cursor);
 
@@ -85,7 +87,7 @@ class TransactionSyncer
             $cursor = is_string($next) && $next !== '' ? $next : $cursor;
             $hasMore = (bool) ($page['has_more'] ?? false);
 
-            $written = DB::transaction(function () use ($item, $state, $page, $hasMore, $cursor, $updateStatus) {
+            $written = DB::transaction(function () use ($item, $state, $page, $hasMore, $cursor, $updateStatus, $startedFromScratch) {
                 $locked = PlaidItemSyncState::whereKey($state->getKey())->lockForUpdate()->first();
                 if ($locked === null || self::isStopped($locked)) {
                     return $locked;
@@ -106,6 +108,9 @@ class TransactionSyncer
                 if (!$hasMore) {
                     $locked->cursor = $cursor;
                     $locked->update_status = $updateStatus;
+                    if ($startedFromScratch && $locked->detail_backfill !== 'done') {
+                        $locked->detail_backfill = 'done';
+                    }
                 }
                 $locked->save();
 

@@ -226,4 +226,45 @@ class BridgeBoundaryTest extends TestCase
         $this->assertArrayHasKey('credit_limit', $byPlaidId['acc-2']);
         $this->assertNull($byPlaidId['acc-2']['credit_limit'], 'an account without a limit replicates null');
     }
+
+    #[Test]
+    public function the_backfill_marker_and_its_start_time_never_reach_the_bridge(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+        $itemId = $this->linkAndSync($user, $plaid, $this->transactions(), $this->accounts());
+        $this->markAsPredatingDetail($itemId);
+        $bridge->reset();
+
+        // The one-time re-download of an existing link, through the sweep and the queued job.
+        $this->travel(5)->minutes();
+        $this->assertSame(0, Artisan::call('plaid:sync-items'));
+        $this->assertSame('running', \Illuminate\Support\Facades\DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('detail_backfill'),
+            'premise: the sweep started the re-download');
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(
+                added: [
+                    PlaidResponses::transaction('tx-1', 'acc-1', amount: 42.15, detail: PlaidResponses::fullDetail()),
+                    PlaidResponses::transaction('tx-2', 'acc-1', amount: -10.0, name: 'Fixture Refund', detail: PlaidResponses::fullDetail()),
+                ],
+                nextCursor: 'cursor-backfill',
+                updateStatus: 'HISTORICAL_UPDATE_COMPLETE',
+            ),
+        ], $this->accounts());
+        $this->assertSame('done', \Illuminate\Support\Facades\DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('detail_backfill'), 'premise: it completed');
+
+        $this->assertNotSame([], $bridge->payloadsFor('plaid_transactions'), 'premise: the detail replicates');
+        $text = $bridge->allPayloadText();
+        foreach (['detail_backfill', 'detail_backfill_started_at'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
+        }
+        $this->assertNotContains('plaid_item_sync_states', array_unique($bridge->streams()), 'the sync state is never published');
+        $this->assertSame([], array_values(array_diff(
+            array_unique(array_map(fn (array $p) => $p['entry']['tableName'] ?? null, $bridge->published)),
+            self::BRIDGED
+        )), 'only the three bridged tables publish');
+    }
 }
