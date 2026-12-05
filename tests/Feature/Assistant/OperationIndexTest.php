@@ -111,4 +111,28 @@ class OperationIndexTest extends TestCase
             $this->assertContains($name, $fromDetails, "$id: getOperationDetails lacks '$name'");
         }
     }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function only_the_four_allowed_operations_are_indexed_and_none_mentions_removal_or_keys(string $order): void
+    {
+        $rows = $this->reindexed($order);
+
+        $indexed = array_keys($rows);
+        sort($indexed);
+        $expected = self::ALLOWED;
+        sort($expected);
+
+        $this->assertSame(
+            [[], []],
+            [array_values(array_diff($indexed, $expected)), array_values(array_diff($expected, $indexed))],
+            "[$order] indexed Plaid ids: extras (first list) and missing (second list) must both be empty; indexed = ".implode(', ', $indexed)
+        );
+
+        foreach ($rows as $id => $row) {
+            foreach (['remove', 'delete', 'keys', 'credentials'] as $word) {
+                $this->assertStringNotContainsStringIgnoringCase($word, (string) $row->searchable_text, "[$order] $id: searchable_text contains '$word'");
+            }
+        }
+    }
 }

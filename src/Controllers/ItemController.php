@@ -108,6 +108,8 @@ class ItemController
     }
 
     /**
+     * Confirm that signing in again at the bank worked, so the link is usable again or its accounts are updated
+     *
      * POST /items/{id}/repaired (contracts/api.md): called after update-mode
      * Link succeeds, with body {mode: repair|accounts} (default repair).
      *
@@ -176,6 +178,8 @@ class ItemController
     }
 
     /**
+     * Remove one of the owner's bank links, keeping or deleting its downloaded data as chosen
+     *
      * DELETE /items/{id}?keep_data=true|false (contracts/api.md, FR-024;
      * data-model.md §Removal semantics).
      *
@@ -234,6 +238,8 @@ class ItemController
     }
 
     /**
+     * Save a newly connected bank as one of the owner's links, unless it is already connected
+     *
      * Exchange the public token, refuse a duplicate (removing the new Item at
      * Plaid), otherwise store the link, its token and its sync state in one
      * transaction and request the first download after commit.

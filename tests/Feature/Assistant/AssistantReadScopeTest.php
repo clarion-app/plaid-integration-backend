@@ -116,4 +116,26 @@ class AssistantReadScopeTest extends TestCase
         $this->assertSame(['own-in-range'], $returned);
         $this->assertSame(1, $response->json('meta.total'));
     }
+
+    #[Test]
+    public function refresh_queues_the_sync_job_for_that_link_and_makes_no_plaid_call(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($owner, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], [PlaidResponses::account('acc-1')]);
+
+        $this->assertSame(0, DB::table('jobs')->count(), 'premise: the first sync has run');
+        $callsBefore = $plaid->paths();
+
+        $this->actingAs($owner, 'api')->postJson($this->api('/items/'.$itemId.'/refresh'))
+            ->assertStatus(202)->assertExactJson(['queued' => true]);
+
+        $commands = $this->queuedCommands();
+        $this->assertCount(1, $commands, 'refresh queues exactly one job');
+        $this->assertInstanceOf(\ClarionApp\PlaidIntegration\Jobs\SyncPlaidItemJob::class, $commands[0]);
+        $this->assertSame($itemId, $commands[0]->itemId);
+        $this->assertSame($callsBefore, $plaid->paths(), 'refresh itself calls Plaid for nothing, in particular no link token');
+    }
 }

@@ -1,0 +1,109 @@
+<?php
+
+namespace Tests\Feature\Assistant;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Test;
+use Tests\Concerns\GeneratesApiDescription;
+use Tests\TestCase;
+
+/**
+ * Exactly four Plaid operations are offered to the assistant, in both of the
+ * lists it is offered from, whichever order the providers boot in.
+ */
+class AssistantOfferingPinTest extends TestCase
+{
+    use GeneratesApiDescription;
+
+    /** @var list<string> */
+    private const ALLOWED = [
+        'plaidIntegration.transactions.list',
+        'plaidIntegration.links.list',
+        'plaidIntegration.links.show',
+        'plaidIntegration.links.refresh',
+    ];
+
+    /** @var list<string> */
+    private const FORBIDDEN = [
+        'plaidIntegration.links.create',
+        'plaidIntegration.links.confirmUpdate',
+        'plaidIntegration.links.remove',
+        'plaidIntegration.keys.show',
+        'plaidIntegration.keys.save',
+        'plaidIntegration.keys.delete',
+        'plaidIntegration.signIn.start',
+    ];
+
+    /** @return list<string> sorted Plaid ids in an offered list */
+    private function plaidIds(array $offered): array
+    {
+        $ids = [];
+        foreach ($offered as $operation) {
+            $id = (string) ($operation['operationId'] ?? '');
+            if (str_starts_with($id, 'plaidIntegration.')) {
+                $ids[] = $id;
+            }
+        }
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+
+        return $ids;
+    }
+
+    private function assertExactlyTheFour(array $ids, string $label): void
+    {
+        $expected = self::ALLOWED;
+        sort($expected);
+
+        $extras = array_values(array_diff($ids, $expected));
+        $missing = array_values(array_diff($expected, $ids));
+
+        $this->assertSame(
+            [[], []],
+            [$extras, $missing],
+            "[$label] offered Plaid ids: extras (offered but should not be) = [".implode(', ', $extras).'], missing = ['.implode(', ', $missing).']'
+        );
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function the_offered_list_holds_exactly_the_four_plaid_operations(string $order): void
+    {
+        $this->useBootOrder($order);
+
+        $this->assertExactlyTheFour($this->plaidIds($this->offered()), "$order, offered()");
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function the_package_list_holds_exactly_the_four_plaid_operations(string $order): void
+    {
+        $this->useBootOrder($order);
+
+        $this->assertExactlyTheFour($this->plaidIds($this->offeredForPackage()), "$order, offeredForPackage()");
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function none_of_the_seven_other_operations_is_offered_in_either_list(string $order): void
+    {
+        $this->useBootOrder($order);
+
+        $general = $this->plaidIds($this->offered());
+        $package = $this->plaidIds($this->offeredForPackage());
+
+        foreach (self::FORBIDDEN as $id) {
+            $this->assertNotContains($id, $general, "[$order] $id must not be in offered()");
+            $this->assertNotContains($id, $package, "[$order] $id must not be in offeredForPackage()");
+        }
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function the_description_still_holds_all_eleven_plaid_operations(string $order): void
+    {
+        $this->useBootOrder($order);
+
+        $this->assertCount(11, $this->plaidOperations(), "[$order] the description must keep all eleven Plaid operations");
+    }
+}

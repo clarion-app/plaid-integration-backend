@@ -3,9 +3,11 @@
 namespace ClarionApp\PlaidIntegration;
 
 use ClarionApp\Backend\ClarionPackageServiceProvider;
+use ClarionApp\PlaidIntegration\Assistant\AssistantOffering;
 use ClarionApp\PlaidIntegration\Console\SyncPlaidItemsCommand;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use Illuminate\Console\Scheduling\Schedule;
+use Dedoc\Scramble\Scramble;
 use RuntimeException;
 
 class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
@@ -36,11 +38,41 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         }
 
         $this->scheduleSweep();
+        $this->offerToAssistant();
 
         if(!$this->app->routesAreCached())
         {
             require __DIR__.'/../routes/api.php';
         }
+    }
+
+    /**
+     * Hide every Plaid operation except the four the assistant may use, and
+     * refuse the sensitive ones at execution. The transformer is registered
+     * once per application: the check reads the live config, never a static.
+     */
+    private function offerToAssistant(): void
+    {
+        if (class_exists(Scramble::class)) {
+            $config = Scramble::configure();
+            $registered = false;
+
+            foreach ($config->documentTransformers->all() as $transformer) {
+                if ($transformer instanceof AssistantOffering) {
+                    $registered = true;
+                    break;
+                }
+            }
+
+            if (! $registered) {
+                $config->withDocumentTransformers(new AssistantOffering());
+            }
+        }
+
+        config(['llm-client.api_denylist' => array_values(array_unique(array_merge(
+            config('llm-client.api_denylist', []),
+            AssistantOffering::DENYLIST_PATTERNS,
+        )))]);
     }
 
     /**

@@ -25,6 +25,8 @@ use Illuminate\Validation\Rule;
 class CredentialController
 {
     /**
+     * Show whether the owner has saved their Plaid keys, without revealing the secret
+     *
      * @operationId plaidIntegration.keys.show
      */
     public function show(Request $request): JsonResponse
@@ -35,6 +37,8 @@ class CredentialController
     }
 
     /**
+     * Save or replace the owner's Plaid keys
+     *
      * @operationId plaidIntegration.keys.save
      */
     public function upsert(Request $request): JsonResponse
@@ -74,6 +78,8 @@ class CredentialController
     }
 
     /**
+     * Delete the owner's saved Plaid keys
+     *
      * Removing the keys (FR-030) force-deletes every row of the user's, so no
      * encrypted secret or client id stays at rest (as for an access token,
      * data-model.md PlaidItemSecret).

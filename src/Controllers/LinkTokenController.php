@@ -30,6 +30,8 @@ class LinkTokenController
     }
 
     /**
+     * Start the bank sign-in that connects a new bank or repairs an existing link
+     *
      * @operationId plaidIntegration.signIn.start
      */
     public function store(Request $request): JsonResponse
