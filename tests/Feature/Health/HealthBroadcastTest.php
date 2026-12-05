@@ -4,6 +4,9 @@ namespace Tests\Feature\Health;
 
 use ClarionApp\PlaidIntegration\Events\PlaidItemStatusChanged;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitutionPoll;
+use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
+use ClarionApp\PlaidIntegration\Sync\HealthWriter;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Psr7\Request;
 use Illuminate\Support\Carbon;
@@ -70,6 +73,38 @@ class HealthBroadcastTest extends TestCase
     }
 
     #[Test]
+    public function a_broadcaster_that_throws_does_not_change_what_a_write_returns_or_stop_the_poll_bookkeeping_after_it(): void
+    {
+        $this->travelTo(Carbon::parse(self::T0));
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->scriptHealth($plaid, $this->steadyItem());
+        $id = $this->linkPollable($owner, $plaid, 'quiet', 'ins_quiet');
+        $this->institutionRecentlyChecked($owner->id, 'ins_quiet');
+        PlaidItemHealthPoll::create([
+            'plaid_item_id'        => $id,
+            'user_id'              => $owner->id,
+            'consecutive_failures' => 3,
+            'last_error_code'      => 'NETWORK_ERROR',
+        ]);
+        $this->recordBroadcasts(throws: true);
+
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->assertNotNull($this->itemRow($id)->health_checked_at, 'premise: the answer was stored');
+        $poll = $this->pollRow($id);
+        $this->assertSame(0, (int) $poll->consecutive_failures, 'the success was recorded after the broadcast failed');
+        $this->assertNull($poll->last_error_code);
+
+        $item = PlaidItem::query()->with(['syncState', 'secret'])->findOrFail($id);
+        $this->assertTrue(
+            $this->app->make(HealthWriter::class)->item($item, PlaidResponses::itemGet('2027-03-01T00:00:00Z', '2026-12-05T08:00:00Z', null, 'ins_quiet')),
+            'the write still reports that it saved'
+        );
+    }
+
+    #[Test]
     public function a_changed_value_is_broadcast_once_to_the_owner_and_an_unchanged_answer_moves_only_the_check_time(): void
     {
         $this->travelTo(Carbon::parse(self::T0));
@@ -105,6 +140,33 @@ class HealthBroadcastTest extends TestCase
         $this->assertSame($moved($before), $moved($after), 'no other column was written');
         $this->assertCount(1, $bridge->payloadsFor('plaid_items'), 'exactly one payload is published');
         $this->assertCount(1, $broadcasts->payloadsFor(self::EVENT), 'and exactly one broadcast is sent');
+    }
+
+    #[Test]
+    public function a_value_another_writer_stored_during_the_health_call_is_in_the_published_row(): void
+    {
+        $this->travelTo(Carbon::parse(self::T0));
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $plaid = $this->scriptPlaidRoutes();
+        $id = '';
+        $steady = $this->steadyItem();
+        $this->scriptHealth($plaid, function (array $body) use (&$id, $steady) {
+            // A repair is confirmed while Plaid is still answering.
+            DB::table('plaid_items')->where('id', $id)->update(['repaired_at' => Carbon::now()->toDateTimeString()]);
+
+            return $steady($body);
+        });
+        $id = $this->linkPollable($owner, $plaid, 'mid', 'ins_mid');
+        $this->institutionRecentlyChecked($owner->id, 'ins_mid');
+        $bridge = $this->enableRecordingBridge();
+
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->assertNotNull($this->itemRow($id)->repaired_at, 'premise: the repair is stored');
+        $published = $bridge->payloadsFor('plaid_items');
+        $this->assertCount(1, $published);
+        $this->assertNotNull($published[0]['tableData']['repaired_at'] ?? null, 'the published row carries the repair, not the row as it was before the call');
     }
 
     #[Test]
