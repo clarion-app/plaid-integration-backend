@@ -274,4 +274,36 @@ class TransactionDetailLengthTest extends RealDatabaseTestCase
             $this->assertSame('HIGH', $entry['confidence_level']);
         }
     }
+
+    #[Test]
+    public function an_out_of_range_limit_is_stored_null_and_a_widest_fitting_limit_is_stored_exactly_on_strict_mariadb(): void
+    {
+        $this->assertReady();
+        $mode = (string) DB::selectOne('SELECT @@SESSION.sql_mode AS m')->m;
+        $this->assertStringContainsString('STRICT_TRANS_TABLES', $mode, 'premise: the engine refuses an out-of-range decimal');
+
+        [$userId, $itemId] = $this->linkedItem();
+        $plaid = ScriptedPlaidTransport::make();
+        $plaid->bind($this->app);
+        $plaid->route('/transactions/sync', PlaidResponses::syncPage());
+        $plaid->route('/accounts/get', PlaidResponses::accountsGetWithRawLimits([
+            PlaidResponses::account('acc-wide', 'Wide Card', '1111', 'credit', 'credit card'),
+            PlaidResponses::account('acc-huge', 'Huge Card', '2222', 'credit', 'credit card'),
+            PlaidResponses::account('acc-plain', 'Plain Card', '3333', 'credit', 'credit card'),
+        ], [
+            'acc-wide'  => '123456789012345.1234',
+            'acc-huge'  => '12345678901234567890',
+            'acc-plain' => '5000.5',
+        ]));
+
+        $this->app->make(SyncDispatcher::class)->request($itemId);
+        $this->workOnce();
+
+        $this->assertSame([], $this->failures(), 'the job does not fail');
+        $limit = fn (string $plaidId) => DB::table('plaid_accounts')->where('user_id', $userId)->where('plaid_account_id', $plaidId)->value('credit_limit');
+        $this->assertSame('123456789012345.1234', $limit('acc-wide'), 'fifteen integer digits with four decimals fit exactly');
+        $this->assertNull($limit('acc-huge'), 'twenty digits would overflow the column and are stored null');
+        $this->assertSame('5000.5000', $limit('acc-plain'));
+        $this->assertSame(3, DB::table('plaid_accounts')->where('user_id', $userId)->count(), 'every account is stored');
+    }
 }

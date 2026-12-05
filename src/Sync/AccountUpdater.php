@@ -102,6 +102,15 @@ class AccountUpdater
             $account->balance_updated_at = $now;
         }
 
+        // The limit is kept on every update, and a limit Plaid stops sending
+        // clears it. It is not part of the balance stamp above.
+        $limit = TransactionSyncer::moneyOrNull($balances['limit'] ?? null);
+        if ($limit !== null && bccomp($limit, '0', 4) <= 0) {
+            $limit = null; // zero means no limit
+        }
+        $newLimit = ['credit_limit' => $limit];
+        ChangeWriter::assign($account, $newLimit, ['credit_limit']);
+
         if ($account->trashed()) {
             $account->deleted_at = null;
         }

@@ -277,7 +277,9 @@ abstract class TestCase extends BaseTestCase
             $table->decimal('available_balance', 19, 4)->nullable();
             $table->timestamp('balance_updated_at')->nullable();
             $table->timestamp('closed_at')->nullable();
-            $table->decimal('credit_limit', 19, 4)->nullable();
+            // SQLite would turn a 19-digit decimal into a REAL and lose digits;
+            // text keeps the exact string the way MariaDB's DECIMAL(19,4) does.
+            $table->string('credit_limit', 24)->nullable();
             $table->timestamps();
             $table->softDeletes();
 

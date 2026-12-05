@@ -29,6 +29,7 @@ class ItemsAndTransactionsReadTest extends TestCase
     private const ACCOUNT_KEYS = [
         'id', 'name', 'official_name', 'mask', 'type', 'subtype', 'currency_code',
         'current_balance', 'available_balance', 'balance_updated_at', 'closed', 'disconnected',
+        'credit_limit', 'credit_utilization',
     ];
 
     private const TRANSACTION_KEYS = [

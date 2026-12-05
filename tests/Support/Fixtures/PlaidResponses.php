@@ -86,6 +86,37 @@ final class PlaidResponses
         ]);
     }
 
+    /**
+     * /accounts/get with each account's `balances.limit` written as the exact
+     * JSON token given, so a number Plaid sends as an integer (5000), a
+     * fraction, an exponent (5e3) or a 20-digit value reaches the client
+     * the way the wire carries it. A null token leaves the key out.
+     *
+     * @param list<array> $accounts PlaidResponses::account() results
+     * @param array<string, string|null> $rawLimits account id => raw JSON token
+     */
+    public static function accountsGetWithRawLimits(array $accounts, array $rawLimits, string $itemId = 'item-fixture-0001'): array
+    {
+        $tokens = [];
+        foreach ($accounts as $i => $account) {
+            $id = $account['account_id'];
+            if (!array_key_exists($id, $rawLimits)) {
+                continue;
+            }
+            if ($rawLimits[$id] === null) {
+                unset($accounts[$i]['balances']['limit']);
+                continue;
+            }
+            $placeholder = '__RAW_LIMIT_'.$i.'__';
+            $accounts[$i]['balances']['limit'] = $placeholder;
+            $tokens['"'.$placeholder.'"'] = $rawLimits[$id];
+        }
+        $response = self::accountsGet(array_values($accounts), $itemId);
+        $response['body'] = strtr(json_encode($response['body']), $tokens);
+
+        return $response;
+    }
+
     public static function itemRemove(): array
     {
         return self::ok(['request_id' => 'req-item-remove-1']);

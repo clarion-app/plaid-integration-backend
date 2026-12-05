@@ -202,4 +202,28 @@ class BridgeBoundaryTest extends TestCase
         $this->assertSame([], $this->actingAs($user, 'api')->getJson($this->api('/transactions'))->assertOk()->json('data'),
             'GET /transactions no longer returns them');
     }
+
+    #[Test]
+    public function the_account_credit_limit_replicates_with_the_account(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+
+        $this->linkAndSync($user, $plaid, [], [
+            PlaidResponses::account('acc-1', 'Fixture Card', '1111', 'credit', 'credit card', 1700.0, 3300.0, limit: '5000.00'),
+            PlaidResponses::account('acc-2', 'Fixture Checking', '2222'),
+        ]);
+
+        $byPlaidId = [];
+        foreach ($bridge->payloadsFor('plaid_accounts') as $entry) {
+            $byPlaidId[$entry['tableData']['plaid_account_id']] = $entry['tableData'];
+        }
+        $this->assertArrayHasKey('credit_limit', $byPlaidId['acc-1'], 'the payload carries credit_limit');
+        $this->assertSame('5000.0000', $byPlaidId['acc-1']['credit_limit']);
+        $this->assertArrayHasKey('credit_limit', $byPlaidId['acc-2']);
+        $this->assertNull($byPlaidId['acc-2']['credit_limit'], 'an account without a limit replicates null');
+    }
 }

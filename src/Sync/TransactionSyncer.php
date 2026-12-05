@@ -245,4 +245,18 @@ class TransactionSyncer
 
         throw new \UnexpectedValueException('A Plaid money value must arrive as a decimal string.');
     }
+
+    /**
+     * A tolerant money parse for values Plaid may omit or send oddly (the
+     * credit limit). Only a plain non-negative decimal string of at most 15
+     * integer digits is kept; anything else is null. Never throws.
+     */
+    public static function moneyOrNull(mixed $value): ?string
+    {
+        if (!is_string($value) || preg_match('/^\d{1,15}(\.\d+)?$/', $value) !== 1) {
+            return null;
+        }
+
+        return $value;
+    }
 }
