@@ -191,16 +191,13 @@ class ConsentPrecedenceTest extends TestCase
         $health = $this->item($id)['connection_health'];
 
         $this->assertNull($health['consent_state']);
-        // The bank keys arrive with the bank-times work; until then they are absent, and from then on null.
-        $this->assertNull($health['stale'] ?? null);
-        $this->assertNull($health['bank_latest_failed'] ?? null);
+        $this->assertNull($health['stale']);
+        $this->assertNull($health['bank_latest_failed']);
         $this->assertNull($health['problem']);
         $this->assertFalse($health['consent_warning']);
         $this->assertNotNull($health['consent_expires_at'], 'the stored dates are still returned');
-        if (array_key_exists('bank_last_success_at', $health)) {
-            $this->assertNotNull($health['bank_last_success_at']);
-            $this->assertNotNull($health['bank_last_failure_at']);
-        }
+        $this->assertNotNull($health['bank_last_success_at']);
+        $this->assertNotNull($health['bank_last_failure_at']);
     }
 
     /** @return array<string, array{0: string}> */

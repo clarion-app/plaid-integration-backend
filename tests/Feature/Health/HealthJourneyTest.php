@@ -255,6 +255,56 @@ class HealthJourneyTest extends TestCase
     }
 
     #[Test]
+    public function link_becomes_stale_when_plaid_stops_updating_and_clears_after_a_fresh_success_while_downloads_continue(): void
+    {
+        $id = $this->linkPollable($this->owner, $this->plaid, 'bank', 'ins_bank');
+        $mask = $this->maskFor('bank');
+        $page = 0;
+        $this->plaid->routeAlways('/transactions/sync', function () use (&$page) {
+            return PlaidResponses::syncPage(nextCursor: 'cursor-bank-'.(++$page), updateStatus: 'HISTORICAL_UPDATE_COMPLETE');
+        });
+        $this->plaid->routeAlways('/accounts/get', fn (RequestInterface $r) => PlaidResponses::accountsGet([PlaidResponses::account('acc-bank', mask: $mask)]));
+        $this->predateHealth($id);
+        $reported = Carbon::now()->subHour();
+        $this->answer = $this->itemAnswer('bank', null, $reported->toIso8601ZuluString());
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $health = $this->item($id)['connection_health'];
+        $this->assertFalse($health['stale'], 'a bank update an hour old is current');
+        $this->assertFalse($health['bank_latest_failed']);
+
+        $start = Carbon::now();
+        $lastDownload = Carbon::parse($this->item($id)['last_success_at']);
+        for ($hour = 1; $hour <= 50; $hour++) {
+            $this->travelTo($start->copy()->addHours($hour));
+            $this->assertSame(0, Artisan::call('plaid:sync-items'));
+            if (DB::table('jobs')->count() > 0) {
+                $this->workQueueOnce();
+            }
+            $this->assertSame(0, $this->runHealthCheck());
+            if ($hour === 40) {
+                $this->assertFalse($this->item($id)['connection_health']['stale'], 'not yet 48 hours since the bank update');
+            }
+        }
+        $this->assertNoFailedJobs();
+
+        $item = $this->item($id);
+        $this->assertSame($reported->toDateTimeString(), $this->itemRow($id)->bank_last_success_at->toDateTimeString(), 'premise: Plaid kept reporting the same success time');
+        $this->assertTrue($item['connection_health']['stale'], 'more than 48 hours without a bank update');
+        $this->assertFalse($item['connection_health']['bank_latest_failed']);
+        $this->assertSame('active', $item['status'], 'staleness does not touch the status');
+        $this->assertGreaterThan($lastDownload->getTimestamp(), Carbon::parse($item['last_success_at'])->getTimestamp(), 'downloads continued');
+
+        $this->answer = $this->itemAnswer('bank', null, Carbon::now()->subMinutes(5)->toIso8601ZuluString());
+        $this->travelTo(Carbon::now()->addHours(13));
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $after = $this->item($id);
+        $this->assertFalse($after['connection_health']['stale'], 'a fresh success clears the mark');
+        $this->assertSame('active', $after['status']);
+    }
+
+    #[Test]
     public function predating_link_without_institution_joins_duplicate_detection_once_the_first_check_fills_its_id(): void
     {
         $id = $this->linkPollable($this->owner, $this->plaid, 'dup', 'ins_dup');

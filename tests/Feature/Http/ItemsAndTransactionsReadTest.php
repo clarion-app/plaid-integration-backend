@@ -27,7 +27,8 @@ class ItemsAndTransactionsReadTest extends TestCase
     ];
 
     private const CONNECTION_HEALTH_KEYS = [
-        'consent_expires_at', 'consent_state', 'consent_warning', 'checked_at', 'problem',
+        'consent_expires_at', 'consent_state', 'consent_warning', 'bank_last_success_at', 'bank_last_failure_at',
+        'bank_latest_failed', 'stale', 'checked_at', 'problem',
     ];
 
     private const ACCOUNT_KEYS = [
