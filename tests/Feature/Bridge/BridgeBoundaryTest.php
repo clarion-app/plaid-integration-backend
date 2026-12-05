@@ -4,8 +4,12 @@ namespace Tests\Feature\Bridge;
 
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\ChecksHealth;
+use Tests\Feature\Concerns\ServesLogos;
+use Tests\Feature\Concerns\StoresLogoBytes;
+use Tests\Feature\Concerns\SeedsLogoRows;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\Support\RecordingMultiChain;
 use Tests\TestCase;
@@ -17,7 +21,7 @@ use Tests\TestCase;
  */
 class BridgeBoundaryTest extends TestCase
 {
-    use ChecksHealth;
+    use ChecksHealth, ServesLogos, SeedsLogoRows, StoresLogoBytes;
 
     private const BRIDGED = ['plaid_items', 'plaid_accounts', 'plaid_transactions'];
     private const UNBRIDGED = ['plaid_credentials', 'plaid_item_secrets', 'plaid_item_sync_states'];
@@ -317,5 +321,97 @@ class BridgeBoundaryTest extends TestCase
         foreach ([self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'ECHO-', 'access_token', 'SENTINEL-INCIDENT', 'incident'] as $forbidden) {
             $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
         }
+    }
+
+    private function scriptLogoAnswer(\Tests\Support\ScriptedPlaidTransport $plaid): void
+    {
+        $logo = base64_encode($this->pictureBytes('png'));
+        $this->scriptHealth($plaid, null, fn (array $body) => PlaidResponses::institution((string) $body['institution_id'], logo: $logo));
+    }
+
+    #[Test]
+    public function the_institution_logo_is_published_with_its_deterministic_id_and_no_secret(): void
+    {
+        $this->travelTo('2026-12-05 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->scriptLogoAnswer($plaid);
+        $this->linkPollable($user, $plaid, 'logo', 'ins_logo');
+        $bridge = $this->enableRecordingBridge();
+
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $logos = $bridge->payloadsFor('plaid_institution_logos');
+        $this->assertCount(1, $logos, 'the institution logo is published once');
+        $row = $logos[0]['tableData'];
+        $this->assertSame(DeterministicId::institutionLogo($user->id, 'ins_logo'), $row['id']);
+        $this->assertSame($user->id, $row['user_id']);
+        $this->assertSame('ins_logo', $row['institution_id']);
+        $this->assertSame(DB::table('plaid_institution_logos')->value('served_id'), $row['served_id']);
+        $this->assertNotSame('', (string) $row['data'], 'the picture travels so a peer can serve it');
+        foreach ([self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'access_token'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $bridge->allPayloadText(), "no bridge payload carries {$forbidden}");
+        }
+    }
+
+    #[Test]
+    public function merchant_logos_and_their_pictures_are_never_published(): void
+    {
+        $bridge = $this->enableRecordingBridge();
+        $image = new \ClarionApp\PlaidIntegration\Models\PlaidLogoImage();
+        $image->forceFill([
+            'content_sha256' => hash('sha256', 'p'), 'format' => 'png', 'width' => 8, 'height' => 8, 'byte_size' => 3, 'data' => 'abc',
+        ])->save();
+        $merchant = new \ClarionApp\PlaidIntegration\Models\PlaidMerchantLogo();
+        $merchant->forceFill(['url' => 'https://logos.example.test/a.png', 'status' => 'stored', 'attempts' => 1, 'image_id' => $image->id])->save();
+        $merchant->forceFill(['status' => 'unavailable'])->save();
+
+        $this->assertSame(1, DB::table('plaid_logo_images')->count(), 'premise: both rows were written through the models');
+        $this->assertSame(1, DB::table('plaid_merchant_logos')->count());
+        $streams = $bridge->streams();
+        $this->assertNotContains('plaid_merchant_logos', $streams);
+        $this->assertNotContains('plaid_logo_images', $streams);
+        $this->assertSame([], $bridge->published, 'nothing at all was published');
+    }
+
+    #[Test]
+    public function a_failing_logo_publish_leaves_the_institution_write_and_the_result_unchanged_and_the_next_check_keeps_the_logo(): void
+    {
+        $this->travelTo('2026-12-05 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->scriptLogoAnswer($plaid);
+        $this->linkPollable($user, $plaid, 'fail', 'ins_fail');
+        $spy = new class extends \Tests\Support\RecordingMultiChain {
+            public bool $failLogos = true;
+
+            public function publish($stream, $key, $value)
+            {
+                if ($this->failLogos && $stream === 'plaid_institution_logos') {
+                    throw new \RuntimeException('the chain is down');
+                }
+
+                return parent::publish($stream, $key, $value);
+            }
+        };
+        $this->app->singleton('multichain', fn () => $spy);
+        \ClarionApp\MultiChain\Facades\MultiChain::clearResolvedInstance('multichain');
+        config(['eloquent-multichain-bridge.disabled' => false]);
+
+        $this->assertSame(0, Artisan::call('plaid:check-health'), 'the command still succeeds');
+
+        $institution = DB::table('plaid_institutions')->where('user_id', $user->id)->first();
+        $this->assertNotNull($institution, 'the institution write stays');
+        $this->assertSame('First Platypus Bank', $institution->name);
+        $this->assertNotSame([], $spy->payloadsFor('plaid_institutions'), 'and it was published');
+
+        // The bridge is back a day later: the logo is kept then.
+        $spy->failLogos = false;
+        $this->travelTo(\Illuminate\Support\Carbon::now()->addHours(25));
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame(1, DB::table('plaid_institution_logos')->count(), 'the next daily check keeps the logo');
+        $this->assertCount(1, $spy->payloadsFor('plaid_institution_logos'));
     }
 }

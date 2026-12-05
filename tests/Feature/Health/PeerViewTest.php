@@ -5,9 +5,11 @@ namespace Tests\Feature\Health;
 use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\ChecksHealth;
+use Tests\Feature\Concerns\ServesLogos;
 use Tests\Support\ScriptedPlaidTransport;
 use Tests\TestCase;
 
@@ -20,7 +22,7 @@ use Tests\TestCase;
  */
 class PeerViewTest extends TestCase
 {
-    use ChecksHealth;
+    use ChecksHealth, ServesLogos;
 
     private const T0 = '2026-12-05 09:00:00';
 
@@ -114,5 +116,78 @@ class PeerViewTest extends TestCase
         $this->assertEquals($before['items'], DB::table('plaid_items')->get()->all(), 'the replicated rows are untouched');
         $this->assertEquals($before['institutions'], DB::table('plaid_institutions')->get()->all());
         $this->assertSame(DeterministicId::institution($this->owner->id, 'ins_peer'), DB::table('plaid_institutions')->value('id'));
+    }
+
+    /** The logo row exactly as the writing node's bridge delivers it: the bridged columns only. */
+    private function deliverLogoRow(string $servedId, array $overrides = []): void
+    {
+        $bytes = $this->pictureBytes('png');
+        DB::table('plaid_institution_logos')->insert($overrides + [
+            'id'             => DeterministicId::institutionLogo($this->owner->id, 'ins_peer'),
+            'user_id'        => $this->owner->id,
+            'institution_id' => 'ins_peer',
+            'served_id'      => $servedId,
+            'content_sha256' => hash('sha256', $bytes),
+            'format'         => 'png',
+            'width'          => 6,
+            'height'         => 6,
+            'byte_size'      => strlen($bytes),
+            'data'           => base64_encode($bytes),
+            'created_at'     => Carbon::parse(self::T0)->subDay(),
+            'updated_at'     => Carbon::parse(self::T0)->subDay(),
+        ]);
+    }
+
+    #[Test]
+    public function a_peer_that_receives_the_bridged_logo_row_shows_and_serves_it_and_its_own_health_check_calls_nothing(): void
+    {
+        $served = (string) \Illuminate\Support\Str::uuid();
+        $this->deliverLogoRow($served);
+        $this->assertSame(0, DB::table('plaid_item_secrets')->count() + DB::table('plaid_credentials')->count(), 'premise: a peer');
+
+        $institution = $this->item()['institution'];
+        $this->assertArrayHasKey('logo_id', $institution);
+        $this->assertSame($served, $institution['logo_id'], 'the link shows the logo it received');
+        $response = $this->fetchLogo($this->owner, $served);
+        $response->assertOk();
+        $this->assertSame('image/png', $response->headers->get('Content-Type'));
+        $this->assertNotSame('', (string) $response->getContent());
+
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame(0, $this->plaid->requestCount(), 'the peer calls nothing, logo or not');
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+    }
+
+    #[Test]
+    public function peer_applies_removal_before_the_logo_row(): void
+    {
+        $bridge = $this->enableRecordingBridge();
+        $served = (string) \Illuminate\Support\Str::uuid();
+
+        // The writing node's removal block arrives first: the link is soft-deleted here.
+        DB::table('plaid_items')->where('id', $this->itemId)->update(['deleted_at' => Carbon::now(), 'disconnected_at' => Carbon::now()]);
+        $this->assertSame(0, Artisan::call('plaid:tend-logos'));
+
+        // Then the logo row arrives, and tend runs again.
+        $this->deliverLogoRow($served);
+        $this->assertSame(0, Artisan::call('plaid:tend-logos'));
+
+        $row = DB::table('plaid_institution_logos')->first();
+        $this->assertNotNull($row, 'the logo row is still there');
+        $this->assertGreaterThan(0, (int) $row->byte_size, 'the peer never emptied it');
+        $this->assertSame('', $row->deleted_at === null ? '' : (string) $row->deleted_at, 'and never soft-deleted it');
+        $this->assertNotSame('', (string) $row->data);
+        $this->assertSame([], $bridge->payloadsFor('plaid_institution_logos'), 'and published nothing');
+
+        // Only the writing node's own empty and soft-delete, applied afterwards, remove it.
+        DB::table('plaid_institution_logos')->where('id', $row->id)->update(['data' => '', 'byte_size' => 0]);
+        DB::table('plaid_institution_logos')->where('id', $row->id)->update(['deleted_at' => Carbon::now()]);
+        $this->assertSame(0, Artisan::call('plaid:tend-logos'));
+
+        $after = DB::table('plaid_institution_logos')->where('id', $row->id)->first();
+        $this->assertSame('', (string) $after->data);
+        $this->assertNotNull($after->deleted_at);
+        $this->assertSame([], $bridge->payloadsFor('plaid_institution_logos'), 'the peer still publishes nothing');
+        $this->fetchLogo($this->owner, $served)->assertNotFound();
     }
 }

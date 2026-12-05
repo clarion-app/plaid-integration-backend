@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\LinksInstitutions;
 use Tests\Feature\Concerns\SeedsLogoRows;
+use Tests\Feature\Concerns\ServesLogos;
 use Tests\Feature\Concerns\StoresLogoBytes;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\TestCase;
@@ -22,14 +23,14 @@ use Tests\TestCase;
  */
 class ItemsAndTransactionsReadTest extends TestCase
 {
-    use LinksInstitutions, SeedsLogoRows, StoresLogoBytes;
+    use LinksInstitutions, SeedsLogoRows, ServesLogos, StoresLogoBytes;
 
     private const ITEM_KEYS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
         'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts', 'connection_health', 'institution',
     ];
 
-    private const INSTITUTION_KEYS = ['name', 'website', 'oauth', 'health', 'health_checked_at', 'problem_reported'];
+    private const INSTITUTION_KEYS = ['name', 'website', 'oauth', 'health', 'health_checked_at', 'problem_reported', 'logo_id'];
 
     private const CONNECTION_HEALTH_KEYS = [
         'consent_expires_at', 'consent_state', 'consent_warning', 'bank_last_success_at', 'bank_last_failure_at',
@@ -386,5 +387,151 @@ class ItemsAndTransactionsReadTest extends TestCase
         $this->assertSame('degraded', $institution['health']);
         $this->assertSame('2026-12-04T09:00:00Z', $institution['health_checked_at']);
         $this->assertTrue($institution['problem_reported']);
+    }
+
+    /** The owner's institution row, as a health check would have stored it. */
+    private function storeInstitutionRow(string $userId, string $institutionId): void
+    {
+        DB::table('plaid_institutions')->insert([
+            'id' => DeterministicId::institution($userId, $institutionId), 'user_id' => $userId, 'institution_id' => $institutionId,
+            'name' => 'Platypus Bank', 'website' => 'https://www.platypus.example', 'oauth' => false, 'health' => 'healthy',
+            'health_checked_at' => Carbon::now()->subHour(), 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+        ]);
+    }
+
+    /** A signed-in owner with one synced link to $institutionId (its institution row stored). @return array{0: \ClarionApp\Backend\Models\User, 1: string, 2: \Tests\Support\ScriptedPlaidTransport} */
+    private function ownerWithLink(string $institutionId = 'ins_logo', string $plaidItemId = 'item-fixture-0001'): array
+    {
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync(
+            $user, $plaid, [PlaidResponses::transaction('tx-'.$plaidItemId, 'acc-1')], $this->accounts(),
+            $this->linkRequestBody($institutionId), $plaidItemId,
+        );
+        $this->storeInstitutionRow($user->id, $institutionId);
+
+        return [$user, $itemId, $plaid];
+    }
+
+    #[Test]
+    public function institution_logo_id_is_the_served_id_of_a_live_non_empty_logo_and_null_for_every_other_state(): void
+    {
+        [$user, $itemId] = $this->ownerWithLink('ins_logo');
+        $this->assertArrayHasKey('logo_id', $this->getItem($user, $itemId)['institution'], 'the key is present, null included');
+        $this->assertNull($this->getItem($user, $itemId)['institution']['logo_id'], 'no logo row yet');
+
+        $logo = $this->institutionPicture($user->id, 'ins_logo', $this->pictureBytes('png'));
+        $this->assertSame($logo->served_id, $this->getItem($user, $itemId)['institution']['logo_id'], 'a live logo gives its served id');
+        $this->assertMatchesRegularExpression(self::UUID_PATTERN, $this->getItem($user, $itemId)['institution']['logo_id']);
+
+        DB::table('plaid_institution_logos')->where('id', $logo->id)->update(['byte_size' => 0, 'data' => '']);
+        $this->assertArrayHasKey('logo_id', $this->getItem($user, $itemId)['institution']);
+        $this->assertNull($this->getItem($user, $itemId)['institution']['logo_id'], 'an emptied logo gives null');
+
+        DB::table('plaid_institution_logos')->where('id', $logo->id)->update(['byte_size' => 90, 'data' => base64_encode('x'), 'deleted_at' => Carbon::now()]);
+        $this->assertNull($this->getItem($user, $itemId)['institution']['logo_id'], 'a soft-deleted logo gives null');
+    }
+
+    #[Test]
+    public function another_owners_logo_for_the_same_institution_is_never_shown(): void
+    {
+        [$user, $itemId] = $this->ownerWithLink('ins_logo');
+        $other = $this->makeUser();
+        $this->institutionPicture($other->id, 'ins_logo', $this->pictureBytes('png'));
+
+        $institution = $this->getItem($user, $itemId)['institution'];
+
+        $this->assertArrayHasKey('logo_id', $institution);
+        $this->assertNull($institution['logo_id']);
+    }
+
+    #[Test]
+    public function with_no_institution_row_institution_stays_null_even_when_a_logo_row_exists(): void
+    {
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($user, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], $this->accounts(), $this->linkRequestBody('ins_logo'));
+        $logo = $this->institutionPicture($user->id, 'ins_logo', $this->pictureBytes('png'));
+        $this->assertNotSame('', $logo->served_id, 'premise: a logo row exists');
+
+        $this->assertNull($this->getItem($user, $itemId)['institution']);
+    }
+
+    #[Test]
+    public function the_list_looks_logos_up_in_one_query_however_many_links_there_are(): void
+    {
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $served = [];
+        foreach (['a', 'b', 'c'] as $n => $key) {
+            $institutionId = 'ins_'.$key;
+            $this->linkAndSync(
+                $user, $plaid, [PlaidResponses::transaction('tx-'.$key, 'acc-'.$key)],
+                [PlaidResponses::account('acc-'.$key, mask: sprintf('%04d', $n + 1))],
+                $this->linkRequestBody($institutionId, 'Bank '.$key, [['id' => 'acc-'.$key, 'mask' => sprintf('%04d', $n + 1), 'type' => 'depository', 'subtype' => 'checking']], 'public-'.$key),
+                'item-'.$key,
+            );
+            $this->storeInstitutionRow($user->id, $institutionId);
+            $served[$institutionId] = $this->institutionPicture($user->id, $institutionId, $this->pictureBytes('png', 100 + $n))->served_id;
+        }
+
+        $queries = [];
+        DB::listen(function ($query) use (&$queries) {
+            $queries[] = $query->sql;
+        });
+        $items = $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk()->json('data');
+        $lookups = array_filter($queries, fn (string $sql) => str_contains($sql, 'plaid_institution_logos'));
+
+        $this->assertCount(3, $items);
+        $this->assertEqualsCanonicalizing(array_values($served), array_map(fn (array $i) => $i['institution']['logo_id'] ?? null, $items));
+        $this->assertCount(1, $lookups, 'one extra query for the list: '.implode(' | ', $lookups));
+    }
+
+    #[Test]
+    public function the_single_link_and_every_write_response_carry_the_institution_logo_id(): void
+    {
+        [$user, $itemId, $plaid] = $this->ownerWithLink('ins_logo');
+        $served = $this->institutionPicture($user->id, 'ins_logo', $this->pictureBytes('png'))->served_id;
+
+        $seen = [];
+        $shown = $this->actingAs($user, 'api')->getJson($this->api('/items/'.$itemId))->assertOk();
+        $this->assertSame('Platypus Bank', $shown->json('data.institution.name'), 'premise: the institution is shown');
+        $seen['GET /items/{id}'] = $shown->json('data.institution.logo_id');
+
+        // a second link to the same institution
+        $created = $this->postItem(
+            $user, $plaid,
+            $this->linkRequestBody('ins_logo', 'First Platypus Bank', [['id' => 'acc-2', 'mask' => '4242', 'type' => 'depository', 'subtype' => 'savings']], 'public-two'),
+            'item-fixture-0002', self::SENTINEL_ACCESS_TOKEN.'-two',
+        );
+        $created->assertStatus(201);
+        $this->assertSame('Platypus Bank', $created->json('data.institution.name'), 'premise: the institution is shown');
+        $seen['POST /items'] = $created->json('data.institution.logo_id');
+
+        $repaired = $this->actingAs($user, 'api')->postJson($this->api('/items/'.$itemId.'/repaired'), ['mode' => 'accounts']);
+        $repaired->assertOk();
+        $seen['POST /items/{id}/repaired'] = $repaired->json('data.institution.logo_id');
+
+        $removed = $this->actingAs($user, 'api')->deleteJson($this->api('/items/'.$itemId.'?keep_data=true'));
+        $removed->assertStatus(202);
+        $seen['DELETE /items/{id}'] = $removed->json('data.institution.logo_id');
+
+        $this->assertSame([
+            'GET /items/{id}' => $served, 'POST /items' => $served, 'POST /items/{id}/repaired' => $served, 'DELETE /items/{id}' => $served,
+        ], $seen);
+    }
+
+    #[Test]
+    public function the_write_responses_carry_a_null_logo_id_when_there_is_no_logo(): void
+    {
+        [$user, $itemId] = $this->ownerWithLink('ins_logo');
+
+        $shown = $this->actingAs($user, 'api')->getJson($this->api('/items/'.$itemId))->assertOk()->json('data.institution');
+
+        $this->assertArrayHasKey('logo_id', $shown);
+        $this->assertNull($shown['logo_id']);
     }
 }

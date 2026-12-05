@@ -77,6 +77,14 @@ class PlaidItem extends Model
             ->first();
     }
 
+    /**
+     * The owner's logo for this link's institution (shape only: no lookup yet).
+     */
+    public function institutionLogo(): ?PlaidInstitutionLogo
+    {
+        return null;
+    }
+
     public function secret(): HasOne
     {
         return $this->hasOne(PlaidItemSecret::class, 'plaid_item_id');

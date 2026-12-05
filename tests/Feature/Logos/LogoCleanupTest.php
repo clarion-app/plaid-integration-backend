@@ -333,4 +333,78 @@ class LogoCleanupTest extends TestCase
         $this->assertNotNull($row->deleted_at);
         $this->assertCount(2, $this->bridge->payloadsFor('plaid_institution_logos'));
     }
+
+    /** Script the two health calls; every institution answer carries a picture. */
+    private function scriptHealthWithLogo(): void
+    {
+        $logo = base64_encode($this->healthPicture());
+        $this->plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet(null, now()->subHour()->toIso8601ZuluString(), null, 'ins_fixture_1'));
+        $this->plaid->routeAlways('/institutions/get_by_id', fn () => PlaidResponses::institution('ins_fixture_1', logo: $logo));
+    }
+
+    private function healthPicture(): string
+    {
+        $image = imagecreatetruecolor(6, 6);
+        imagefill($image, 0, 0, imagecolorallocate($image, 60, 120, 180));
+        ob_start();
+        imagepng($image);
+        $bytes = (string) ob_get_clean();
+        imagedestroy($image);
+
+        return $bytes;
+    }
+
+    /** A second link of the same user to the same institution. */
+    private function secondLink(): string
+    {
+        $created = $this->postItem(
+            $this->user, $this->plaid,
+            $this->linkRequestBody('ins_fixture_1', 'First Platypus Bank', [['id' => 'acc-9', 'mask' => '9999', 'type' => 'depository', 'subtype' => 'savings']], 'public-two'),
+            'item-fixture-0002', self::SENTINEL_ACCESS_TOKEN.'-two',
+        );
+        $created->assertStatus(201);
+        $this->runQueuedSync($this->plaid, [
+            PlaidResponses::syncPage(added: [], nextCursor: 'cursor-two', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        ], [PlaidResponses::account('acc-9', mask: '9999')]);
+
+        return (string) $created->json('data.id');
+    }
+
+    #[Test]
+    public function a_logo_made_by_the_real_health_check_is_emptied_and_soft_deleted_after_its_last_link_is_removed(): void
+    {
+        $this->bridge = $this->enableRecordingBridge();
+        $item = $this->syncAddresses([]);
+        $this->scriptHealthWithLogo();
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame(1, PlaidInstitutionLogo::count(), 'premise: the health check kept the logo');
+        $this->assertGreaterThan(0, (int) PlaidInstitutionLogo::sole()->byte_size);
+
+        $this->removeLink($item, keepData: false);
+        $this->bridge->reset();
+        $this->tend();
+
+        $row = PlaidInstitutionLogo::withTrashed()->sole();
+        $this->assertTrue($row->data === '', 'emptied');
+        $this->assertSame(0, (int) $row->byte_size);
+        $this->assertNotNull($row->deleted_at, 'soft-deleted');
+        $this->assertCount(2, $this->bridge->payloadsFor('plaid_institution_logos'), 'the empty and the delete are published');
+    }
+
+    #[Test]
+    public function that_logo_is_kept_while_another_link_to_the_institution_remains(): void
+    {
+        $item = $this->syncAddresses([]);
+        $this->secondLink();
+        $this->scriptHealthWithLogo();
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame(1, PlaidInstitutionLogo::count(), 'premise: the health check kept one logo for both links');
+        $before = PlaidInstitutionLogo::sole()->only(['served_id', 'byte_size', 'data', 'deleted_at']);
+
+        $this->removeLink($item, keepData: false);
+        $this->tend();
+
+        $row = PlaidInstitutionLogo::withTrashed()->sole();
+        $this->assertEquals($before, $row->only(['served_id', 'byte_size', 'data', 'deleted_at']), 'untouched while a live link remains');
+    }
 }

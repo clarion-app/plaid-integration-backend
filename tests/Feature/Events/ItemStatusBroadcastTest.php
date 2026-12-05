@@ -10,6 +10,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\LinksInstitutions;
+use Tests\Feature\Concerns\ServesLogos;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\TestCase;
 
@@ -21,7 +22,7 @@ use Tests\TestCase;
  */
 class ItemStatusBroadcastTest extends TestCase
 {
-    use LinksInstitutions;
+    use LinksInstitutions, ServesLogos;
 
     private const EVENT = PlaidItemStatusChanged::class;
 
@@ -29,6 +30,8 @@ class ItemStatusBroadcastTest extends TestCase
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
         'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'connection_health', 'institution',
     ];
+
+    private const INSTITUTION_KEYS = ['name', 'website', 'oauth', 'health', 'health_checked_at', 'problem_reported', 'logo_id'];
 
     private const CONNECTION_HEALTH_KEYS = [
         'consent_expires_at', 'consent_state', 'consent_warning', 'bank_last_success_at', 'bank_last_failure_at',
@@ -127,5 +130,59 @@ class ItemStatusBroadcastTest extends TestCase
         $this->assertSame('active', $state->status);
         $this->assertNotNull($state->sync_finished_at);
         $this->assertSame(1, PlaidTransaction::count());
+    }
+
+    /** @return array{0: \ClarionApp\Backend\Models\User, 1: string, 2: \Tests\Support\ScriptedPlaidTransport} */
+    private function linkedWithInstitution(): array
+    {
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->postItem($user, $plaid, $this->linkRequestBody('ins_logo'))->assertStatus(201);
+        $item = PlaidItem::where('user_id', $user->id)->sole();
+        DB::table('plaid_institutions')->insert([
+            'id' => \ClarionApp\PlaidIntegration\Support\DeterministicId::institution($user->id, 'ins_logo'), 'user_id' => $user->id,
+            'institution_id' => 'ins_logo', 'name' => 'Platypus Bank', 'website' => 'https://www.platypus.example', 'oauth' => false,
+            'health' => 'healthy', 'health_checked_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return [$user, (string) $item->id, $plaid];
+    }
+
+    #[Test]
+    public function the_broadcast_institution_object_has_exactly_the_keys_of_the_list_including_logo_id(): void
+    {
+        [$user, , $plaid] = $this->linkedWithInstitution();
+        $served = $this->institutionPicture($user->id, 'ins_logo', $this->pictureBytes('png'))->served_id;
+        $recorder = $this->recordBroadcasts();
+
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(added: [PlaidResponses::transaction('tx-1', 'acc-1')], nextCursor: 'cursor-1', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        ], [PlaidResponses::account('acc-1')]);
+
+        $payloads = $recorder->payloadsFor(self::EVENT);
+        $payload = end($payloads);
+        $this->assertIsArray($payload['institution'], 'premise: the institution is in the broadcast');
+        $this->assertEqualsCanonicalizing(self::INSTITUTION_KEYS, array_keys($payload['institution']));
+        $this->assertArrayHasKey('logo_id', $payload['institution']);
+        $this->assertSame($served, $payload['institution']['logo_id']);
+        $this->assertStringNotContainsString('"data"', json_encode($payload['institution']), 'the picture itself is never broadcast');
+    }
+
+    #[Test]
+    public function the_broadcast_logo_id_is_null_when_there_is_no_logo(): void
+    {
+        [, , $plaid] = $this->linkedWithInstitution();
+        $recorder = $this->recordBroadcasts();
+
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(added: [PlaidResponses::transaction('tx-1', 'acc-1')], nextCursor: 'cursor-1', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        ], [PlaidResponses::account('acc-1')]);
+
+        $payloads = $recorder->payloadsFor(self::EVENT);
+        $payload = end($payloads);
+        $this->assertIsArray($payload['institution']);
+        $this->assertEqualsCanonicalizing(self::INSTITUTION_KEYS, array_keys($payload['institution']));
+        $this->assertNull($payload['institution']['logo_id']);
     }
 }

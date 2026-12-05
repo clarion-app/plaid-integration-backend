@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\ChecksHealth;
+use Tests\Feature\Concerns\ServesLogos;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\TestCase;
 
@@ -25,7 +26,7 @@ use Tests\TestCase;
  */
 class HealthBroadcastTest extends TestCase
 {
-    use ChecksHealth;
+    use ChecksHealth, ServesLogos;
 
     private const T0 = '2026-12-05 09:00:00';
     private const EVENT = PlaidItemStatusChanged::class;
@@ -259,5 +260,55 @@ class HealthBroadcastTest extends TestCase
         $this->assertSame([$b1], $byChannel['private-User.'.$bob->id] ?? [], 'bob\'s link on bob\'s channel only');
         $this->assertCount(2, $byChannel);
         $this->assertSame($changes ? 'Second Platypus Bank' : 'First Platypus Bank', DB::table('plaid_institutions')->where('user_id', $alice->id)->value('name'));
+    }
+
+    /** Answer every institution check with a picture. */
+    private function institutionWithLogo(): callable
+    {
+        $logo = base64_encode($this->pictureBytes('png'));
+
+        return fn (array $body) => PlaidResponses::institution((string) $body['institution_id'], logo: $logo);
+    }
+
+    #[Test]
+    public function the_broadcast_after_a_health_check_carries_the_new_logo_id(): void
+    {
+        $this->travelTo(Carbon::parse(self::T0));
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->scriptHealth($plaid, $this->steadyItem(), $this->institutionWithLogo());
+        $id = $this->linkPollable($owner, $plaid, 'pic', 'ins_pic');
+        $broadcasts = $this->recordBroadcasts();
+
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $served = DB::table('plaid_institution_logos')->where('user_id', $owner->id)->value('served_id');
+        $this->assertNotNull($served, 'premise: the logo was kept');
+        $mine = array_values(array_filter($broadcasts->payloadsFor(self::EVENT), fn (array $p) => $p['id'] === $id));
+        $this->assertNotSame([], $mine);
+        $last = end($mine);
+        $this->assertIsArray($last['institution']);
+        $this->assertSame($served, $last['institution']['logo_id'], 'the broadcast that follows the institution check shows the logo');
+    }
+
+    #[Test]
+    public function a_broadcaster_that_throws_still_keeps_the_logo_and_the_institution_write(): void
+    {
+        $this->travelTo(Carbon::parse(self::T0));
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->scriptHealth($plaid, $this->steadyItem(), $this->institutionWithLogo());
+        $this->linkPollable($owner, $plaid, 'loudpic', 'ins_loudpic');
+        $broadcaster = $this->recordBroadcasts(throws: true);
+
+        $this->assertSame(0, $this->runHealthCheck(), 'the command still succeeds');
+
+        $this->assertGreaterThan(0, $broadcaster->attempts, 'premise: a broadcast was tried');
+        $this->assertNotNull(DB::table('plaid_institutions')->where('user_id', $owner->id)->first(), 'the institution write stays');
+        $logo = DB::table('plaid_institution_logos')->where('user_id', $owner->id)->first();
+        $this->assertNotNull($logo, 'the logo stays');
+        $this->assertGreaterThan(0, (int) $logo->byte_size);
     }
 }

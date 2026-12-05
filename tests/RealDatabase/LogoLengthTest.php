@@ -10,7 +10,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\RealDatabase\Concerns\MakesHealthLinks;
 use Tests\RealDatabase\Concerns\RunsLogoJobs;
+use Tests\Support\Fixtures\PlaidResponses;
 
 /**
  * Text and blob bounds of the logo tables on the production engine (data-model
@@ -24,9 +26,9 @@ use Tests\RealDatabase\Concerns\RunsLogoJobs;
 #[Group('real-db')]
 class LogoLengthTest extends RealDatabaseTestCase
 {
-    use RunsLogoJobs;
+    use MakesHealthLinks, RunsLogoJobs;
 
-    protected array $seedTables = ['plaid_merchant_logos', 'plaid_logo_images', 'plaid_institution_logos', 'plaid_transactions', 'jobs', 'failed_jobs'];
+    protected array $seedTables = ['plaid_merchant_logos', 'plaid_logo_images', 'plaid_institution_logos', 'plaid_transactions', 'plaid_institutions', 'plaid_item_health_polls', 'plaid_institution_polls', 'jobs', 'failed_jobs'];
 
     protected function defineEnvironment($app): void
     {
@@ -250,5 +252,80 @@ class LogoLengthTest extends RealDatabaseTestCase
         $this->peerTransaction($userId, 'https://logos.stand-in.test/exhausted');
         $this->tendAndWork();
         $this->assertSame('gave_up', DB::table('plaid_merchant_logos')->where('url', 'https://logos.stand-in.test/exhausted')->value('failure'));
+    }
+
+    /** A noise picture: PNG cannot shrink it, so its size is set by its dimensions. */
+    private function noisePng(int $width, int $height): string
+    {
+        mt_srand(141);
+        $image = imagecreatetruecolor($width, $height);
+        for ($y = 0; $y < $height; $y++) {
+            for ($x = 0; $x < $width; $x++) {
+                imagesetpixel($image, $x, $y, imagecolorallocate($image, mt_rand(0, 255), mt_rand(0, 255), mt_rand(0, 255)));
+            }
+        }
+        ob_start();
+        imagepng($image);
+        $bytes = (string) ob_get_clean();
+        imagedestroy($image);
+
+        return $bytes;
+    }
+
+    #[Test]
+    public function a_near_maximum_institution_logo_goes_through_the_real_health_check_and_is_stored_whole_under_strict_mode(): void
+    {
+        $this->assertReady();
+
+        $png = $this->noisePng(340, 256);
+        $base64 = base64_encode($png);
+        $this->assertLessThanOrEqual(349528, strlen($base64), 'premise: within the answer limit');
+        $this->assertGreaterThan(349000, strlen($base64), 'premise: within 1% of it');
+        $this->assertLessThanOrEqual(262144, strlen($png), 'premise: within the picture limit');
+
+        $this->ownerWithKeys();
+        $this->makeLink('big', 'ins_big');
+        $log = sys_get_temp_dir().'/plaid-logo-length-'.bin2hex(random_bytes(4)).'.log';
+        $this->scriptCountingPlaid($log, fn (array $body) => PlaidResponses::itemGet(null, null, null, 'ins_big'),
+            fn (array $body) => PlaidResponses::institution('ins_big', logo: $base64));
+
+        try {
+            $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('plaid:check-health'), 'every write succeeded on strict MariaDB');
+        } finally {
+            @unlink($log);
+        }
+
+        $row = DB::table('plaid_institution_logos')->where('user_id', $this->userId)->first();
+        $this->assertNotNull($row, 'the logo was stored on strict MariaDB');
+        $stored = (string) $row->data;
+        $this->assertGreaterThan(300000, strlen($stored), 'a near-maximum picture is stored whole, not cut to a text column');
+        $this->assertLessThanOrEqual(349528, strlen($stored));
+        $bytes = base64_decode($stored, true);
+        $this->assertNotFalse($bytes, 'strict base64 round trip');
+        $this->assertSame((int) $row->byte_size, strlen($bytes));
+        $this->assertSame($row->content_sha256, hash('sha256', $bytes));
+        $this->assertNotNull(DB::table('plaid_institutions')->where('institution_id', 'ins_big')->first(), 'and the institution write succeeded');
+    }
+
+    #[Test]
+    public function a_65_character_institution_id_skips_the_logo_without_failing_the_institution_write(): void
+    {
+        $this->assertReady();
+
+        $userId = (string) \Illuminate\Support\Str::uuid();
+        $longId = str_repeat('i', 65);
+        $png = base64_encode($this->noisePng(8, 8));
+
+        $threw = null;
+        try {
+            $this->app->make(\ClarionApp\PlaidIntegration\Sync\HealthWriter::class)
+                ->institution($userId, $longId, PlaidResponses::institution($longId, logo: $png));
+        } catch (\Throwable $e) {
+            $threw = get_class($e).': '.strtok($e->getMessage(), "\n");
+        }
+
+        $this->assertNull($threw, 'the institution write did not fail');
+        $this->assertSame(1, DB::table('plaid_institutions')->where('user_id', $userId)->count(), 'the institution row is stored (its id cut to the column)');
+        $this->assertSame(0, DB::table('plaid_institution_logos')->where('user_id', $userId)->count(), 'the logo is skipped, not stored under a cut id');
     }
 }

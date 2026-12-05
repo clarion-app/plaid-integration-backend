@@ -177,6 +177,7 @@ final class PlaidResponses
         ?string $loginsStatus = 'HEALTHY',
         array $overrides = [],
         array $omit = [],
+        ?string $logo = null,
     ): array {
         $status = [];
         if ($transactionsStatus !== null) {
@@ -208,7 +209,7 @@ final class PlaidResponses
                 'country_codes'   => ['US'],
                 'url'             => $url,
                 'primary_color'   => '#003366',
-                'logo'            => null,
+                'logo'            => $logo,
                 'routing_numbers' => [],
                 'oauth'           => $oauth,
                 'status'          => $status,
