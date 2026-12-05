@@ -34,6 +34,21 @@ class PeopleReferenceTest extends TestCase
         'plaidIntegration.signIn.start',
     ];
 
+    /** @var list<string> */
+    private const ALL_ELEVEN = [
+        'plaidIntegration.transactions.list',
+        'plaidIntegration.links.list',
+        'plaidIntegration.links.show',
+        'plaidIntegration.links.refresh',
+        'plaidIntegration.links.create',
+        'plaidIntegration.links.confirmUpdate',
+        'plaidIntegration.links.remove',
+        'plaidIntegration.keys.show',
+        'plaidIntegration.keys.save',
+        'plaidIntegration.keys.delete',
+        'plaidIntegration.signIn.start',
+    ];
+
     /** @return array<string, array> id => operation, for the seven */
     private function hidden(array $description): array
     {
@@ -153,5 +168,24 @@ class PeopleReferenceTest extends TestCase
                 $this->assertEquals($operation[$part], $with[$id][$part], "[$order] $id: $part differs from the generation without the transformer");
             }
         }
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function all_eleven_operations_are_in_the_description_with_text_for_people(string $order): void
+    {
+        $this->useBootOrder($order);
+
+        $byId = [];
+        foreach ($this->plaidOperations($this->description()) as $operation) {
+            $byId[$operation['operationId']] = $operation;
+        }
+
+        foreach (self::ALL_ELEVEN as $id) {
+            $this->assertArrayHasKey($id, $byId, "[$order] $id: missing from the description");
+            $text = trim((string) ($byId[$id]['description'] ?? '')).trim((string) ($byId[$id]['summary'] ?? ''));
+            $this->assertNotSame('', $text, "[$order] $id: has neither a description nor a summary");
+        }
+        $this->assertCount(11, $byId, "[$order] the description must hold exactly the eleven Plaid operations");
     }
 }
