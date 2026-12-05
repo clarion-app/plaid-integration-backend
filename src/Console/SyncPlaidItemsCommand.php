@@ -2,6 +2,7 @@
 
 namespace ClarionApp\PlaidIntegration\Console;
 
+use ClarionApp\PlaidIntegration\Jobs\RemovePlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
@@ -27,8 +28,12 @@ use Illuminate\Support\Carbon;
  *
  * The due-link query is backed by the index on next_retry_at. The provider
  * schedules this command every minute with withoutOverlapping
- * (sweep_mutex_minutes). Re-queuing pending removals (`removing` links with a
- * due next_retry_at) arrives with RemovePlaidItemJob in T078.
+ * (sweep_mutex_minutes).
+ *
+ * It also re-queues pending removals: a `removing` link whose next_retry_at
+ * has passed gets a RemovePlaidItemJob (never a download), which retries the
+ * revoke (data-model.md §Removal semantics). The job is ShouldBeUnique by
+ * item id, so a second sweep before it runs queues nothing more.
  */
 class SyncPlaidItemsCommand extends Command
 {
@@ -39,6 +44,9 @@ class SyncPlaidItemsCommand extends Command
     public function handle(SyncDispatcher $dispatcher): int
     {
         $now = Carbon::now();
+
+        $this->requeuePendingRemovals($now);
+
         $intervalStart = $now->copy()->subHours((int) config('plaid-integration.sync_interval_hours', 6));
 
         $due = PlaidItemSyncState::query()
@@ -77,5 +85,20 @@ class SyncPlaidItemsCommand extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /** Removals whose revoke is due for another try (R5). */
+    private function requeuePendingRemovals(Carbon $now): void
+    {
+        $pending = PlaidItemSyncState::query()
+            ->where('status', PlaidItemSyncState::STATUS_REMOVING)
+            ->whereNotNull('next_retry_at')
+            ->where('next_retry_at', '<=', $now)
+            ->whereHas('item')
+            ->pluck('plaid_item_id');
+
+        foreach ($pending as $itemId) {
+            RemovePlaidItemJob::dispatch((string) $itemId);
+        }
     }
 }

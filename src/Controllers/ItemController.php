@@ -3,6 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Controllers;
 
 use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
+use ClarionApp\PlaidIntegration\Jobs\RemovePlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
@@ -159,12 +160,59 @@ class ItemController
     }
 
     /**
-     * DELETE /items/{id}?keep_data=true|false (contracts/api.md, FR-024).
-     * T077 stub: no behaviour yet (T078).
+     * DELETE /items/{id}?keep_data=true|false (contracts/api.md, FR-024;
+     * data-model.md §Removal semantics).
+     *
+     * keep_data is required and must be the literal `true` or `false`. Under
+     * lockForUpdate on the sync-state row the link becomes `removing`, the
+     * choice and removal_requested_at are stored (the give-up clock is not
+     * restarted by a repeat request), and next_retry_at is set one retry step
+     * ahead as a safety net, so the sweep re-queues the removal if its job is
+     * lost. RemovePlaidItemJob is queued after commit. No Plaid call is made
+     * here. Any link may be removed, including a disconnected one (a kept
+     * removal, or a link Plaid disconnected). 202 {data: Item}.
      */
     public function destroy(Request $request, string $id): JsonResponse
     {
-        return response()->json([], 501);
+        $validated = $request->validate([
+            'keep_data' => ['required', 'string', 'in:true,false'],
+        ]);
+        $keepData = $validated['keep_data'] === 'true';
+
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->firstOrFail();
+
+        $accepted = DB::transaction(function () use ($item, $keepData) {
+            $state = PlaidItemSyncState::where('plaid_item_id', $item->id)->lockForUpdate()->first();
+            if ($state === null) {
+                return false;
+            }
+
+            $now = Carbon::now();
+            if ($state->status !== PlaidItemSyncState::STATUS_REMOVING || $state->removal_requested_at === null) {
+                $state->removal_requested_at = $now;
+                $state->retry_count = 0;
+            }
+            $state->status = PlaidItemSyncState::STATUS_REMOVING;
+            $state->removal_keep_data = $keepData;
+            $firstStep = (int) (array_values((array) config('plaid-integration.retry_ladder_minutes', [1]))[0] ?? 1);
+            $state->next_retry_at = $now->copy()->addMinutes(max(1, $firstStep));
+            $state->save();
+
+            RemovePlaidItemJob::dispatch((string) $item->id)->afterCommit();
+
+            return true;
+        });
+
+        if (!$accepted) {
+            abort(404);
+        }
+
+        $item = $item->fresh(['syncState', 'accounts']);
+        ItemStatusBroadcast::send($item);
+
+        return ItemResource::make($item)->response()->setStatusCode(202);
     }
 
     /**

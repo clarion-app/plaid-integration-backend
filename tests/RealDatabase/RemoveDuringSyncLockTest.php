@@ -408,7 +408,11 @@ class RemoveDuringSyncLockTest extends RealDatabaseTestCase
                         $saw = true;
                         break;
                     }
-                    usleep(20_000);
+                    // InnoDB refreshes the INNODB_TRX cache only when it has
+                    // not been read for 100 ms (CACHE_MIN_IDLE_TIME_US), so a
+                    // faster poll keeps reading the snapshot taken before the
+                    // remover started.
+                    usleep(150_000);
                 }
                 if ($saw) {
                     usleep(300_000); // the remover stays blocked while the lock is held

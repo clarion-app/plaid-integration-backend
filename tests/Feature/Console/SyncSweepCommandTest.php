@@ -3,6 +3,8 @@
 namespace Tests\Feature\Console;
 
 use ClarionApp\Backend\Models\User;
+use ClarionApp\PlaidIntegration\Jobs\RemovePlaidItemJob;
+use ClarionApp\PlaidIntegration\Jobs\SyncPlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use Illuminate\Console\Scheduling\Event;
@@ -41,7 +43,10 @@ class SyncSweepCommandTest extends TestCase
     /** @return list<string> the item ids of the queued sync jobs, sorted */
     private function queuedItemIds(): array
     {
-        $ids = array_map(fn (object $command) => $command->itemId, $this->queuedCommands());
+        // Only downloads: since T078 a due `removing` link gets a
+        // RemovePlaidItemJob (RemoveItemTest covers it), never a sync.
+        $syncs = array_filter($this->queuedCommands(), fn (object $command) => $command instanceof SyncPlaidItemJob);
+        $ids = array_values(array_map(fn (object $command) => $command->itemId, $syncs));
         sort($ids);
 
         return $ids;
@@ -109,6 +114,10 @@ class SyncSweepCommandTest extends TestCase
         $expected = [$ids['stale'], $ids['retry_due'], $ids['window_over']];
         sort($expected);
         $this->assertSame($expected, $this->queuedItemIds());
+        $others = array_values(array_filter($this->queuedCommands(), fn (object $command) => !$command instanceof SyncPlaidItemJob));
+        $this->assertCount(1, $others, 'besides downloads, only the due removal is queued');
+        $this->assertInstanceOf(RemovePlaidItemJob::class, $others[0]);
+        $this->assertSame($ids['removing'], $others[0]->itemId, 'the removing link gets its revoke retried, not a download');
         $this->assertSame($before, $plaid->requestCount(), 'the sweep only enqueues; it never calls Plaid itself');
 
         foreach (['stale', 'retry_due', 'window_over'] as $key) {
