@@ -223,7 +223,8 @@ class LogoCleanupTest extends TestCase
         $publishes = $this->bridge->payloadsFor('plaid_institution_logos');
         $this->assertCount(2, $publishes, 'one publish for the empty and one for the soft-delete');
         $this->assertTrue($publishes[0]['tableData']['data'] === '', 'the first publish is the empty');
-        $this->assertNull($publishes[0]['tableData']['deleted_at'] ?? null);
+        $this->assertArrayHasKey('deleted_at', $publishes[0]['tableData'], 'the publish carries deleted_at');
+        $this->assertNull($publishes[0]['tableData']['deleted_at']);
         $this->assertNotNull($publishes[1]['tableData']['deleted_at'] ?? null);
         $this->assertStringNotContainsString($data, $this->bridge->allPayloadText(), 'the picture is never published again');
     }
