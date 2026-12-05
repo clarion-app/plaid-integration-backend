@@ -55,6 +55,14 @@ class ItemController
     }
 
     /**
+     * POST /items/{id}/refresh (contracts/api.md). T052 stub: T054 implements it.
+     */
+    public function refresh(Request $request, string $id): JsonResponse
+    {
+        return response()->json([], 501);
+    }
+
+    /**
      * Exchange the public token, refuse a duplicate (removing the new Item at
      * Plaid), otherwise store the link, its token and its sync state in one
      * transaction and request the first download after commit.

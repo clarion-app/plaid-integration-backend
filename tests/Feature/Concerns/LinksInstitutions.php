@@ -65,6 +65,34 @@ trait LinksInstitutions
     }
 
     /**
+     * Request a sync through the one production enqueue path
+     * (SyncDispatcher::request) a minute later, so the earlier run's
+     * sync_finished_at is strictly older than the new request.
+     */
+    protected function requestSync(string $itemId): void
+    {
+        $this->travel(1)->minutes();
+        $this->assertSame(
+            \ClarionApp\PlaidIntegration\Sync\SyncDispatcher::QUEUED,
+            $this->app->make(\ClarionApp\PlaidIntegration\Sync\SyncDispatcher::class)->request($itemId),
+            'premise: the dispatcher accepts the request'
+        );
+    }
+
+    /**
+     * A later download of an existing link: request it through the
+     * dispatcher, then let a real worker run it with these pages.
+     *
+     * @param list<array> $syncPages
+     * @param list<array>|null $accounts
+     */
+    protected function syncAgain(string $itemId, ScriptedPlaidTransport $plaid, array $syncPages, ?array $accounts = null): void
+    {
+        $this->requestSync($itemId);
+        $this->runQueuedSync($plaid, $syncPages, $accounts);
+    }
+
+    /**
      * Keys, link and a complete first download (HISTORICAL_UPDATE_COMPLETE in
      * one page). Returns the new item's id.
      *
