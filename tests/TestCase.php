@@ -375,6 +375,7 @@ abstract class TestCase extends BaseTestCase
             $table->boolean('revoke_unconfirmed')->default(false);
             $table->string('detail_backfill', 16)->default('pending');
             $table->timestamp('detail_backfill_started_at')->nullable();
+            $table->timestamp('transactions_changed_at')->nullable();
             $table->timestamps();
             $table->softDeletes();
         });
@@ -398,10 +399,64 @@ abstract class TestCase extends BaseTestCase
             // SQLite would turn a 19-digit decimal into a REAL and lose digits;
             // text keeps the exact string the way MariaDB's DECIMAL(19,4) does.
             $table->string('credit_limit', 24)->nullable();
+            $table->timestamp('balance_realtime_at')->nullable();
             $table->timestamps();
             $table->softDeletes();
 
             $table->unique(['user_id', 'plaid_account_id']);
+        });
+
+        Schema::create('plaid_bank_fetches', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_item_id')->unique();
+            $table->uuid('user_id');
+            $table->string('state', 16)->default('idle');
+            $table->uuid('attempt_id')->nullable();
+            $table->timestamp('requested_at')->nullable();
+            $table->timestamp('accepted_at')->nullable();
+            $table->unsignedTinyInteger('checks_used')->default(0);
+            $table->timestamp('next_check_at')->nullable();
+            $table->timestamp('check_requested_at')->nullable();
+            $table->timestamp('ended_at')->nullable();
+            $table->string('outcome', 24)->nullable();
+            $table->string('message', 255)->nullable();
+            $table->string('last_error_code', 64)->nullable();
+            $table->timestamps();
+
+            $table->index(['state', 'next_check_at']);
+        });
+
+        Schema::create('plaid_balance_reads', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_account_id')->unique();
+            $table->uuid('plaid_item_id')->index();
+            $table->uuid('user_id');
+            $table->string('state', 16)->default('idle');
+            $table->uuid('attempt_id')->nullable();
+            $table->timestamp('requested_at')->nullable();
+            $table->timestamp('started_at')->nullable();
+            $table->timestamp('ended_at')->nullable();
+            $table->string('outcome', 24)->nullable();
+            $table->string('message', 255)->nullable();
+            $table->string('last_error_code', 64)->nullable();
+            $table->decimal('baseline_current', 19, 4)->nullable();
+            $table->decimal('baseline_available', 19, 4)->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('plaid_action_memos', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_item_id');
+            $table->uuid('user_id');
+            $table->string('action', 24);
+            $table->string('kind', 16);
+            $table->string('message', 255);
+            $table->timestamp('answered_at');
+            $table->timestamp('retry_at');
+            $table->string('last_error_code', 64)->nullable();
+            $table->timestamps();
+
+            $table->unique(['plaid_item_id', 'action']);
         });
 
         Schema::create('plaid_transactions', function (Blueprint $table) {

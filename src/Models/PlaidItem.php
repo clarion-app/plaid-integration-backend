@@ -109,6 +109,16 @@ class PlaidItem extends Model
         return $this->hasOne(PlaidItemSyncState::class, 'plaid_item_id');
     }
 
+    public function bankFetch(): HasOne
+    {
+        return $this->hasOne(PlaidBankFetch::class, 'plaid_item_id');
+    }
+
+    public function actionMemos(): HasMany
+    {
+        return $this->hasMany(PlaidActionMemo::class, 'plaid_item_id');
+    }
+
     public function accounts(): HasMany
     {
         return $this->hasMany(PlaidAccount::class, 'plaid_item_id');

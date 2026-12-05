@@ -8,6 +8,7 @@ use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /**
  * An account a link shares (data-model.md). Bridged (FR-032). Its id is
@@ -37,6 +38,7 @@ class PlaidAccount extends Model
         'available_balance',
         'credit_limit',
         'balance_updated_at',
+        'balance_realtime_at',
         'closed_at',
     ];
 
@@ -46,6 +48,7 @@ class PlaidAccount extends Model
         'available_balance'    => PlainDecimalCast::class.':4',
         'credit_limit'         => PlainDecimalCast::class.':4',
         'balance_updated_at'   => 'datetime',
+        'balance_realtime_at'  => 'datetime',
         'closed_at'            => 'datetime',
     ];
 
@@ -65,6 +68,11 @@ class PlaidAccount extends Model
     public function item(): BelongsTo
     {
         return $this->belongsTo(PlaidItem::class, 'plaid_item_id');
+    }
+
+    public function balanceRead(): HasOne
+    {
+        return $this->hasOne(PlaidBalanceRead::class, 'plaid_account_id');
     }
 
     public function transactions(): HasMany

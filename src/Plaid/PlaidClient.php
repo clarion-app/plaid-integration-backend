@@ -120,20 +120,47 @@ class PlaidClient
         ]);
     }
 
-    /** STUB (spec 142 T006-T013): /transactions/refresh. Behaviour comes in T020. */
+    /**
+     * /transactions/refresh: asks Plaid to fetch from the bank now. A billed
+     * call; no caller yet outside the on-demand writers (spec 142 R2).
+     */
     public function refreshTransactions(string $accessToken): array
     {
-        return [];
+        return $this->post('/transactions/refresh', ['access_token' => $accessToken]);
     }
 
     /**
-     * STUB (spec 142 T006-T013): /accounts/balance/get for one account.
+     * /accounts/balance/get for one account: a real-time reading, a billed
+     * call. min_last_updated_datetime is deliberately not sent (R1, D9).
+     * Returns the exact strings for the matching account, or null when
+     * Plaid's answer has no entry with that account_id.
      *
      * @return array{current: ?string, available: ?string}|null
      */
     public function getRealtimeBalance(string $accessToken, string $plaidAccountId): ?array
     {
-        return ['current' => null, 'available' => null];
+        $answer = $this->post('/accounts/balance/get', [
+            'access_token' => $accessToken,
+            'options'      => ['account_ids' => [$plaidAccountId]],
+        ]);
+
+        foreach ((array) ($answer['accounts'] ?? []) as $account) {
+            if (is_array($account) && ($account['account_id'] ?? null) === $plaidAccountId) {
+                $balances = (array) ($account['balances'] ?? []);
+
+                return [
+                    'current'   => self::moneyOrNull($balances['current'] ?? null),
+                    'available' => self::moneyOrNull($balances['available'] ?? null),
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    private static function moneyOrNull(mixed $value): ?string
+    {
+        return is_string($value) || is_int($value) ? (string) $value : null;
     }
 
     /** @return list<string> */

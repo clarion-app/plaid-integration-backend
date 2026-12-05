@@ -2,16 +2,148 @@
 
 namespace ClarionApp\PlaidIntegration\Plaid;
 
-/** STUB (spec 142 T006-T013): shape only; the R8 table comes in T018. */
+use LogicException;
+
+/**
+ * How a failed fetch-from-the-bank or real-time-balance call is classified
+ * (spec 142 research R8, D8).
+ *
+ * This is NOT the download's link-state mapping: rules 1 and 2 run before
+ * ErrorCatalog is consulted, so a missing Plaid add-on never turns a working
+ * link into transactions_unavailable (FR-020). Every sentence is a constant of
+ * this class (or ErrorCatalog's own for a link error): no Plaid text is ever
+ * returned, and none is longer than 255 characters.
+ */
 class OnDemandCatalog
 {
     public const ACTION_BANK_FETCH = 'bank_fetch';
 
     public const ACTION_REALTIME_BALANCE = 'realtime_balance';
 
-    /** @return array{kind: string, message: ?string} */
+    public const KIND_UNAVAILABLE = 'unavailable';
+
+    public const KIND_LINK = 'link';
+
+    public const KIND_ACCOUNT_MISSING = 'account_missing';
+
+    public const KIND_KEYS = 'keys';
+
+    public const KIND_TEMPORARY = 'temporary';
+
+    public const REASON_PLAN = 'plan';
+
+    public const REASON_INSTITUTION = 'institution';
+
+    public const PLAN_MESSAGES = [
+        self::ACTION_BANK_FETCH       => 'Your Plaid account does not include fetching from the bank on demand. Ask Plaid to enable Transactions Refresh, or wait for the automatic download.',
+        self::ACTION_REALTIME_BALANCE => 'Your Plaid account does not include real-time balance. Ask Plaid to enable it, or use the cached balance.',
+    ];
+
+    public const INSTITUTION_UNSUPPORTED_MESSAGES = [
+        self::ACTION_BANK_FETCH       => 'This institution does not support fetching from the bank on demand. Clarion will keep downloading it automatically.',
+        self::ACTION_REALTIME_BALANCE => 'This institution does not support real-time balance. The cached balance is shown.',
+    ];
+
+    public const ACCOUNT_MISSING_MESSAGE = 'This account is no longer shared by the link, so its balance could not be read.';
+
+    public const KEYS_MESSAGES = [
+        self::ACTION_BANK_FETCH       => 'Plaid did not accept your Plaid keys, so the fetch from the bank did not complete. Check your keys in Plaid settings.',
+        self::ACTION_REALTIME_BALANCE => 'Plaid did not accept your Plaid keys, so the real-time balance reading did not complete. Check your keys in Plaid settings.',
+    ];
+
+    public const RATE_LIMIT_MESSAGES = [
+        self::ACTION_BANK_FETCH       => 'Plaid asked Clarion to slow down, so the fetch from the bank did not complete. You can try again later.',
+        self::ACTION_REALTIME_BALANCE => 'Plaid asked Clarion to slow down, so the real-time balance reading did not complete. You can try again later.',
+    ];
+
+    public const INSTITUTION_MESSAGES = [
+        self::ACTION_BANK_FETCH       => 'Your institution did not respond, so the fetch from the bank did not complete. You can try again later.',
+        self::ACTION_REALTIME_BALANCE => 'Your institution did not respond, so the real-time balance reading did not complete. You can try again later.',
+    ];
+
+    public const UNREACHABLE_MESSAGES = [
+        self::ACTION_BANK_FETCH       => 'Clarion could not reach Plaid, so the fetch from the bank did not complete. You can try again later.',
+        self::ACTION_REALTIME_BALANCE => 'Clarion could not reach Plaid, so the real-time balance reading did not complete. You can try again later.',
+    ];
+
+    public const PLAIN_MESSAGES = [
+        self::ACTION_BANK_FETCH       => 'The fetch from the bank did not complete. You can try again later.',
+        self::ACTION_REALTIME_BALANCE => 'The real-time balance reading did not complete. You can try again later.',
+    ];
+
+    /** A reading that ended past its progress limit (API 409/expired sentence). */
+    public const EXPIRED_MESSAGE = 'The real-time balance did not complete. You can ask again.';
+
+    private const PLAN_CODES = ['INVALID_PRODUCT', 'PRODUCT_NOT_ENABLED'];
+
+    private const KEYS_CODES = ['INVALID_API_KEYS', 'UNAUTHORIZED_ENVIRONMENT'];
+
+    private const RATE_LIMIT_CODES = [
+        PlaidError::CODE_RATE_LIMITED,
+        'RATE_LIMIT_EXCEEDED',
+        'BALANCE_LIMIT',
+        'TRANSACTIONS_LIMIT',
+    ];
+
+    private const INSTITUTION_CODES = [
+        'INSTITUTION_DOWN',
+        'INSTITUTION_NOT_RESPONDING',
+        'INSTITUTION_NOT_AVAILABLE',
+        'INSTITUTION_NO_LONGER_SUPPORTED',
+    ];
+
+    private const UNREACHABLE_CODES = [
+        PlaidError::CODE_NETWORK,
+        PlaidError::CODE_SERVER,
+        'INTERNAL_SERVER_ERROR',
+        'PLANNED_MAINTENANCE',
+    ];
+
+    /**
+     * @return array{kind: string, message: string, reason?: string, outcome?: string}
+     *         `reason` (plan|institution) for unavailable, `outcome`
+     *         (ErrorCatalog attention|disconnect) for link.
+     */
     public static function classify(PlaidError $error, string $action): array
     {
-        return ['kind' => 'temporary', 'message' => null];
+        $code = $error->errorCode;
+
+        // Rules 1 and 2 come before ErrorCatalog, which maps the same codes to
+        // OUTCOME_UNAVAILABLE (a link-wide stop).
+        if (in_array($code, self::PLAN_CODES, true)) {
+            return ['kind' => self::KIND_UNAVAILABLE, 'reason' => self::REASON_PLAN, 'message' => self::PLAN_MESSAGES[$action]];
+        }
+        if ($code === 'PRODUCTS_NOT_SUPPORTED') {
+            return ['kind' => self::KIND_UNAVAILABLE, 'reason' => self::REASON_INSTITUTION, 'message' => self::INSTITUTION_UNSUPPORTED_MESSAGES[$action]];
+        }
+
+        // Rule 3.
+        $outcome = ErrorCatalog::outcome($error);
+        if ($outcome === ErrorCatalog::OUTCOME_UNAVAILABLE) {
+            throw new LogicException('An unavailable code must be classified before ErrorCatalog is consulted.');
+        }
+        if ($outcome === ErrorCatalog::OUTCOME_ATTENTION || $outcome === ErrorCatalog::OUTCOME_DISCONNECT) {
+            return ['kind' => self::KIND_LINK, 'outcome' => $outcome, 'message' => ErrorCatalog::message($error)];
+        }
+
+        if ($code === 'INVALID_ACCOUNT_ID' && $action === self::ACTION_REALTIME_BALANCE) {
+            return ['kind' => self::KIND_ACCOUNT_MISSING, 'message' => self::ACCOUNT_MISSING_MESSAGE];
+        }
+
+        if (in_array($code, self::KEYS_CODES, true)) {
+            return ['kind' => self::KIND_KEYS, 'message' => self::KEYS_MESSAGES[$action]];
+        }
+
+        if (in_array($code, self::RATE_LIMIT_CODES, true) || $error->errorType === 'RATE_LIMIT_EXCEEDED') {
+            return ['kind' => self::KIND_TEMPORARY, 'message' => self::RATE_LIMIT_MESSAGES[$action]];
+        }
+        if (in_array($code, self::INSTITUTION_CODES, true)) {
+            return ['kind' => self::KIND_TEMPORARY, 'message' => self::INSTITUTION_MESSAGES[$action]];
+        }
+        if (in_array($code, self::UNREACHABLE_CODES, true)) {
+            return ['kind' => self::KIND_TEMPORARY, 'message' => self::UNREACHABLE_MESSAGES[$action]];
+        }
+
+        return ['kind' => self::KIND_TEMPORARY, 'message' => self::PLAIN_MESSAGES[$action]];
     }
 }

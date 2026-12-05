@@ -44,15 +44,27 @@ class PlaidClientFactory
         return new PlaidClient($credential, $http);
     }
 
-    /** STUB (spec 142): the real timeouts come in T020. */
+    /** A client with the fetch-from-the-bank timeouts (a container-bound Client is used as it is). */
     public function forBankFetch(PlaidCredential $credential): PlaidClient
     {
-        return $this->forCredential($credential);
+        return $this->withTimeouts($credential, 'bank_fetch_http_timeout_seconds', 10, 'bank_fetch_http_connect_timeout_seconds', 5);
     }
 
-    /** STUB (spec 142): the real timeouts come in T020. */
+    /** A client with the real-time balance timeouts (a container-bound Client is used as it is). */
     public function forRealtimeBalance(PlaidCredential $credential): PlaidClient
     {
-        return $this->forCredential($credential);
+        return $this->withTimeouts($credential, 'balance_http_timeout_seconds', 60, 'balance_http_connect_timeout_seconds', 5);
+    }
+
+    private function withTimeouts(PlaidCredential $credential, string $timeoutKey, int $timeout, string $connectKey, int $connect): PlaidClient
+    {
+        $http = $this->app->bound(Client::class)
+            ? $this->app->make(Client::class)
+            : new Client([
+                'timeout'         => (float) config('plaid-integration.'.$timeoutKey, $timeout),
+                'connect_timeout' => (float) config('plaid-integration.'.$connectKey, $connect),
+            ]);
+
+        return new PlaidClient($credential, $http);
     }
 }

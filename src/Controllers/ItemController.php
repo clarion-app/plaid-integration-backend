@@ -17,6 +17,7 @@ use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
 use ClarionApp\PlaidIntegration\Sync\DuplicateLinkDetector;
 use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
+use ClarionApp\PlaidIntegration\Sync\PollLadder;
 use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -391,7 +392,7 @@ class ItemController
             $state->status = PlaidItemSyncState::STATUS_SYNCING_HISTORY;
             // A new link's first download carries the detail already.
             $state->detail_backfill = 'done';
-            $state->readiness_deadline = Carbon::now()->addMinutes(array_sum($ladder));
+            $state->readiness_deadline = Carbon::now()->addMinutes(PollLadder::total($ladder));
             $state->save();
 
             return $item;

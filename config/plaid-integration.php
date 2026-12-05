@@ -111,4 +111,26 @@ return [
 
     // Expiry of the tend command's withoutOverlapping mutex, minutes.
     'logo_tend_mutex_minutes' => 5,
+
+    // Fetch from the bank on demand (spec 142): minutes after Plaid accepts the
+    // request at which the sweep checks for new transactions (1-5 entries, sum
+    // at most 30), the margin added to the ladder before a fetch reads as over,
+    // and the least minutes between two fetches of one link (at least the
+    // ladder total plus the margin).
+    'bank_fetch_check_minutes' => [1, 2, 3, 4, 5],
+    'bank_fetch_margin_minutes' => 5,
+    'bank_fetch_min_interval_minutes' => 30,
+    'bank_fetch_http_timeout_seconds' => 10,
+    'bank_fetch_http_connect_timeout_seconds' => 5,
+
+    // Real-time balance: least minutes between two readings of one account, the
+    // seconds a reading may stay in progress, and its HTTP timeouts.
+    'balance_min_interval_minutes' => 5,
+    'balance_progress_limit_seconds' => 120,
+    'balance_http_timeout_seconds' => 60,
+    'balance_http_connect_timeout_seconds' => 5,
+    'balance_queue' => env('PLAID_BALANCE_QUEUE', env('PLAID_QUEUE', 'default')),
+
+    // Hours an "unavailable" answer is remembered per link and action (never under 24).
+    'on_demand_unavailable_hours' => 24,
 ];

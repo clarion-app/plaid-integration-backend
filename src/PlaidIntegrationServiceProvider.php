@@ -35,6 +35,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->assertLockOutlivesJob();
         $this->assertHealthSettings();
         $this->assertLogoSettings();
+        $this->assertOnDemandSettings();
 
         $this->publishes([
             __DIR__.'/../config/plaid-integration.php' => config_path('plaid-integration.php'),
@@ -180,6 +181,39 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             (int) config('plaid-integration.logo_discovery_batch') < 1 => ['logo_discovery_batch', 'at least 1'],
             (int) config('plaid-integration.logo_tombstone_days') < 1 => ['logo_tombstone_days', 'at least 1'],
             (int) config('plaid-integration.logo_tend_mutex_minutes') < 1 => ['logo_tend_mutex_minutes', 'at least 1'],
+            default => null,
+        };
+
+        if ($problem !== null) {
+            throw new RuntimeException(sprintf('plaid-integration.%s must be %s.', $problem[0], $problem[1]));
+        }
+    }
+
+    /**
+     * The on-demand settings keep a fetch from overlapping the next one and a
+     * reading inside its progress limit (spec 142 data-model §Config); a value
+     * outside them would quietly break both.
+     */
+    private function assertOnDemandSettings(): void
+    {
+        $ladder = array_values((array) config('plaid-integration.bank_fetch_check_minutes', [1, 2, 3, 4, 5]));
+        $ladderTotal = (int) array_sum(array_map('intval', $ladder));
+        $margin = (int) config('plaid-integration.bank_fetch_margin_minutes', 5);
+        $fetchTimeout = (int) config('plaid-integration.bank_fetch_http_timeout_seconds', 10);
+        $balanceTimeout = (int) config('plaid-integration.balance_http_timeout_seconds', 60);
+        $balanceConnect = (int) config('plaid-integration.balance_http_connect_timeout_seconds', 5);
+
+        $problem = match (true) {
+            count($ladder) < 1 || count($ladder) > 5
+                || min(array_map('intval', $ladder ?: [0])) < 1
+                || $ladderTotal > 30 => ['bank_fetch_check_minutes', '1 to 5 entries, each at least 1, adding up to at most 30'],
+            $margin < 1 => ['bank_fetch_margin_minutes', 'at least 1'],
+            (int) config('plaid-integration.bank_fetch_min_interval_minutes', 30) < $ladderTotal + $margin => ['bank_fetch_min_interval_minutes', 'at least the sum of bank_fetch_check_minutes plus bank_fetch_margin_minutes'],
+            $fetchTimeout < 1 || $fetchTimeout > 30 => ['bank_fetch_http_timeout_seconds', 'from 1 to 30'],
+            (int) config('plaid-integration.balance_min_interval_minutes', 5) < 1 => ['balance_min_interval_minutes', 'at least 1'],
+            $balanceTimeout < 10 => ['balance_http_timeout_seconds', 'at least 10'],
+            (int) config('plaid-integration.balance_progress_limit_seconds', 120) < $balanceTimeout + $balanceConnect + 25 => ['balance_progress_limit_seconds', 'at least balance_http_timeout_seconds + balance_http_connect_timeout_seconds + 25'],
+            (int) config('plaid-integration.on_demand_unavailable_hours', 24) < 24 => ['on_demand_unavailable_hours', 'at least 24'],
             default => null,
         };
 

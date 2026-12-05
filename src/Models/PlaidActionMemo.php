@@ -2,15 +2,38 @@
 
 namespace ClarionApp\PlaidIntegration\Models;
 
+use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
+use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 
-/** STUB (spec 142 T006-T013): shape only; the model comes in T016. */
+/**
+ * This node's memo that an on-demand action is unavailable for a link
+ * (spec 142). Never bridged, never soft-deleted (see PlaidBankFetch).
+ */
 class PlaidActionMemo extends Model
 {
+    use CutsPlaidText, HasUuids;
+
     protected $table = 'plaid_action_memos';
+
+    protected $fillable = [
+        'plaid_item_id',
+        'user_id',
+        'action',
+        'kind',
+        'message',
+        'answered_at',
+        'retry_at',
+        'last_error_code',
+    ];
+
+    protected $casts = [
+        'answered_at' => 'datetime',
+        'retry_at'    => 'datetime',
+    ];
 
     protected function textBounds(): array
     {
-        return [];
+        return ['action' => 24, 'kind' => 16, 'message' => 255, 'last_error_code' => 64];
     }
 }
