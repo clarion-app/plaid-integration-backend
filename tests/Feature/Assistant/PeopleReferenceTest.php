@@ -13,7 +13,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * The seven operations the assistant is not offered stay in the description
+ * The eight operations the assistant is not offered stay in the description
  * for people: a plain first sentence, the closing line, and nothing else
  * about them changed.
  */
@@ -32,10 +32,11 @@ class PeopleReferenceTest extends TestCase
         'plaidIntegration.keys.save',
         'plaidIntegration.keys.delete',
         'plaidIntegration.signIn.start',
+        'plaidIntegration.logos.show',
     ];
 
     /** @var list<string> */
-    private const ALL_ELEVEN = [
+    private const ALL_TWELVE = [
         'plaidIntegration.transactions.list',
         'plaidIntegration.links.list',
         'plaidIntegration.links.show',
@@ -47,9 +48,10 @@ class PeopleReferenceTest extends TestCase
         'plaidIntegration.keys.save',
         'plaidIntegration.keys.delete',
         'plaidIntegration.signIn.start',
+        'plaidIntegration.logos.show',
     ];
 
-    /** @return array<string, array> id => operation, for the seven */
+    /** @return array<string, array> id => operation, for the eight */
     private function hidden(array $description): array
     {
         $byId = [];
@@ -58,7 +60,7 @@ class PeopleReferenceTest extends TestCase
                 $byId[$operation['operationId']] = $operation;
             }
         }
-        $this->assertCount(7, $byId, 'all seven hidden operations must be in the description');
+        $this->assertCount(8, $byId, 'all eight hidden operations must be in the description');
 
         return $byId;
     }
@@ -172,7 +174,7 @@ class PeopleReferenceTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function all_eleven_operations_are_in_the_description_with_text_for_people(string $order): void
+    public function all_twelve_operations_are_in_the_description_with_text_for_people(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -181,11 +183,11 @@ class PeopleReferenceTest extends TestCase
             $byId[$operation['operationId']] = $operation;
         }
 
-        foreach (self::ALL_ELEVEN as $id) {
+        foreach (self::ALL_TWELVE as $id) {
             $this->assertArrayHasKey($id, $byId, "[$order] $id: missing from the description");
             $text = trim((string) ($byId[$id]['description'] ?? '')).trim((string) ($byId[$id]['summary'] ?? ''));
             $this->assertNotSame('', $text, "[$order] $id: has neither a description nor a summary");
         }
-        $this->assertCount(11, $byId, "[$order] the description must hold exactly the eleven Plaid operations");
+        $this->assertCount(12, $byId, "[$order] the description must hold exactly the twelve Plaid operations");
     }
 }

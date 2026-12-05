@@ -33,6 +33,7 @@ class AssistantOfferingPinTest extends TestCase
         'plaidIntegration.keys.save',
         'plaidIntegration.keys.delete',
         'plaidIntegration.signIn.start',
+        'plaidIntegration.logos.show',
     ];
 
     /** @return list<string> sorted Plaid ids in an offered list */
@@ -86,7 +87,7 @@ class AssistantOfferingPinTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function none_of_the_seven_other_operations_is_offered_in_either_list(string $order): void
+    public function none_of_the_eight_other_operations_is_offered_in_either_list(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -101,11 +102,11 @@ class AssistantOfferingPinTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_description_still_holds_all_eleven_plaid_operations(string $order): void
+    public function the_description_still_holds_all_twelve_plaid_operations(string $order): void
     {
         $this->useBootOrder($order);
 
-        $this->assertCount(11, $this->plaidOperations(), "[$order] the description must keep all eleven Plaid operations");
+        $this->assertCount(12, $this->plaidOperations(), "[$order] the description must keep all twelve Plaid operations");
     }
 
     #[DataProvider('bootOrders')]

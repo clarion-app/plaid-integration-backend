@@ -8,7 +8,7 @@ use Tests\TestCase;
 
 /**
  * The generated API description reaches the real generator in both provider
- * boot orders and holds the package's eleven operations on their eleven
+ * boot orders and holds the package's twelve operations on their twelve
  * method and path pairs. This is the baseline the operation-id and offering
  * tests rely on.
  */
@@ -16,8 +16,8 @@ class DescriptionHarnessTest extends TestCase
 {
     use GeneratesApiDescription;
 
-    /** @var list<string> literal copy of the eleven method + path pairs */
-    private const ELEVEN = [
+    /** @var list<string> literal copy of the twelve method + path pairs */
+    private const TWELVE = [
         'GET /clarion-app/plaid-integration/transactions',
         'GET /clarion-app/plaid-integration/items',
         'GET /clarion-app/plaid-integration/items/{id}',
@@ -29,10 +29,11 @@ class DescriptionHarnessTest extends TestCase
         'PUT /clarion-app/plaid-integration/credentials',
         'DELETE /clarion-app/plaid-integration/credentials',
         'POST /clarion-app/plaid-integration/link-token',
+        'GET /clarion-app/plaid-integration/logos/{id}',
     ];
 
     #[DataProvider('bootOrders')]
-    public function test_the_description_holds_exactly_the_eleven_plaid_operations(string $order): void
+    public function test_the_description_holds_exactly_the_twelve_plaid_operations(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -41,11 +42,11 @@ class DescriptionHarnessTest extends TestCase
             $this->plaidOperations(),
         );
 
-        $expected = self::ELEVEN;
+        $expected = self::TWELVE;
         sort($expected);
         sort($pairs);
 
-        $this->assertCount(11, $pairs, "[$order] operations found: ".implode(', ', $pairs));
+        $this->assertCount(12, $pairs, "[$order] operations found: ".implode(', ', $pairs));
         $this->assertSame($expected, $pairs, "[$order] method and path pairs differ");
     }
 }

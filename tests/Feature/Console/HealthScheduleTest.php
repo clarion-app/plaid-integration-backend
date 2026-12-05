@@ -190,16 +190,25 @@ class HealthScheduleTest extends TestCase
     }
 
     #[Test]
-    public function the_package_still_has_exactly_eleven_routes_all_behind_auth(): void
+    public function the_package_still_has_exactly_twelve_routes_all_behind_auth(): void
     {
         $routes = array_filter(
             iterator_to_array(Route::getRoutes()),
             fn ($route) => str_contains($route->uri(), 'plaid-integration')
         );
 
-        $this->assertCount(11, $routes);
+        $this->assertCount(12, $routes);
         foreach ($routes as $route) {
             $this->assertContains('auth:api', $route->gatherMiddleware(), $route->uri().' requires auth:api');
         }
+
+        $logos = array_values(array_filter($routes, fn ($route) => str_ends_with($route->uri(), '/logos/{id}')));
+        $this->assertCount(1, $logos, 'the one logo route');
+        $middleware = $logos[0]->gatherMiddleware();
+        $answersJson = array_search(\ClarionApp\PlaidIntegration\Http\Middleware\AnswersJson::class, $middleware, true);
+        $auth = array_search('auth:api', $middleware, true);
+        $this->assertNotFalse($answersJson, 'the logo route answers JSON to an unauthenticated request');
+        $this->assertNotFalse($auth);
+        $this->assertLessThan($auth, $answersJson, 'AnswersJson runs before auth:api (research R10)');
     }
 }

@@ -7,8 +7,11 @@ use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\LinksInstitutions;
+use Tests\Feature\Concerns\SeedsLogoRows;
+use Tests\Feature\Concerns\StoresLogoBytes;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\TestCase;
 
@@ -19,7 +22,7 @@ use Tests\TestCase;
  */
 class ItemsAndTransactionsReadTest extends TestCase
 {
-    use LinksInstitutions;
+    use LinksInstitutions, SeedsLogoRows, StoresLogoBytes;
 
     private const ITEM_KEYS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
@@ -46,6 +49,7 @@ class ItemsAndTransactionsReadTest extends TestCase
         'payment_channel', 'merchant_website', 'merchant_entity_id', 'category_confidence',
         'transaction_datetime', 'authorized_datetime', 'check_number', 'account_owner',
         'original_description', 'location', 'payment_meta', 'counterparties',
+        'logo_id',
     ];
 
     private function accounts(): array
@@ -227,6 +231,66 @@ class ItemsAndTransactionsReadTest extends TestCase
         $this->assertNull($bare['merchant_name'], 'a missing merchant is null, never omitted');
         $this->assertNull($bare['category_primary']);
         $this->assertNull($bare['category_detailed']);
+    }
+
+    #[Test]
+    public function logo_id_is_the_stored_picture_id_and_null_for_every_other_state_with_one_lookup_per_page(): void
+    {
+        $user = $this->makeUser();
+        $address = fn (string $name) => 'https://logos.example.test/'.$name.'.png';
+
+        $image = $this->imageRow(100);
+        $this->storedRow($address('stored'), $image);
+        foreach (['pending', 'retrying', 'refused', 'unavailable'] as $status) {
+            $this->merchantRow($address($status), ['status' => $status, 'attempts' => 1]);
+        }
+        $ids = [];
+        foreach (['stored', 'pending', 'retrying', 'refused', 'unavailable', 'unknown'] as $name) {
+            $ids[$name] = $this->peerTransaction($user->id, $address($name));
+        }
+        $ids['none'] = $this->peerTransaction($user->id, null);
+
+        $queries = [];
+        DB::listen(function ($query) use (&$queries) {
+            $queries[] = $query->sql;
+        });
+        $rows = array_column($this->actingAs($user, 'api')->getJson($this->api('/transactions'))->assertOk()->json('data'), null, 'id');
+        $lookups = array_filter($queries, fn (string $sql) => str_contains($sql, 'plaid_merchant_logos'));
+
+        $this->assertCount(7, $rows);
+        foreach ($rows as $row) {
+            $this->assertArrayHasKey('logo_id', $row, 'every row has the key, null included');
+        }
+        $this->assertArrayHasKey('logo_id', $rows[$ids['stored']]);
+        $this->assertSame($image, $rows[$ids['stored']]['logo_id'], 'a stored logo gives the picture id');
+        foreach (['pending', 'retrying', 'refused', 'unavailable', 'unknown', 'none'] as $name) {
+            $this->assertArrayHasKey('logo_id', $rows[$ids[$name]], "{$name}: key present");
+            $this->assertNull($rows[$ids[$name]]['logo_id'], "{$name}: no logo");
+        }
+        $this->assertCount(1, $lookups, 'one lookup for the whole page: '.implode(' | ', $lookups));
+    }
+
+    #[Test]
+    public function the_logo_lookup_stays_one_query_when_the_page_grows(): void
+    {
+        $user = $this->makeUser();
+        $image = $this->imageRow(100);
+        for ($i = 0; $i < 30; $i++) {
+            $url = "https://logos.example.test/many-{$i}.png";
+            $this->storedRow($url, $image);
+            $this->peerTransaction($user->id, $url);
+        }
+
+        $queries = [];
+        DB::listen(function ($query) use (&$queries) {
+            $queries[] = $query->sql;
+        });
+        $rows = $this->actingAs($user, 'api')->getJson($this->api('/transactions'))->assertOk()->json('data');
+
+        $this->assertCount(30, $rows);
+        $this->assertCount(30, array_column($rows, 'logo_id'), 'every row carries logo_id');
+        $this->assertSame(array_fill(0, 30, $image), array_column($rows, 'logo_id'), 'thirty rows, thirty logo ids');
+        $this->assertCount(1, array_filter($queries, fn (string $sql) => str_contains($sql, 'plaid_merchant_logos')), 'still one lookup');
     }
 
     #[Test]

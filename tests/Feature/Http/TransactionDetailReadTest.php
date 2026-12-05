@@ -282,4 +282,31 @@ class TransactionDetailReadTest extends TestCase
             $this->assertStringNotContainsString($ownersValue, $body, $ownersValue);
         }
     }
+
+    #[Test]
+    public function logo_id_is_a_node_id_or_null_never_an_address_and_the_detail_keys_are_unchanged(): void
+    {
+        $cdn = $this->startLogoStandIn();
+        $this->bindLogoStandIn($cdn);
+        $this->linkAndSync($this->user, $this->plaid, [
+            PlaidResponses::transaction('tx-full', 'acc-1', date: '2026-12-01', detail: PlaidResponses::fullDetail(), logoUrl: $cdn->url('/coffee.png')),
+            PlaidResponses::transaction('tx-none', 'acc-1', date: '2026-11-30', detail: ['payment_channel' => null]),
+        ], $this->accounts());
+        $this->runLogoWork(5);
+
+        $rows = $this->rows();
+        $body = $this->body();
+
+        foreach (self::DETAIL_KEYS as $key) {
+            $this->assertArrayHasKey($key, $rows['tx-full'], "{$key} is still served");
+        }
+        $this->assertArrayHasKey('logo_id', $rows['tx-full']);
+        $this->assertIsString($rows['tx-full']['logo_id'], 'the downloaded logo has an id');
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $rows['tx-full']['logo_id'], 'a UUID, never a URL');
+        $this->assertArrayHasKey('logo_id', $rows['tx-none']);
+        $this->assertNull($rows['tx-none']['logo_id'], 'no address, no logo');
+        foreach ([\Tests\Support\LogoStandInServer::HOST, 'logo_url', 'coffee.png'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $body, "the body never carries '{$forbidden}'");
+        }
+    }
 }

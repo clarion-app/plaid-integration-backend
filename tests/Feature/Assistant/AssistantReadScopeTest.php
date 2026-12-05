@@ -14,6 +14,8 @@ use PHPUnit\Framework\Attributes\Test;
 use Tests\Concerns\DeclaresOperationIndexTable;
 use Tests\Concerns\GeneratesApiDescription;
 use Tests\Feature\Concerns\LinksInstitutions;
+use Tests\Feature\Concerns\SeedsLogoRows;
+use Tests\Feature\Concerns\StoresLogoBytes;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\TestCase;
 
@@ -28,7 +30,7 @@ class AssistantReadScopeTest extends TestCase
 {
     use DeclaresOperationIndexTable;
     use GeneratesApiDescription;
-    use LinksInstitutions;
+    use LinksInstitutions, SeedsLogoRows, StoresLogoBytes;
 
     protected function defineDatabaseMigrations(): void
     {
@@ -117,6 +119,34 @@ class AssistantReadScopeTest extends TestCase
         $returned = array_map(fn (array $row) => $byUuid[$row['id']] ?? 'unknown:'.$row['id'], $response->json('data'));
         $this->assertSame(['own-in-range'], $returned);
         $this->assertSame(1, $response->json('meta.total'));
+    }
+
+    #[Test]
+    public function the_transactions_the_assistant_gets_carry_an_opaque_logo_id_or_null_and_no_address(): void
+    {
+        $owner = $this->makeUser();
+        $address = 'https://logos.example.test/assistant-stored.png';
+        $image = $this->imageRow(100);
+        $this->storedRow($address, $image);
+        $withLogo = $this->peerTransaction($owner->id, $address);
+        $without = $this->peerTransaction($owner->id, 'https://logos.example.test/assistant-pending.png');
+        $this->merchantRow('https://logos.example.test/assistant-pending.png');
+
+        $id = 'plaidIntegration.transactions.list';
+        $details = ApiManager::getOperationDetails($id);
+        $verdict = ApiCallValidator::validate($id, strtoupper($details['method']), $details['path']);
+        $this->assertSame('allow', $verdict['status'], "$id: the call validator did not allow the call: ".json_encode($verdict));
+
+        $response = $this->actingAs($owner, 'api')->getJson('/api'.$details['path'])->assertOk();
+        $rows = array_column($response->json('data'), null, 'id');
+
+        $this->assertArrayHasKey('logo_id', $rows[$withLogo], 'the assistant sees the key');
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', (string) $rows[$withLogo]['logo_id'], 'a UUID');
+        $this->assertArrayHasKey('logo_id', $rows[$without]);
+        $this->assertNull($rows[$without]['logo_id'], 'null while the logo is not stored');
+        foreach (['logos.example.test', 'logo_url', 'https:\\/\\/logos'] as $address) {
+            $this->assertStringNotContainsString($address, $response->getContent(), "no address reaches the assistant: {$address}");
+        }
     }
 
     #[Test]

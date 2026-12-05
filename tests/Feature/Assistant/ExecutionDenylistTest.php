@@ -14,7 +14,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * What the assistant's call validator says about each of the eleven Plaid
+ * What the assistant's call validator says about each of the twelve Plaid
  * operations, using the real validator and the real operation details.
  *
  * Config loading: the real LlmClientServiceProvider is loaded as an extra
@@ -39,6 +39,7 @@ class ExecutionDenylistTest extends TestCase
         'plaidIntegration.keys.save'           => 'reject',
         'plaidIntegration.keys.delete'         => 'reject',
         'plaidIntegration.signIn.start'        => 'reject',
+        'plaidIntegration.logos.show'          => 'reject',
     ];
 
     /** @var list<string> */
@@ -49,6 +50,8 @@ class ExecutionDenylistTest extends TestCase
         '/api/clarion-app/plaid-integration/link-token',
         '/clarion-app/plaid-integration/items/*/repaired*',
         '/api/clarion-app/plaid-integration/items/*/repaired*',
+        '/clarion-app/plaid-integration/logos/*',
+        '/api/clarion-app/plaid-integration/logos/*',
     ];
 
     /** @var list<string> */
@@ -65,7 +68,7 @@ class ExecutionDenylistTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function each_of_the_eleven_gets_its_pinned_verdict(string $order): void
+    public function each_of_the_twelve_gets_its_pinned_verdict(string $order): void
     {
         $this->boot_in($order);
 
@@ -86,7 +89,7 @@ class ExecutionDenylistTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_packages_six_patterns_are_present_once_and_the_shipped_defaults_remain(string $order): void
+    public function the_packages_eight_patterns_are_present_once_and_the_shipped_defaults_remain(string $order): void
     {
         $this->boot_in($order);
 
