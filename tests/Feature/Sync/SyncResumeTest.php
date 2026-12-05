@@ -7,6 +7,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
+use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
@@ -193,6 +194,15 @@ class SyncResumeTest extends TestCase
 
         $this->assertSame($applied, $this->snapshot($user));
         $this->assertSame($stamps, $this->stamps(), 'no updated_at or deleted_at moves on a replay');
+
+        // A replay converges on the same rows anywhere (R3): each row's id is
+        // a function of the user and Plaid's transaction id, never a random
+        // one that another node, or a replay after a reinstall, could not
+        // reproduce (mutation row M3).
+        foreach (PlaidTransaction::withTrashed()->where('user_id', $user->id)->get() as $row) {
+            $this->assertSame(DeterministicId::transaction($user->id, $row->plaid_transaction_id), $row->id,
+                "{$row->plaid_transaction_id}: the id is DeterministicId of (user, Plaid id)");
+        }
         $this->assertSame([], $bridge->streams(), 'a replayed update publishes zero payloads (SC-004)');
     }
 

@@ -12,9 +12,11 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
 use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
+use Illuminate\Bus\UniqueLock;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -44,6 +46,18 @@ use Tests\Support\ScriptedPlaidTransport;
  * Reverse order (one process): the removal commits before page 1's
  * transaction (DELETE sent from inside the transport while page 1 is
  * fetched), so page 1 writes nothing.
+ *
+ * Removal against removal (mutation row M19): DELETE's read of the
+ * sync-state row must be a locking read. A kept removal is finishing
+ * (RemovePlaidItemJob holds the row lock and has written `disconnected`,
+ * uncommitted) when a second DELETE ?keep_data=false arrives. A plain read
+ * would see the stale `removing`. On MariaDB 11.8 (innodb_snapshot_isolation
+ * on by default) the DELETE's UPDATE is then refused with error 1020 and the
+ * request fails with a 500; without snapshot isolation Eloquent would not
+ * write the status (unchanged in its eyes) and the second removal's job
+ * would find the link `disconnected` and do nothing, so the user's "delete
+ * them" would be lost. With lockForUpdate the DELETE reads the committed
+ * `disconnected` and starts a new removal that deletes the data.
  *
  * Children reconnect on the same Connection objects, keep the inherited PDO
  * handles alive and end with SIGKILL (the TransactionUpsertConcurrencyTest
@@ -369,6 +383,84 @@ class RemoveDuringSyncLockTest extends RealDatabaseTestCase
         $this->assertSame(self::C0, $this->state()->cursor);
     }
 
+    #[Test]
+    public function a_second_removal_arriving_while_a_kept_removal_finishes_is_not_lost(): void
+    {
+        $this->assertReady();
+        if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+            $this->fail('pcntl and posix are required for the lock-order test');
+        }
+
+        $this->linkAndFirstDownload();
+
+        // The first removal keeps the data; its job is queued, not yet run.
+        $this->deleteLink('true')->assertStatus(202);
+        $this->assertSame('removing', $this->state()->status, 'premise: the first removal is pending');
+        $this->plaid->route('/item/remove', PlaidResponses::itemRemove());
+
+        // The first job's ShouldBeUnique claim was taken in this process's
+        // array cache at dispatch; left there it would follow the second
+        // DELETE into its fork and drop that dispatch. It is released here as
+        // the worker running the job would release it. (In production a claim
+        // still held at that moment is covered by next_retry_at and the
+        // sweep, which RemoveItemTest exercises.)
+        Cache::lock(UniqueLock::getKey(new RemovePlaidItemJob($this->itemId)))->forceRelease();
+
+        $dir = sys_get_temp_dir().'/plaid-remove-twice-'.bin2hex(random_bytes(4));
+        mkdir($dir);
+
+        try {
+            $pids = [];
+            foreach (['finisher', 'remover'] as $role) {
+                $pid = pcntl_fork();
+                if ($pid === -1) {
+                    $this->fail('fork failed');
+                }
+                if ($pid === 0) {
+                    $role === 'finisher' ? $this->runRemovalWorker($dir) : $this->runRemover($dir);
+                }
+                $pids[$role] = $pid;
+            }
+
+            $this->waitFor($pids);
+
+            $read = fn (string $name) => is_file("{$dir}/{$name}.json") ? json_decode((string) file_get_contents("{$dir}/{$name}.json"), true) : null;
+            $finisher = $read('finisher');
+            $remover = $read('remover');
+            $lock = $read('lock');
+        } finally {
+            array_map('unlink', glob("{$dir}/*") ?: []);
+            @rmdir($dir);
+        }
+
+        $this->assertIsArray($finisher, 'the first removal\'s worker finished and reported');
+        $this->assertTrue($finisher['ok'], 'first removal: '.($finisher['error'] ?? ''));
+        $this->assertIsArray($remover, 'the second DELETE finished and reported');
+        $this->assertTrue($remover['ok'], 'second DELETE: '.($remover['error'] ?? ''));
+        $this->assertSame(202, $remover['status'], 'the second DELETE was accepted; '.($remover['exception'] ?? ''));
+        $this->assertIsArray($lock, 'premise: the first removal took the row lock and paused');
+        $this->assertTrue($lock['saw_lock_wait'], 'premise: the second DELETE waited on the finishing removal\'s row lock');
+        $this->assertFalse($lock['remover_done_while_locked'], 'the second DELETE did not commit while the lock was held');
+        $this->assertSame([], $this->failures(), 'no job failed');
+
+        // The second DELETE saw the committed `disconnected` and started a
+        // new removal; its queued job deletes the data.
+        $this->assertSame('removing', $this->state()->status,
+            'the second removal is pending (a stale read would leave the link disconnected and drop the request)');
+        $this->assertFalse((bool) $this->state()->removal_keep_data);
+
+        $classes = DB::table('jobs')->pluck('payload')
+            ->map(fn ($p) => json_decode((string) $p, true)['displayName'] ?? null)->all();
+        $this->assertSame([RemovePlaidItemJob::class], $classes, 'the second removal is queued');
+        $this->workOnce();
+        $this->assertSame([], $this->failures(), 'the second removal job succeeds on the real engine');
+
+        $this->assertTrue(PlaidItem::withTrashed()->findOrFail($this->itemId)->trashed(), 'the second removal deleted the link');
+        $this->assertSame(['tx-0' => ['name' => 'Base Zero', 'deleted' => true]], $this->rows(),
+            'the second removal deleted the kept transactions (FR-024)');
+        $this->assertSame('disconnected', $this->state()->status);
+    }
+
     // --------------------------------------------------------------- children
 
     /** Keep the inherited PDO handles alive and give this process its own connections. */
@@ -434,6 +526,62 @@ class RemoveDuringSyncLockTest extends RealDatabaseTestCase
         exit(1); // unreachable
     }
 
+    /**
+     * The first removal's worker, in the forked child; never returns. Inside
+     * RemovePlaidItemJob::finish()'s transaction (after its row lock, when
+     * it saves disconnected_at) it holds the transaction open until the
+     * engine reports a LOCK WAIT, at most LOCK_WAIT_SECONDS.
+     */
+    private function runRemovalWorker(string $dir): never
+    {
+        $result = ['ok' => false, 'error' => 'did not finish'];
+
+        try {
+            self::detachConnections();
+
+            $armed = true;
+            PlaidItem::saving(function () use (&$armed, $dir) {
+                if (!$armed) {
+                    return;
+                }
+                $armed = false;
+                $this->holdLockUntilAWaiter($dir);
+            });
+
+            $this->workOnce();
+            $result = ['ok' => true];
+        } catch (\Throwable $e) {
+            $result = ['ok' => false, 'error' => get_class($e).': '.strtok($e->getMessage(), "\n")];
+        }
+
+        file_put_contents("{$dir}/finisher.json", json_encode($result));
+        posix_kill(posix_getpid(), SIGKILL);
+        exit(1); // unreachable
+    }
+
+    /** Signal "locked", then wait (bounded) until another transaction waits on a lock. */
+    private function holdLockUntilAWaiter(string $dir): void
+    {
+        touch("{$dir}/locked");
+        $saw = false;
+        $deadline = microtime(true) + self::LOCK_WAIT_SECONDS;
+        while (microtime(true) < $deadline) {
+            $waiting = (int) DB::selectOne("SELECT COUNT(*) AS n FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'")->n;
+            if ($waiting > 0) {
+                $saw = true;
+                break;
+            }
+            usleep(150_000); // see runSyncWorker: INNODB_TRX's 100 ms cache
+        }
+        if ($saw) {
+            usleep(300_000);
+        }
+        file_put_contents("{$dir}/lock.json", json_encode([
+            'saw_lock_wait'             => $saw,
+            'remover_done_while_locked' => is_file("{$dir}/remover-done"),
+        ]));
+    }
+
     /** Worker B, in the forked child; never returns. */
     private function runRemover(string $dir): never
     {
@@ -451,7 +599,8 @@ class RemoveDuringSyncLockTest extends RealDatabaseTestCase
             }
 
             $response = $this->deleteLink('false');
-            $result = ['ok' => true, 'status' => $response->getStatusCode()];
+            $result = ['ok' => true, 'status' => $response->getStatusCode(),
+                'exception' => $response->exception !== null ? get_class($response->exception).': '.strtok($response->exception->getMessage(), "\n") : null];
         } catch (\Throwable $e) {
             $result = ['ok' => false, 'error' => get_class($e).': '.strtok($e->getMessage(), "\n")];
         }
