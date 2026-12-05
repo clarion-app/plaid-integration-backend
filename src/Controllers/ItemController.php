@@ -1,0 +1,143 @@
+<?php
+
+namespace ClarionApp\PlaidIntegration\Controllers;
+
+use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
+use ClarionApp\PlaidIntegration\Models\PlaidCredential;
+use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
+use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
+use ClarionApp\PlaidIntegration\Plaid\PlaidError;
+use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
+use ClarionApp\PlaidIntegration\Sync\DuplicateLinkDetector;
+use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
+use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Institution links (contracts/api.md §POST /items, §GET /items). Every query
+ * is scoped to the caller; another user's link is a 404.
+ */
+class ItemController
+{
+    public function __construct(
+        private readonly PlaidClientFactory $factory,
+        private readonly DuplicateLinkDetector $duplicates,
+        private readonly SyncDispatcher $dispatcher,
+    ) {
+    }
+
+    public function index(Request $request): AnonymousResourceCollection
+    {
+        $items = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->with(['syncState', 'accounts'])
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get();
+
+        return ItemResource::collection($items);
+    }
+
+    public function show(Request $request, string $id): ItemResource
+    {
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->with(['syncState', 'accounts'])
+            ->firstOrFail();
+
+        return ItemResource::make($item);
+    }
+
+    /**
+     * Exchange the public token, refuse a duplicate (removing the new Item at
+     * Plaid), otherwise store the link, its token and its sync state in one
+     * transaction and request the first download after commit.
+     */
+    public function store(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'public_token'       => ['required', 'string', 'max:255'],
+            'institution'        => ['required', 'array'],
+            'institution.id'     => ['nullable', 'string', 'max:255'],
+            'institution.name'   => ['required', 'string'],
+            'accounts'           => ['present', 'array'],
+            'accounts.*.id'      => ['nullable', 'string'],
+            'accounts.*.mask'    => ['nullable', 'string'],
+            'accounts.*.type'    => ['nullable', 'string'],
+            'accounts.*.subtype' => ['nullable', 'string'],
+        ]);
+
+        $userId = (string) $request->user()->id;
+        $credential = PlaidCredential::where('user_id', $userId)->first();
+        if ($credential === null) {
+            return response()->json(['error' => 'credentials_missing'], 409);
+        }
+
+        $client = $this->factory->forCredential($credential);
+
+        try {
+            $exchange = $client->exchangePublicToken($validated['public_token']);
+        } catch (PlaidError) {
+            return LinkTokenController::unavailable();
+        }
+
+        $accessToken = $exchange['access_token'] ?? null;
+        $plaidItemId = $exchange['item_id'] ?? null;
+        if (!is_string($accessToken) || $accessToken === '' || !is_string($plaidItemId) || $plaidItemId === '') {
+            return LinkTokenController::unavailable();
+        }
+
+        $institutionId = $validated['institution']['id'] ?? null;
+        $existingId = $this->duplicates->existingLinkId($userId, $institutionId, $validated['accounts']);
+        if ($existingId !== null) {
+            try {
+                $client->removeItem($accessToken);
+            } catch (PlaidError $e) {
+                Log::warning('plaid-integration: could not remove a duplicate Item at Plaid', [
+                    'error_code' => $e->errorCode,
+                ]);
+            }
+
+            return response()->json(['error' => 'already_linked', 'item_id' => $existingId], 409);
+        }
+
+        $item = DB::transaction(function () use ($userId, $plaidItemId, $institutionId, $validated, $credential, $accessToken) {
+            $item = new PlaidItem();
+            $item->user_id = $userId;
+            $item->plaid_item_id = $plaidItemId;
+            $item->institution_id = $institutionId;
+            $item->institution_name = $validated['institution']['name'];
+            $item->key_fingerprint = KeyFingerprint::forCredential($credential);
+            $item->save();
+
+            $secret = new PlaidItemSecret();
+            $secret->plaid_item_id = $item->id;
+            $secret->user_id = $userId;
+            $secret->access_token = $accessToken;
+            $secret->save();
+
+            $ladder = array_values((array) config('plaid-integration.readiness_poll_minutes', [1]));
+            $state = new PlaidItemSyncState();
+            $state->plaid_item_id = $item->id;
+            $state->user_id = $userId;
+            $state->status = PlaidItemSyncState::STATUS_SYNCING_HISTORY;
+            $state->readiness_deadline = Carbon::now()->addMinutes(array_sum($ladder));
+            $state->save();
+
+            return $item;
+        });
+
+        $this->dispatcher->request($item->id);
+
+        $item = $item->fresh(['syncState', 'accounts']);
+        ItemStatusBroadcast::send($item);
+
+        return ItemResource::make($item)->response()->setStatusCode(201);
+    }
+}

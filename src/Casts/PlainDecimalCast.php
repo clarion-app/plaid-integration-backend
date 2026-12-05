@@ -49,6 +49,21 @@ class PlainDecimalCast implements CastsAttributes
         return $value;
     }
 
+    /**
+     * The exact plain-decimal string at $scale for a numeric value (a string
+     * as Plaid sent it, or what the database returned): the same value the
+     * cast reads back. Used to compare a new value with a stored one without
+     * float arithmetic, so an unchanged amount leaves the model clean.
+     */
+    public static function normalize(mixed $value, int $scale = 4): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return self::round(self::fromNumeric($value), $scale);
+    }
+
     /** Renders a value without losing digits a float still holds. */
     private static function fromNumeric(mixed $value): string
     {

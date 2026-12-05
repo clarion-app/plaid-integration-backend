@@ -6,11 +6,15 @@ use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\PlaidIntegrationServiceProvider;
 use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
+use Illuminate\Broadcasting\BroadcastManager;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Orchestra\Testbench\TestCase as BaseTestCase;
 use Tests\Support\PlaidStandInServer;
+use Tests\Support\RecordingBroadcaster;
 use Tests\Support\RecordingMultiChain;
 use Tests\Support\ScriptedPlaidTransport;
 
@@ -358,6 +362,84 @@ abstract class TestCase extends BaseTestCase
         ])->save();
 
         return $credential->fresh();
+    }
+
+    /**
+     * A ScriptedPlaidTransport in path-routed mode, bound into the container.
+     * Script each Plaid path with ->route($path, ...$responses).
+     */
+    protected function scriptPlaidRoutes(): ScriptedPlaidTransport
+    {
+        $transport = ScriptedPlaidTransport::make();
+        $transport->bind($this->app);
+
+        return $transport;
+    }
+
+    /** The package's API URL for $path (prefix from extra.clarion.app-name). */
+    protected function api(string $path): string
+    {
+        return '/api/clarion-app/plaid-integration'.$path;
+    }
+
+    /**
+     * One real queue worker takes one job off the database queue (tasks.md
+     * "Drive the job, not the handler"). A job must already be queued.
+     */
+    protected function workQueueOnce(): void
+    {
+        $this->assertGreaterThan(0, DB::table('jobs')->count(), 'a job must be queued before the worker runs');
+
+        Artisan::call('queue:work', [
+            'connection' => 'database',
+            '--once'     => true,
+            '--sleep'    => 0,
+            '--queue'    => (string) config('plaid-integration.queue', 'default'),
+        ]);
+    }
+
+    /** @return list<array> the decoded payloads of the jobs waiting on the database queue */
+    protected function queuedJobPayloads(): array
+    {
+        return DB::table('jobs')->orderBy('id')->pluck('payload')
+            ->map(fn ($payload) => json_decode((string) $payload, true))
+            ->all();
+    }
+
+    /** @return list<object> the unserialized commands waiting on the database queue */
+    protected function queuedCommands(): array
+    {
+        return array_map(
+            fn (array $payload) => unserialize($payload['data']['command']),
+            $this->queuedJobPayloads()
+        );
+    }
+
+    protected function assertNoFailedJobs(): void
+    {
+        $failures = DB::table('failed_jobs')->pluck('exception')
+            ->map(fn ($e) => strtok((string) $e, "\n"))
+            ->all();
+
+        $this->assertSame([], $failures, "no queued job may fail; failed:\n".implode("\n", $failures));
+    }
+
+    /**
+     * Replace the broadcasting transport with a recorder (or one that throws).
+     * The package's events and Laravel's broadcast pipeline run unchanged.
+     */
+    protected function recordBroadcasts(bool $throws = false): RecordingBroadcaster
+    {
+        $recorder = new RecordingBroadcaster($throws);
+        $manager = $this->app->make(BroadcastManager::class);
+        $manager->extend('recording', fn () => $recorder);
+        config([
+            'broadcasting.default'                => 'recording',
+            'broadcasting.connections.recording'  => ['driver' => 'recording'],
+        ]);
+        $manager->purge('recording');
+
+        return $recorder;
     }
 
     /** Start the php -S stand-in Plaid server; it is stopped in tearDown. */

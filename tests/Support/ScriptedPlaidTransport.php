@@ -69,6 +69,88 @@ class ScriptedPlaidTransport
         return $this;
     }
 
+    /**
+     * Path-routed mode: answer each request from a queue kept per Plaid path
+     * instead of one global FIFO, so a journey can script /transactions/sync
+     * and /accounts/get without fixing the order in which the code under test
+     * calls them. route() REPLACES the queue for a path; each request takes
+     * the next response for its path. A request to a path with nothing queued
+     * is rejected with a LogicException (a non-Guzzle exception, so it reaches
+     * the caller unconverted) and is listed by unscriptedCalls().
+     *
+     * Do not mix with push().
+     *
+     * @param array{status: int, body: array|string}|Throwable|callable ...$responses
+     */
+    public function route(string $path, array|Throwable|callable ...$responses): self
+    {
+        $this->ensureRouting();
+        $this->byPath[$path] = array_values($responses);
+
+        return $this;
+    }
+
+    /** Responses still queued for $path in path-routed mode. */
+    public function remainingFor(string $path): int
+    {
+        return count($this->byPath[$path] ?? []);
+    }
+
+    /** @return list<string> paths that were called with nothing scripted */
+    public function unscriptedCalls(): array
+    {
+        return $this->unscripted;
+    }
+
+    /** @var array<string, list<mixed>> */
+    private array $byPath = [];
+
+    /** @var list<string> */
+    private array $unscripted = [];
+
+    private bool $routing = false;
+
+    private function ensureRouting(): void
+    {
+        if ($this->routing) {
+            return;
+        }
+        $this->routing = true;
+        for ($i = 0; $i < 1000; $i++) {
+            $this->mock->append(fn (RequestInterface $request, array $options) => $this->answer($request, $options));
+        }
+    }
+
+    private function answer(RequestInterface $request, array $options): mixed
+    {
+        $path = $request->getUri()->getPath();
+        if (($this->byPath[$path] ?? []) === []) {
+            $this->unscripted[] = $path;
+
+            return new \LogicException("Unscripted Plaid call to {$path}");
+        }
+
+        $next = array_shift($this->byPath[$path]);
+        if ($next instanceof Throwable) {
+            return $next;
+        }
+        if (is_callable($next) && !is_array($next)) {
+            $next = $next($request, $options);
+            if ($next instanceof Throwable || $next instanceof Response) {
+                return $next;
+            }
+        }
+
+        $status = (int) ($next['status'] ?? 200);
+        $body = $next['body'] ?? [];
+
+        return new Response(
+            $status,
+            ['Content-Type' => 'application/json'],
+            is_string($body) ? $body : json_encode($body)
+        );
+    }
+
     /** Bind a Guzzle client using this stack as GuzzleHttp\Client. */
     public function bind(Container $app): void
     {

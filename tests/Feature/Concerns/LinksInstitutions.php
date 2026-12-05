@@ -1,0 +1,92 @@
+<?php
+
+namespace Tests\Feature\Concerns;
+
+use ClarionApp\Backend\Models\User;
+use Illuminate\Testing\TestResponse;
+use Tests\Support\Fixtures\PlaidResponses;
+use Tests\Support\ScriptedPlaidTransport;
+
+/**
+ * Builds link state the way a user does (CLAUDE.md: journeys built from real
+ * earlier state): POST /items through the real endpoint, then the queued
+ * SyncPlaidItemJob run by a real queue worker. Only Plaid's HTTP responses
+ * are scripted.
+ *
+ * For a Tests\TestCase.
+ */
+trait LinksInstitutions
+{
+    /** The body Link's onSuccess sends to POST /items (contracts/api.md). */
+    protected function linkRequestBody(
+        string $institutionId = 'ins_fixture_1',
+        string $institutionName = 'First Platypus Bank',
+        ?array $accounts = null,
+        string $publicToken = 'public-sandbox-fixture-0001',
+    ): array {
+        return [
+            'public_token' => $publicToken,
+            'institution'  => ['id' => $institutionId, 'name' => $institutionName],
+            'accounts'     => $accounts ?? [
+                ['id' => 'acc-1', 'mask' => '0000', 'type' => 'depository', 'subtype' => 'checking'],
+            ],
+        ];
+    }
+
+    /** POST /items as $user with Plaid's exchange scripted. */
+    protected function postItem(
+        User $user,
+        ScriptedPlaidTransport $plaid,
+        ?array $body = null,
+        string $plaidItemId = 'item-fixture-0001',
+        string $accessToken = self::SENTINEL_ACCESS_TOKEN,
+    ): TestResponse {
+        $plaid->route('/item/public_token/exchange', PlaidResponses::publicTokenExchange($accessToken, $plaidItemId));
+
+        return $this->actingAs($user, 'api')->postJson($this->api('/items'), $body ?? $this->linkRequestBody());
+    }
+
+    /**
+     * Script one sync run (its /transactions/sync pages and its /accounts/get
+     * answer) and let a real worker run the queued job.
+     *
+     * @param list<array> $syncPages PlaidResponses::syncPage() results
+     * @param list<array>|null $accounts PlaidResponses::account() results; null leaves /accounts/get unscripted
+     */
+    protected function runQueuedSync(ScriptedPlaidTransport $plaid, array $syncPages, ?array $accounts = null): void
+    {
+        $plaid->route('/transactions/sync', ...$syncPages);
+        if ($accounts !== null) {
+            $plaid->route('/accounts/get', PlaidResponses::accountsGet($accounts));
+        }
+
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+    }
+
+    /**
+     * Keys, link and a complete first download (HISTORICAL_UPDATE_COMPLETE in
+     * one page). Returns the new item's id.
+     *
+     * @param list<array> $transactions PlaidResponses::transaction() results
+     * @param list<array> $accounts PlaidResponses::account() results
+     */
+    protected function linkAndSync(
+        User $user,
+        ScriptedPlaidTransport $plaid,
+        array $transactions,
+        array $accounts,
+        ?array $body = null,
+        string $plaidItemId = 'item-fixture-0001',
+    ): string {
+        $response = $this->postItem($user, $plaid, $body, $plaidItemId);
+        $response->assertStatus(201);
+        $itemId = (string) $response->json('data.id');
+
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(added: $transactions, nextCursor: 'cursor-'.$plaidItemId.'-1', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        ], $accounts);
+
+        return $itemId;
+    }
+}

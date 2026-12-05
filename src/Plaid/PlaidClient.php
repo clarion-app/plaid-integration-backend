@@ -100,6 +100,23 @@ class PlaidClient
         return $this->post('/item/remove', ['access_token' => $accessToken]);
     }
 
+    /** JSON keys whose numbers are money and must never become a PHP float. */
+    private const MONEY_KEYS = ['amount', 'current', 'available', 'limit'];
+
+    /**
+     * json_decode() with every money number kept as the exact string Plaid
+     * sent (research R7: amounts never pass through a PHP float). The number
+     * after a money key is quoted before decoding. A key inside a JSON string
+     * value has escaped quotes, so it never matches.
+     */
+    private static function decode(string $raw): mixed
+    {
+        $pattern = '/"('.implode('|', self::MONEY_KEYS).')"(\s*):(\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,}\]])/';
+        $quoted = preg_replace($pattern, '"$1"$2:$3"$4"', $raw);
+
+        return json_decode($quoted ?? $raw, true);
+    }
+
     private function baseUrl(): string
     {
         return self::BASE_URLS[$this->credential->environment] ?? self::BASE_URLS['sandbox'];
@@ -129,7 +146,7 @@ class PlaidClient
             throw PlaidError::fromResponse($response);
         }
 
-        $decoded = json_decode((string) $response->getBody(), true);
+        $decoded = self::decode((string) $response->getBody());
         if (!is_array($decoded)) {
             throw new PlaidError(httpStatus: $response->getStatusCode(), errorCode: PlaidError::CODE_SERVER);
         }

@@ -1,0 +1,106 @@
+<?php
+
+namespace ClarionApp\PlaidIntegration\Sync;
+
+use ClarionApp\PlaidIntegration\Models\PlaidAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Plaid\PlaidClient;
+use ClarionApp\PlaidIntegration\Support\DeterministicId;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Accounts and balances from /accounts/get, called once after a successful
+ * sync loop (research R5, plan D8, D15).
+ *
+ * - Every listed account is upserted with its DeterministicId id.
+ * - Balances and balance_updated_at are written only when a balance changed,
+ *   so an unchanged re-download leaves every row clean (finding M2, SC-004).
+ * - A stored account missing from the list gets closed_at; one that
+ *   reappears has it cleared (FR-034).
+ */
+class AccountUpdater
+{
+    private const BALANCES = ['current_balance', 'available_balance'];
+
+    public function update(PlaidItem $item, PlaidClient $client, string $accessToken): void
+    {
+        $response = $client->getAccounts($accessToken);
+        $listed = array_values(array_filter((array) ($response['accounts'] ?? []), 'is_array'));
+        $now = Carbon::now();
+        $userId = (string) $item->user_id;
+
+        DB::transaction(function () use ($item, $listed, $now, $userId) {
+            $seen = [];
+            foreach ($listed as $entry) {
+                $plaidId = (string) ($entry['account_id'] ?? '');
+                if ($plaidId === '') {
+                    continue;
+                }
+                $seen[] = $plaidId;
+                $this->upsert($item, $userId, $plaidId, $entry, $now);
+            }
+
+            $missing = PlaidAccount::where('plaid_item_id', $item->id)
+                ->whereNotIn('plaid_account_id', $seen)
+                ->whereNull('closed_at')
+                ->get();
+            foreach ($missing as $account) {
+                $account->closed_at = $now;
+                $account->save();
+            }
+        });
+    }
+
+    private function upsert(PlaidItem $item, string $userId, string $plaidId, array $entry, Carbon $now): void
+    {
+        $account = PlaidAccount::withTrashed()
+            ->where('user_id', $userId)
+            ->where('plaid_account_id', $plaidId)
+            ->first();
+        if ($account === null) {
+            $account = new PlaidAccount();
+            $account->id = DeterministicId::account($userId, $plaidId);
+            $account->user_id = $userId;
+            $account->plaid_account_id = $plaidId;
+        }
+
+        $balances = is_array($entry['balances'] ?? null) ? $entry['balances'] : [];
+        $iso = self::stringOrNull($balances['iso_currency_code'] ?? null);
+
+        ChangeWriter::assign($account, [
+            'plaid_item_id'        => $item->id,
+            'name'                 => (string) ($entry['name'] ?? ''),
+            'official_name'        => self::stringOrNull($entry['official_name'] ?? null),
+            'mask'                 => self::stringOrNull($entry['mask'] ?? null),
+            'type'                 => (string) ($entry['type'] ?? ''),
+            'subtype'              => self::stringOrNull($entry['subtype'] ?? null),
+            'currency_code'        => $iso ?? self::stringOrNull($balances['unofficial_currency_code'] ?? null),
+            'currency_is_official' => $iso !== null,
+        ]);
+
+        if ($account->closed_at !== null) {
+            $account->closed_at = null;
+        }
+
+        $newBalances = [
+            'current_balance'   => TransactionSyncer::moneyString($balances['current'] ?? null),
+            'available_balance' => TransactionSyncer::moneyString($balances['available'] ?? null),
+        ];
+        if (ChangeWriter::decimalsDiffer($account, $newBalances, self::BALANCES)) {
+            ChangeWriter::assign($account, $newBalances, self::BALANCES);
+            $account->balance_updated_at = $now;
+        }
+
+        if ($account->trashed()) {
+            $account->deleted_at = null;
+        }
+
+        ChangeWriter::saveIfChanged($account);
+    }
+
+    private static function stringOrNull(mixed $value): ?string
+    {
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+}

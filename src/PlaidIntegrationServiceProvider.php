@@ -3,6 +3,7 @@
 namespace ClarionApp\PlaidIntegration;
 
 use ClarionApp\Backend\ClarionPackageServiceProvider;
+use ClarionApp\PlaidIntegration\Console\SyncPlaidItemsCommand;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use RuntimeException;
 
@@ -28,6 +29,10 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         ], 'clarion-config');
 
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([SyncPlaidItemsCommand::class]);
+        }
 
         if(!$this->app->routesAreCached())
         {

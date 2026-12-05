@@ -1,0 +1,71 @@
+<?php
+
+namespace ClarionApp\PlaidIntegration\Http\Resources;
+
+use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Sync\SyncStamps;
+use DateTimeInterface;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+/**
+ * The Item resource (contracts/api.md §GET /items). An allow-list: no
+ * cursor, token, secret or raw Plaid error text. The broadcast payload is
+ * this resource without accounts (withoutAccounts()).
+ *
+ * @mixin PlaidItem
+ */
+class ItemResource extends JsonResource
+{
+    public const HISTORY_COMPLETE = 'HISTORICAL_UPDATE_COMPLETE';
+
+    private bool $withAccounts = true;
+
+    public function withoutAccounts(): static
+    {
+        $this->withAccounts = false;
+
+        return $this;
+    }
+
+    public function toArray(Request $request): array
+    {
+        /** @var PlaidItem $item */
+        $item = $this->resource;
+        /** @var PlaidItemSyncState|null $state */
+        $state = $item->syncState;
+
+        $status = $state?->status ?? PlaidItemSyncState::STATUS_SYNCING_HISTORY;
+        $showsMessage = in_array($status, [PlaidItemSyncState::STATUS_FAILED, PlaidItemSyncState::STATUS_NEEDS_ATTENTION], true);
+
+        $data = [
+            'id'                       => $item->id,
+            'institution_name'         => $item->institution_name,
+            'status'                   => $status,
+            'syncing'                  => $state !== null && SyncStamps::isSyncing($state),
+            'attention_reason'         => $status === PlaidItemSyncState::STATUS_NEEDS_ATTENTION ? $state?->attention_reason : null,
+            'message'                  => $showsMessage ? $state?->last_error_message : null,
+            'no_transactions_reported' => $state?->update_status === self::HISTORY_COMPLETE && !$item->transactions()->exists(),
+            'revoke_unconfirmed'       => (bool) ($state?->revoke_unconfirmed ?? false),
+            'last_success_at'          => self::iso($state?->last_success_at),
+            'last_attempt_at'          => self::iso($state?->last_attempt_at),
+        ];
+
+        if ($this->withAccounts) {
+            $accounts = $item->relationLoaded('accounts')
+                ? $item->accounts
+                : $item->accounts()->get();
+            $accounts->each(fn ($account) => $account->setRelation('item', $item));
+
+            $data['accounts'] = AccountResource::collection($accounts->sortBy('name')->values())->resolve($request);
+        }
+
+        return $data;
+    }
+
+    public static function iso(?DateTimeInterface $at): ?string
+    {
+        return $at === null ? null : \Illuminate\Support\Carbon::instance($at)->toIso8601ZuluString();
+    }
+}
