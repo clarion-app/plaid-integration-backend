@@ -98,7 +98,10 @@ class LogoDedupeTest extends TestCase
         $this->tend();
         $this->assertSame(1, DB::table('jobs')->count(), 'ShouldBeUnique: nothing more while one is outstanding');
 
-        Cache::flush(); // the uniqueness guard is gone; only the claim is left
+        // The uniqueness guard is gone; only the claim is left. ShouldBeUnique holds its lock in the
+        // cache_locks table, which Cache::flush() does not touch on the database store the tests use.
+        Cache::flush();
+        DB::table('cache_locks')->delete();
         $this->tend();
         $this->assertSame(2, DB::table('jobs')->count(), 'premise: without the guard a second job is queued');
 

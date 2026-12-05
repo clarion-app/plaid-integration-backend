@@ -102,7 +102,10 @@ class LogoOfflineTest extends TestCase
     #[Test]
     public function over_three_days_offline_no_row_gives_up_and_none_has_more_than_two_counted_attempts(): void
     {
-        $this->rows($this->threeHosts(6));
+        // 24 rows: each row is claimable only every 6 hours (next_attempt_at stays as the claim set it,
+        // contracts/logo-pipeline.md §Offline), so 12 rows allow at most 12 x 12 = 144 attempts in three days
+        // and 6 rows only 72. 24 rows can reach the one-per-15-minutes pace the test pins.
+        $this->rows($this->threeHosts(24));
         $this->cdn->stop();
 
         for ($step = 0; $step < 3 * 24 * 12; $step++) { // five-minute steps

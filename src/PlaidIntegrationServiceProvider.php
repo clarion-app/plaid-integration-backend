@@ -7,6 +7,9 @@ use ClarionApp\PlaidIntegration\Assistant\AssistantOffering;
 use ClarionApp\PlaidIntegration\Console\CheckPlaidHealthCommand;
 use ClarionApp\PlaidIntegration\Console\SyncPlaidItemsCommand;
 use ClarionApp\PlaidIntegration\Console\TendPlaidLogosCommand;
+use ClarionApp\PlaidIntegration\Logos\HostResolver;
+use ClarionApp\PlaidIntegration\Logos\LogoHttp;
+use ClarionApp\PlaidIntegration\Logos\SystemHostResolver;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use Illuminate\Console\Scheduling\Schedule;
 use Dedoc\Scramble\Scramble;
@@ -21,6 +24,8 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/plaid-integration.php', 'plaid-integration');
 
         $this->app->singleton(PlaidClientFactory::class);
+        $this->app->bind(HostResolver::class, SystemHostResolver::class);
+        $this->app->bind(LogoHttp::class, LogoHttp::class);
     }
 
     public function boot(): void
@@ -95,6 +100,10 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
                 ->everyFiveMinutes()
                 ->withoutOverlapping((int) config('plaid-integration.health_mutex_minutes', 10))
                 ->runInBackground();
+
+            $schedule->command(TendPlaidLogosCommand::class)
+                ->everyMinute()
+                ->withoutOverlapping((int) config('plaid-integration.logo_tend_mutex_minutes', 5));
         });
     }
 

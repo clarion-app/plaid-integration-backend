@@ -168,7 +168,7 @@ class LogoDownloadIsolationTest extends TestCase
         $control = $this->download('item-control', null);
         $this->download('item-hostile', $this->hostile());
 
-        $this->travel(1)->minutes();
+        // No clock change: the delayed download must carry the control run's own times.
         $this->tend();
         $this->assertSame(['FetchMerchantLogoJob'], $this->queuedJobNames(), 'premise: a logo job is queued first');
 

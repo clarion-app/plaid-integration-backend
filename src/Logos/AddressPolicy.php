@@ -28,7 +28,7 @@ final class AddressPolicy
     {
         $refused = LogoFailure::addressRefused();
 
-        if (strlen($url) > self::MAX_LENGTH || preg_match('/[\x00-\x20\x7f\\\\]/', $url) === 1) {
+        if (mb_strlen($url, 'UTF-8') > self::MAX_LENGTH || preg_match('/[\x00-\x20\x7f\\\\]/', $url) === 1) {
             return $refused;
         }
         if (strncasecmp($url, 'https://', 8) !== 0) {
