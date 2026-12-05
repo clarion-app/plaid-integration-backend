@@ -6,6 +6,7 @@ use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
 use ClarionApp\PlaidIntegration\Jobs\RemovePlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
+use ClarionApp\PlaidIntegration\Models\PlaidInstitutionLogo;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
@@ -61,6 +62,8 @@ class ItemController
             $item->institution_id === null ? null : $institutions->get($item->institution_id),
         ));
 
+        $this->loadLogos($items, (string) $request->user()->id);
+
         return ItemResource::collection($items);
     }
 
@@ -76,7 +79,27 @@ class ItemController
             ->with(['syncState', 'accounts'])
             ->firstOrFail();
 
+        $this->loadLogos(collect([$item]), (string) $request->user()->id);
+
         return ItemResource::make($item);
+    }
+
+    /**
+     * The owner's institution logos, once, keyed by institution id, set as
+     * each link's `institutionLogo` relation (owner-scoped, non-deleted,
+     * non-empty).
+     *
+     * @param iterable<PlaidItem> $items
+     */
+    private function loadLogos(iterable $items, string $userId): void
+    {
+        $logos = PlaidInstitutionLogo::where('user_id', $userId)
+            ->where('byte_size', '>', 0)
+            ->get()
+            ->keyBy('institution_id');
+        foreach ($items as $item) {
+            $item->setRelation('institutionLogo', $item->institution_id === null ? null : $logos->get($item->institution_id));
+        }
     }
 
     /**

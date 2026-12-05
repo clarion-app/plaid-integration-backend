@@ -47,7 +47,7 @@ final class ImageVetter
             $ok = match ($format) {
                 'jpeg' => imagejpeg($image, null, 90),
                 'webp' => imagewebp($image, null, 90),
-                default => $this->png($image),
+                default => $this->png($image, $this->hasAlpha($bytes)),
             };
         } finally {
             $out = (string) ob_get_clean();
@@ -62,10 +62,25 @@ final class ImageVetter
         return new VettedImage($out, $format, $width, $height, hash('sha256', $out));
     }
 
-    private function png(\GdImage $image): bool
+    /**
+     * Whether a PNG source can carry transparency. Saving the alpha channel of
+     * an opaque RGB or grey picture would add a byte per pixel, so a near-limit
+     * picture would grow past the size limit on re-encoding. Other sources
+     * (GIF, palette PNG) keep it.
+     */
+    private function hasAlpha(string $bytes): bool
+    {
+        if (!str_starts_with($bytes, "\x89PNG\r\n\x1a\n") || strlen($bytes) < 26) {
+            return true;
+        }
+
+        return !in_array(ord($bytes[25]), [0, 2], true);
+    }
+
+    private function png(\GdImage $image, bool $alpha = true): bool
     {
         imagealphablending($image, false);
-        imagesavealpha($image, true);
+        imagesavealpha($image, $alpha);
 
         return imagepng($image);
     }

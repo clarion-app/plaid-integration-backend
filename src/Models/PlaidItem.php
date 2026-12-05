@@ -78,11 +78,25 @@ class PlaidItem extends Model
     }
 
     /**
-     * The owner's logo for this link's institution (shape only: no lookup yet).
+     * The owner's logo for this link's institution: the loaded `institutionLogo`
+     * relation when set (a list preloads them in one query), otherwise the
+     * non-deleted, non-empty row for this user and institution id.
      */
     public function institutionLogo(): ?PlaidInstitutionLogo
     {
-        return null;
+        if ($this->relationLoaded('institutionLogo')) {
+            return $this->getRelation('institutionLogo');
+        }
+
+        if ($this->institution_id === null) {
+            return null;
+        }
+
+        return PlaidInstitutionLogo::query()
+            ->where('user_id', $this->user_id)
+            ->where('institution_id', $this->institution_id)
+            ->where('byte_size', '>', 0)
+            ->first();
     }
 
     public function secret(): HasOne

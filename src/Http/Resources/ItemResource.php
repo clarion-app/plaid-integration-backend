@@ -115,6 +115,7 @@ class ItemResource extends JsonResource
                 'health'            => $institution->health,
                 'health_checked_at' => self::iso($institution->health_checked_at),
                 'problem_reported'  => $this->problemReported($institution, $now),
+                'logo_id'           => $item->institutionLogo()?->served_id,
             ],
         ];
 

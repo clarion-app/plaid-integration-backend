@@ -3,6 +3,8 @@
 namespace Tests\Feature\Logos;
 
 use ClarionApp\Backend\Models\User;
+use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
+use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use GuzzleHttp\Exception\ConnectException;
@@ -137,6 +139,19 @@ class InstitutionLogoTest extends TestCase
         } else {
             // The earlier logo, as an earlier good check left it.
             $this->institutionPicture($this->owner->id, $institutionId, $this->pictureBytes('png', 90));
+            if ($case === 'failed') {
+                // That earlier good check also left its institution row, which the list needs to show the logo
+                // (contracts/api.md §GET /items: no `PlaidInstitution` row, no logo either). The other cases
+                // get theirs from the check under test, so they are not seeded (they assert on its write).
+                $institution = new PlaidInstitution();
+                $institution->forceFill([
+                    'id'                => DeterministicId::institution($this->owner->id, $institutionId),
+                    'user_id'           => $this->owner->id,
+                    'institution_id'    => $institutionId,
+                    'name'              => 'Earlier Bank',
+                    'health_checked_at' => Carbon::now()->subDay(),
+                ])->save();
+            }
         }
         $before = $this->logoRows();
 

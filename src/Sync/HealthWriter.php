@@ -3,6 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Sync;
 
 use Carbon\CarbonInterface;
+use ClarionApp\PlaidIntegration\Logos\InstitutionLogoWriter;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
@@ -114,6 +115,9 @@ class HealthWriter
             $row->health_checked_at = Carbon::now();
             $row->save();
         });
+
+        // Never throws: a logo problem cannot fail the health write (R11).
+        (new InstitutionLogoWriter())->keep($userId, $institutionId, $response);
 
         $fingerprint = LinkAvailability::fingerprintOf(PlaidCredential::where('user_id', $userId)->first());
         $links = PollableLinks::query()
