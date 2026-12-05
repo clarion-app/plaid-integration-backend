@@ -2,8 +2,11 @@
 
 namespace ClarionApp\PlaidIntegration\Http;
 
+use Illuminate\Support\Facades\DB;
+
 /**
- * Shape-only stub (spec 141 T071 implements it).
+ * The served logo id of each transaction on a page (contracts/api.md
+ * §Changed `GET /transactions`): one query, `stored` rows only.
  */
 class LogoIds
 {
@@ -13,6 +16,31 @@ class LogoIds
      */
     public function forTransactions(iterable $transactions): array
     {
-        return [];
+        $urls = [];
+        foreach ($transactions as $tx) {
+            $url = $tx->logo_url;
+            if (is_string($url) && $url !== '') {
+                $urls[$url] = true;
+            }
+        }
+        if ($urls === []) {
+            return [];
+        }
+
+        $byUrl = DB::table('plaid_merchant_logos')
+            ->whereIn('url', array_keys($urls))
+            ->where('status', 'stored')
+            ->whereNotNull('image_id')
+            ->pluck('image_id', 'url');
+
+        $out = [];
+        foreach ($transactions as $tx) {
+            $url = $tx->logo_url;
+            if (is_string($url) && isset($byUrl[$url])) {
+                $out[(string) $tx->id] = (string) $byUrl[$url];
+            }
+        }
+
+        return $out;
     }
 }

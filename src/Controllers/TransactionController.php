@@ -2,6 +2,7 @@
 
 namespace ClarionApp\PlaidIntegration\Controllers;
 
+use ClarionApp\PlaidIntegration\Http\LogoIds;
 use ClarionApp\PlaidIntegration\Http\Requests\TransactionIndexRequest;
 use ClarionApp\PlaidIntegration\Http\Resources\TransactionResource;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
@@ -42,6 +43,11 @@ class TransactionController
             ->orderByDesc('id')
             ->forPage($page, $perPage)
             ->get();
+
+        $logoIds = (new LogoIds())->forTransactions($rows);
+        foreach ($rows as $row) {
+            $row->setAttribute('served_logo_id', $logoIds[$row->id] ?? null);
+        }
 
         return response()->json([
             'data' => TransactionResource::collection($rows)->resolve($request),

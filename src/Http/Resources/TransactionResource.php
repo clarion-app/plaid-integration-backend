@@ -67,6 +67,7 @@ class TransactionResource extends JsonResource
                 'reason'            => $tx->payment_reason,
             ],
             'counterparties'       => $this->counterparties($tx),
+            'logo_id'              => $tx->getAttribute('served_logo_id'),
         ];
     }
 

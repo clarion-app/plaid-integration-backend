@@ -289,7 +289,7 @@ class TransactionDetailReadTest extends TestCase
         $cdn = $this->startLogoStandIn();
         $this->bindLogoStandIn($cdn);
         $this->linkAndSync($this->user, $this->plaid, [
-            PlaidResponses::transaction('tx-full', 'acc-1', date: '2026-12-01', detail: PlaidResponses::fullDetail(), logoUrl: $cdn->url('/coffee.png')),
+            PlaidResponses::transaction('tx-full', 'acc-1', date: '2026-12-01', detail: ['logo_url' => $cdn->url('/coffee.png')] + PlaidResponses::fullDetail()),
             PlaidResponses::transaction('tx-none', 'acc-1', date: '2026-11-30', detail: ['payment_channel' => null]),
         ], $this->accounts());
         $this->runLogoWork(5);
