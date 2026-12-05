@@ -24,6 +24,9 @@ use Illuminate\Validation\Rule;
  */
 class CredentialController
 {
+    /**
+     * @operationId plaidIntegration.keys.show
+     */
     public function show(Request $request): JsonResponse
     {
         $credential = $this->current($request);
@@ -31,6 +34,9 @@ class CredentialController
         return response()->json($credential ? $credential->toPublicArray() : ['configured' => false]);
     }
 
+    /**
+     * @operationId plaidIntegration.keys.save
+     */
     public function upsert(Request $request): JsonResponse
     {
         $credential = $this->current($request);
@@ -71,6 +77,8 @@ class CredentialController
      * Removing the keys (FR-030) force-deletes every row of the user's, so no
      * encrypted secret or client id stays at rest (as for an access token,
      * data-model.md PlaidItemSecret).
+     *
+     * @operationId plaidIntegration.keys.delete
      */
     public function destroy(Request $request): Response
     {

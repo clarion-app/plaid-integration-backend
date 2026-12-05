@@ -22,6 +22,9 @@ class TransactionController
     /** The LIKE escape character; it, `%` and `_` are escaped in the search text. */
     private const LIKE_ESCAPE = '!';
 
+    /**
+     * @operationId plaidIntegration.transactions.list
+     */
     public function index(TransactionIndexRequest $request): JsonResponse
     {
         $page = $request->page();

@@ -35,6 +35,9 @@ class ItemController
     ) {
     }
 
+    /**
+     * @operationId plaidIntegration.links.list
+     */
     public function index(Request $request): AnonymousResourceCollection
     {
         $items = PlaidItem::where('user_id', (string) $request->user()->id)
@@ -46,6 +49,9 @@ class ItemController
         return ItemResource::collection($items);
     }
 
+    /**
+     * @operationId plaidIntegration.links.show
+     */
     public function show(Request $request, string $id): ItemResource
     {
         $item = PlaidItem::where('user_id', (string) $request->user()->id)
@@ -62,6 +68,8 @@ class ItemController
      * reason: already_syncing} when the stamps show one queued or running.
      * 409 when the link is needs_attention (including the keys_changed
      * overlay), removing or disconnected; nothing is requested then.
+     *
+     * @operationId plaidIntegration.links.refresh
      */
     public function refresh(Request $request, string $id): JsonResponse
     {
@@ -108,6 +116,8 @@ class ItemController
      *
      * Anything else is 409 with nothing written or queued. The rules are
      * LinkAvailability::updateModeRefusal(), re-checked under the row lock.
+     *
+     * @operationId plaidIntegration.links.confirmUpdate
      */
     public function repaired(Request $request, string $id): JsonResponse
     {
@@ -171,6 +181,8 @@ class ItemController
      * lost. RemovePlaidItemJob is queued after commit. No Plaid call is made
      * here. Any link may be removed, including a disconnected one (a kept
      * removal, or a link Plaid disconnected). 202 {data: Item}.
+     *
+     * @operationId plaidIntegration.links.remove
      */
     public function destroy(Request $request, string $id): JsonResponse
     {
@@ -219,6 +231,8 @@ class ItemController
      * Exchange the public token, refuse a duplicate (removing the new Item at
      * Plaid), otherwise store the link, its token and its sync state in one
      * transaction and request the first download after commit.
+     *
+     * @operationId plaidIntegration.links.create
      */
     public function store(Request $request): JsonResponse
     {

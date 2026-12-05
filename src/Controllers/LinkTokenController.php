@@ -29,6 +29,9 @@ class LinkTokenController
     {
     }
 
+    /**
+     * @operationId plaidIntegration.signIn.start
+     */
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
