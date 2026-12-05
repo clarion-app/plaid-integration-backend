@@ -9,6 +9,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Test;
@@ -123,6 +124,177 @@ class ModelBoundaryTest extends TestCase
         // Ciphertext produced by the app's encrypter, not some other mangling.
         $this->assertSame(self::SENTINEL_SECRET, decrypt($rawSecret, false));
         $this->assertSame(self::SENTINEL_ACCESS_TOKEN, decrypt($rawToken, false));
+    }
+
+    /** The 28 detail columns of data-model.md §Transaction detail (literal copy). */
+    private const DETAIL_COLUMNS = [
+        'payment_channel', 'merchant_website', 'merchant_entity_id', 'category_confidence',
+        'transaction_datetime', 'authorized_datetime', 'check_number', 'account_owner',
+        'original_description', 'logo_url', 'category_icon_url',
+        'location_address', 'location_city', 'location_region', 'location_postal_code',
+        'location_country', 'location_store_number', 'location_lat', 'location_lon',
+        'payment_reference_number', 'payment_ppd_id', 'payment_payee', 'payment_payer',
+        'payment_by_order_of', 'payment_method', 'payment_processor', 'payment_reason',
+        'counterparties',
+    ];
+
+    /** Every VARCHAR detail column and its length, copied from data-model.md. */
+    private const DETAIL_VARCHAR_BOUNDS = [
+        'payment_channel'          => 16,
+        'merchant_website'         => 255,
+        'merchant_entity_id'       => 64,
+        'category_confidence'      => 16,
+        'check_number'             => 64,
+        'account_owner'            => 255,
+        'original_description'     => 512,
+        'logo_url'                 => 512,
+        'category_icon_url'        => 512,
+        'location_address'         => 255,
+        'location_city'            => 128,
+        'location_region'          => 128,
+        'location_postal_code'     => 32,
+        'location_country'         => 32,
+        'location_store_number'    => 64,
+        'payment_reference_number' => 128,
+        'payment_ppd_id'           => 128,
+        'payment_payee'            => 255,
+        'payment_payer'            => 255,
+        'payment_by_order_of'      => 255,
+        'payment_method'           => 64,
+        'payment_processor'        => 128,
+        'payment_reason'           => 255,
+    ];
+
+    #[Test]
+    public function the_transaction_detail_has_twenty_eight_columns_and_every_one_is_fillable(): void
+    {
+        $this->assertCount(28, self::DETAIL_COLUMNS);
+
+        $fillable = (new PlaidTransaction())->getFillable();
+        foreach (self::DETAIL_COLUMNS as $column) {
+            $this->assertContains($column, $fillable, "{$column} must be fillable");
+        }
+    }
+
+    #[Test]
+    public function the_two_date_times_read_as_immutable_carbon(): void
+    {
+        $tx = new PlaidTransaction();
+        $tx->setRawAttributes([
+            'transaction_datetime' => '2026-12-01 10:15:30',
+            'authorized_datetime'  => '2026-12-01 09:00:00',
+        ], true);
+
+        $this->assertInstanceOf(CarbonImmutable::class, $tx->transaction_datetime);
+        $this->assertInstanceOf(CarbonImmutable::class, $tx->authorized_datetime);
+        $this->assertSame('2026-12-01 10:15:30', $tx->transaction_datetime->format('Y-m-d H:i:s'));
+    }
+
+    #[Test]
+    public function coordinates_read_as_scale_six_decimal_strings_never_floats(): void
+    {
+        $tx = new PlaidTransaction();
+        $tx->setRawAttributes(['location_lat' => 40.740352, 'location_lon' => -73.98765], true);
+
+        $this->assertSame('40.740352', $tx->location_lat);
+        $this->assertSame('-73.987650', $tx->location_lon);
+
+        $tx->setRawAttributes(['location_lat' => '40.7403520000', 'location_lon' => '-73.987654'], true);
+        $this->assertSame('40.740352', $tx->location_lat);
+        $this->assertSame('-73.987654', $tx->location_lon);
+    }
+
+    #[Test]
+    public function text_bounds_hold_every_varchar_detail_column_at_its_length(): void
+    {
+        $bounds = (new \ReflectionMethod(PlaidTransaction::class, 'textBounds'))->invoke(new PlaidTransaction());
+
+        foreach (self::DETAIL_VARCHAR_BOUNDS as $column => $length) {
+            $this->assertArrayHasKey($column, $bounds, "{$column} must have a bound");
+            $this->assertSame($length, $bounds[$column], "{$column} bound");
+        }
+    }
+
+    #[Test]
+    public function counterparties_has_no_array_cast_and_serialises_as_the_raw_string(): void
+    {
+        $tx = new PlaidTransaction();
+        $this->assertArrayNotHasKey('counterparties', $tx->getCasts());
+
+        $json = '[{"name":"Acme","type":"merchant","website":null,"logo_url":null,"entity_id":null,"confidence_level":null}]';
+        $tx->setRawAttributes(['counterparties' => $json], true);
+
+        $this->assertSame($json, $tx->counterparties);
+        $this->assertSame($json, $tx->toArray()['counterparties']);
+    }
+
+    #[Test]
+    public function counterparty_list_is_total_and_never_throws(): void
+    {
+        $tx = new PlaidTransaction();
+
+        foreach ([
+            'null'           => null,
+            'empty string'   => '',
+            'invalid JSON'   => '[{"name":',
+            'a JSON object'  => '{"name":"Acme"}',
+            'a JSON string'  => '"Acme"',
+            'a JSON number'  => '42',
+            'a JSON literal' => 'true',
+        ] as $label => $raw) {
+            $tx->setRawAttributes(['counterparties' => $raw], true);
+            $this->assertSame([], $tx->counterpartyList(), "{$label} decodes to an empty list");
+        }
+
+        $tx->setRawAttributes(['counterparties' => '[{"name":"Acme","type":"merchant"},{"name":"Bolt"}]'], true);
+        $this->assertSame(
+            [['name' => 'Acme', 'type' => 'merchant'], ['name' => 'Bolt']],
+            $tx->counterpartyList()
+        );
+    }
+
+    #[Test]
+    public function an_account_credit_limit_is_fillable_and_reads_as_a_scale_four_string(): void
+    {
+        $account = new PlaidAccount();
+        $this->assertContains('credit_limit', $account->getFillable());
+
+        $account->setRawAttributes(['credit_limit' => 5000.5], true);
+        $this->assertSame('5000.5000', $account->credit_limit);
+
+        $account->setRawAttributes(['credit_limit' => '12000'], true);
+        $this->assertSame('12000.0000', $account->credit_limit);
+
+        $account->setRawAttributes(['credit_limit' => null], true);
+        $this->assertNull($account->credit_limit);
+    }
+
+    #[Test]
+    public function a_new_sync_state_defaults_the_backfill_marker_to_done(): void
+    {
+        $this->assertSame('done', (new PlaidItemSyncState())->detail_backfill);
+        $this->assertNull((new PlaidItemSyncState())->detail_backfill_started_at);
+    }
+
+    #[Test]
+    public function the_backfill_columns_are_fillable_hidden_and_cast(): void
+    {
+        $state = new PlaidItemSyncState();
+
+        foreach (['detail_backfill', 'detail_backfill_started_at'] as $column) {
+            $this->assertContains($column, $state->getFillable(), "{$column} fillable");
+            $this->assertContains($column, $state->getHidden(), "{$column} hidden");
+        }
+
+        $state->setRawAttributes([
+            'detail_backfill'            => 'running',
+            'detail_backfill_started_at' => '2026-12-05 08:00:00',
+        ], true);
+
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $state->detail_backfill_started_at);
+        $this->assertArrayNotHasKey('detail_backfill', $state->toArray());
+        $this->assertArrayNotHasKey('detail_backfill_started_at', $state->toArray());
+        $this->assertArrayNotHasKey('cursor', $state->toArray());
     }
 
     private function makeItemSecret(): PlaidItemSecret

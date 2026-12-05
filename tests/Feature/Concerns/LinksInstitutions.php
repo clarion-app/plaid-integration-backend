@@ -117,4 +117,19 @@ trait LinksInstitutions
 
         return $itemId;
     }
+
+    /**
+     * Put one link's sync-state row in the state the transaction detail
+     * migration leaves a link that already existed in: the migration adds
+     * `plaid_item_sync_states.detail_backfill` with the column default
+     * 'pending' and the started-at column as NULL, so every earlier row reads
+     * pending (DetailBackfillMigrationTest asserts that default on the real
+     * engine). The model default 'done' applies only to rows created after.
+     */
+    protected function markAsPredatingDetail(string $itemId): void
+    {
+        \Illuminate\Support\Facades\DB::table('plaid_item_sync_states')
+            ->where('plaid_item_id', $itemId)
+            ->update(['detail_backfill' => 'pending', 'detail_backfill_started_at' => null]);
+    }
 }

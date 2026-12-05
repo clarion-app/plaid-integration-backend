@@ -35,6 +35,7 @@ class PlaidAccount extends Model
         'currency_is_official',
         'current_balance',
         'available_balance',
+        'credit_limit',
         'balance_updated_at',
         'closed_at',
     ];
@@ -43,6 +44,7 @@ class PlaidAccount extends Model
         'currency_is_official' => 'boolean',
         'current_balance'      => PlainDecimalCast::class.':4',
         'available_balance'    => PlainDecimalCast::class.':4',
+        'credit_limit'         => PlainDecimalCast::class.':4',
         'balance_updated_at'   => 'datetime',
         'closed_at'            => 'datetime',
     ];

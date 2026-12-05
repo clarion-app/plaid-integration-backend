@@ -48,15 +48,20 @@ class PlaidItemSyncState extends Model
         'removal_requested_at',
         'removal_keep_data',
         'revoke_unconfirmed',
+        'detail_backfill',
+        'detail_backfill_started_at',
     ];
 
     protected $attributes = [
         'retry_count'        => 0,
         'revoke_unconfirmed' => false,
+        'detail_backfill'    => 'done',
     ];
 
     protected $hidden = [
         'cursor',
+        'detail_backfill',
+        'detail_backfill_started_at',
     ];
 
     protected $casts = [
@@ -72,6 +77,7 @@ class PlaidItemSyncState extends Model
         'removal_requested_at' => 'datetime',
         'removal_keep_data'    => 'boolean',
         'revoke_unconfirmed'   => 'boolean',
+        'detail_backfill_started_at' => 'datetime',
     ];
 
     protected function textBounds(): array

@@ -40,12 +40,44 @@ class PlaidTransaction extends Model
         'category_primary',
         'category_detailed',
         'pending',
+        'payment_channel',
+        'merchant_website',
+        'merchant_entity_id',
+        'category_confidence',
+        'transaction_datetime',
+        'authorized_datetime',
+        'check_number',
+        'account_owner',
+        'original_description',
+        'logo_url',
+        'category_icon_url',
+        'location_address',
+        'location_city',
+        'location_region',
+        'location_postal_code',
+        'location_country',
+        'location_store_number',
+        'location_lat',
+        'location_lon',
+        'payment_reference_number',
+        'payment_ppd_id',
+        'payment_payee',
+        'payment_payer',
+        'payment_by_order_of',
+        'payment_method',
+        'payment_processor',
+        'payment_reason',
+        'counterparties',
     ];
 
     protected $casts = [
         'amount'               => PlainDecimalCast::class.':4',
         'currency_is_official' => 'boolean',
         'pending'              => 'boolean',
+        'transaction_datetime' => 'immutable_datetime',
+        'authorized_datetime'  => 'immutable_datetime',
+        'location_lat'         => PlainDecimalCast::class.':6',
+        'location_lon'         => PlainDecimalCast::class.':6',
     ];
 
     protected function textBounds(): array
@@ -58,7 +90,48 @@ class PlaidTransaction extends Model
             'currency_code'          => 16,
             'category_primary'       => 128,
             'category_detailed'      => 128,
+            'payment_channel' => 16,
+            'merchant_website' => 255,
+            'merchant_entity_id' => 64,
+            'category_confidence' => 16,
+            'check_number' => 64,
+            'account_owner' => 255,
+            'original_description' => 512,
+            'logo_url' => 512,
+            'category_icon_url' => 512,
+            'location_address' => 255,
+            'location_city' => 128,
+            'location_region' => 128,
+            'location_postal_code' => 32,
+            'location_country' => 32,
+            'location_store_number' => 64,
+            'payment_reference_number' => 128,
+            'payment_ppd_id' => 128,
+            'payment_payee' => 255,
+            'payment_payer' => 255,
+            'payment_by_order_of' => 255,
+            'payment_method' => 64,
+            'payment_processor' => 128,
+            'payment_reason' => 255,
         ];
+    }
+
+    /**
+     * The stored counterparties as a list. Total: null, invalid JSON, an
+     * object or a scalar all give [] (the column is a JSON string, not cast).
+     *
+     * @return list<array>
+     */
+    public function counterpartyList(): array
+    {
+        $raw = $this->getAttribute('counterparties');
+        if (!is_string($raw) || $raw === '') {
+            return [];
+        }
+
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) && array_is_list($decoded) ? $decoded : [];
     }
 
     public function account(): BelongsTo

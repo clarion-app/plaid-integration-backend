@@ -130,8 +130,9 @@ final class PlaidResponses
         ?string $authorizedDate = null,
         ?string $categoryPrimary = 'FOOD_AND_DRINK',
         ?string $categoryDetailed = 'FOOD_AND_DRINK_COFFEE',
+        array $detail = [],
     ): array {
-        return [
+        $entry = [
             'transaction_id'           => $transactionId,
             'account_id'               => $accountId,
             'amount'                   => $amount,
@@ -163,6 +164,74 @@ final class PlaidResponses
                 'confidence_level' => 'VERY_HIGH',
             ],
         ];
+
+        // Plaid-shaped detail keys (website, location, payment_meta, ...) replace
+        // the matching entry keys; with none given the entry is the spec 137 shape.
+        return array_replace($entry, $detail);
+    }
+
+    /**
+     * One Plaid-shaped detail block with every value present, for
+     * transaction(..., detail: ...). The logo URLs are sentinels: they are
+     * stored but must never appear in an API response or an assistant answer.
+     */
+    public static function fullDetail(): array
+    {
+        return [
+            'payment_channel'           => 'online',
+            'website'                   => 'fixturecoffee.example',
+            'merchant_entity_id'        => 'eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd',
+            'personal_finance_category' => [
+                'primary'          => 'FOOD_AND_DRINK',
+                'detailed'         => 'FOOD_AND_DRINK_COFFEE',
+                'confidence_level' => 'HIGH',
+            ],
+            'datetime'                  => '2026-12-01T10:15:30Z',
+            'authorized_datetime'       => '2026-12-01T09:00:00Z',
+            'check_number'              => '1042',
+            'account_owner'             => 'Pat Example',
+            'original_description'      => 'FIXTURE COFFEE #12 SEATTLE WA 4521',
+            'logo_url'                  => 'https://plaid-merchant-logos.plaid.com/fixture_coffee_1.png',
+            'personal_finance_category_icon_url' => 'https://plaid-category-icons.plaid.com/PFC_FOOD_AND_DRINK.png',
+            'location'                  => [
+                'address'      => '12 Pike Street',
+                'city'         => 'Seattle',
+                'region'       => 'WA',
+                'postal_code'  => '98101',
+                'country'      => 'US',
+                'lat'          => 47.608013,
+                'lon'          => -122.335167,
+                'store_number' => '12',
+            ],
+            'payment_meta'              => [
+                'reference_number'  => 'REF-0001',
+                'ppd_id'            => 'PPD-0001',
+                'payee'             => 'Fixture Coffee Ltd',
+                'payer'             => 'Pat Example',
+                'by_order_of'       => 'Pat Example Trust',
+                'payment_method'    => 'ACH',
+                'payment_processor' => 'Fixture Processor',
+                'reason'            => 'Morning coffee',
+            ],
+            'counterparties'            => [
+                [
+                    'name'             => 'Fixture Coffee',
+                    'type'             => 'merchant',
+                    'website'          => 'fixturecoffee.example',
+                    'logo_url'         => 'https://plaid-merchant-logos.plaid.com/fixture_coffee_2.png',
+                    'entity_id'        => 'eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd',
+                    'confidence_level' => 'VERY_HIGH',
+                ],
+                [
+                    'name'             => 'Fixture Pay',
+                    'type'             => 'payment_app',
+                    'website'          => 'fixturepay.example',
+                    'logo_url'         => 'https://plaid-merchant-logos.plaid.com/fixture_pay_1.png',
+                    'entity_id'        => null,
+                    'confidence_level' => 'MEDIUM',
+                ],
+            ],
+        ];
     }
 
     /** One account object as /accounts/get (and /transactions/sync) return it. */
@@ -177,13 +246,14 @@ final class PlaidResponses
         ?string $isoCurrencyCode = 'USD',
         ?string $unofficialCurrencyCode = null,
         ?string $officialName = null,
+        ?string $limit = null,
     ): array {
         return [
             'account_id'    => $accountId,
             'balances'      => [
                 'available'                => $available,
                 'current'                  => $current,
-                'limit'                    => null,
+                'limit'                    => $limit,
                 'iso_currency_code'        => $isoCurrencyCode,
                 'unofficial_currency_code' => $unofficialCurrencyCode,
             ],

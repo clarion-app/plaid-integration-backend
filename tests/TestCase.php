@@ -24,7 +24,8 @@ use Tests\Support\ScriptedPlaidTransport;
  *
  * No migration is ever run here. Every table is declared by hand;
  * declarePlaidTables() must stay identical, column for column, to
- * database/migrations/2026_12_04_000001_create_plaid_tables.php (T081 (e)).
+ * database/migrations/2026_12_04_000001_create_plaid_tables.php plus
+ * database/migrations/2026_12_05_000001_add_transaction_detail.php.
  */
 abstract class TestCase extends BaseTestCase
 {
@@ -189,7 +190,8 @@ abstract class TestCase extends BaseTestCase
 
     /**
      * The six package tables, exactly per data-model.md. Keep identical to the
-     * package migration (T020); T081 diffs the two column for column.
+     * two package migrations (create_plaid_tables and add_transaction_detail),
+     * columns, indexes and defaults.
      */
     protected function declarePlaidTables(): void
     {
@@ -253,6 +255,8 @@ abstract class TestCase extends BaseTestCase
             $table->timestamp('removal_requested_at')->nullable();
             $table->boolean('removal_keep_data')->nullable();
             $table->boolean('revoke_unconfirmed')->default(false);
+            $table->string('detail_backfill', 16)->default('pending');
+            $table->timestamp('detail_backfill_started_at')->nullable();
             $table->timestamps();
             $table->softDeletes();
         });
@@ -273,6 +277,7 @@ abstract class TestCase extends BaseTestCase
             $table->decimal('available_balance', 19, 4)->nullable();
             $table->timestamp('balance_updated_at')->nullable();
             $table->timestamp('closed_at')->nullable();
+            $table->decimal('credit_limit', 19, 4)->nullable();
             $table->timestamps();
             $table->softDeletes();
 
@@ -295,12 +300,41 @@ abstract class TestCase extends BaseTestCase
             $table->string('category_primary', 128)->nullable();
             $table->string('category_detailed', 128)->nullable();
             $table->boolean('pending');
+            $table->string('payment_channel', 16)->nullable();
+            $table->string('merchant_website', 255)->nullable();
+            $table->string('merchant_entity_id', 64)->nullable();
+            $table->string('category_confidence', 16)->nullable();
+            $table->dateTime('transaction_datetime')->nullable();
+            $table->dateTime('authorized_datetime')->nullable();
+            $table->string('check_number', 64)->nullable();
+            $table->string('account_owner', 255)->nullable();
+            $table->string('original_description', 512)->nullable();
+            $table->string('logo_url', 512)->nullable();
+            $table->string('category_icon_url', 512)->nullable();
+            $table->string('location_address', 255)->nullable();
+            $table->string('location_city', 128)->nullable();
+            $table->string('location_region', 128)->nullable();
+            $table->string('location_postal_code', 32)->nullable();
+            $table->string('location_country', 32)->nullable();
+            $table->string('location_store_number', 64)->nullable();
+            $table->decimal('location_lat', 9, 6)->nullable();
+            $table->decimal('location_lon', 10, 6)->nullable();
+            $table->string('payment_reference_number', 128)->nullable();
+            $table->string('payment_ppd_id', 128)->nullable();
+            $table->string('payment_payee', 255)->nullable();
+            $table->string('payment_payer', 255)->nullable();
+            $table->string('payment_by_order_of', 255)->nullable();
+            $table->string('payment_method', 64)->nullable();
+            $table->string('payment_processor', 128)->nullable();
+            $table->string('payment_reason', 255)->nullable();
+            $table->mediumText('counterparties')->nullable();
             $table->timestamps();
             $table->softDeletes();
 
             $table->unique(['user_id', 'plaid_transaction_id']);
             $table->index(['user_id', 'date']);
             $table->index(['plaid_account_id', 'date']);
+            $table->index(['user_id', 'payment_channel', 'date'], 'plaid_transactions_user_channel_date_index');
         });
     }
 
