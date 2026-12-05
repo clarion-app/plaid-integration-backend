@@ -88,6 +88,40 @@ class HealthScheduleTest extends TestCase
         $provider->boot();
     }
 
+    /** @return array<string, array{0: string, 1: mixed}> */
+    public static function badLogoSettings(): array
+    {
+        return [
+            'logo_fetch_seconds above ten'                    => ['logo_fetch_seconds', 11],
+            'logo_fetch_seconds of zero'                      => ['logo_fetch_seconds', 0],
+            'logo_connect_seconds above logo_fetch_seconds'   => ['logo_connect_seconds', 11],
+            'logo_job_timeout not above fetch plus five'      => ['logo_job_timeout', 15],
+            'logo_job_timeout of the installer worker timeout' => ['logo_job_timeout', 60],
+            'logo_max_bytes above 262144'                     => ['logo_max_bytes', 262145],
+            'logo_max_dimension above 1024'                   => ['logo_max_dimension', 1025],
+            'logo_max_redirects above five'                   => ['logo_max_redirects', 6],
+            'logo_max_attempts above five'                    => ['logo_max_attempts', 6],
+            'logo_retry_hours below six'                      => ['logo_retry_hours', 5],
+            'logo_storage_bytes above 200 MiB'                => ['logo_storage_bytes', 209715201],
+            'logo_institution_reserve_bytes too large'        => ['logo_institution_reserve_bytes', 209453056],
+            'logo_discovery_batch of zero'                    => ['logo_discovery_batch', 0],
+            'logo_tombstone_days of zero'                     => ['logo_tombstone_days', 0],
+        ];
+    }
+
+    #[DataProvider('badLogoSettings')]
+    #[Test]
+    public function booting_with_a_logo_setting_outside_its_bounds_throws_and_names_the_key(string $key, mixed $value): void
+    {
+        config(['plaid-integration.'.$key => $value]);
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage($key);
+
+        $provider->boot();
+    }
+
     #[Test]
     public function the_defaults_boot(): void
     {
@@ -99,6 +133,22 @@ class HealthScheduleTest extends TestCase
         $this->assertSame(24, config('plaid-integration.institution_check_hours'));
         $this->assertSame(45, config('plaid-integration.health_run_seconds'));
         $this->assertSame(13, config('plaid-integration.consent_awaiting_check_hours'));
+
+        // Spec 141 (data-model §6): the logo settings and their defaults.
+        $this->assertSame(config('plaid-integration.queue'), config('plaid-integration.logo_queue'));
+        $this->assertSame(10, config('plaid-integration.logo_fetch_seconds'));
+        $this->assertSame(5, config('plaid-integration.logo_connect_seconds'));
+        $this->assertSame(30, config('plaid-integration.logo_job_timeout'));
+        $this->assertSame(262144, config('plaid-integration.logo_max_bytes'));
+        $this->assertSame(1024, config('plaid-integration.logo_max_dimension'));
+        $this->assertSame(3, config('plaid-integration.logo_max_redirects'));
+        $this->assertSame(5, config('plaid-integration.logo_max_attempts'));
+        $this->assertSame(6, config('plaid-integration.logo_retry_hours'));
+        $this->assertSame(209715200, config('plaid-integration.logo_storage_bytes'));
+        $this->assertSame(16777216, config('plaid-integration.logo_institution_reserve_bytes'));
+        $this->assertSame(500, config('plaid-integration.logo_discovery_batch'));
+        $this->assertSame(90, config('plaid-integration.logo_tombstone_days'));
+        $this->assertSame(5, config('plaid-integration.logo_tend_mutex_minutes'));
     }
 
     #[Test]

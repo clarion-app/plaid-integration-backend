@@ -114,4 +114,28 @@ class DeterministicIdTest extends TestCase
         $this->assertNotSame($institution, DeterministicId::account(self::USER_A, 'same-plaid-id'));
         $this->assertNotSame($institution, DeterministicId::transaction(self::USER_A, 'same-plaid-id'));
     }
+    #[Test]
+    public function an_institution_logo_id_is_a_stable_v5_uuid_under_the_logo_namespace(): void
+    {
+        $id = DeterministicId::institutionLogo(self::USER_A, 'ins_logo_1');
+
+        $this->assertTrue(Uuid::isValid($id), "'{$id}' is not a UUID");
+        $this->assertSame(5, Uuid::fromString($id)->getFields()->getVersion());
+        $this->assertSame($id, DeterministicId::institutionLogo(self::USER_A, 'ins_logo_1'));
+        $this->assertSame(
+            Uuid::uuid5('5f1b7a8e-3c2d-4e6f-9a1b-141000000001', self::USER_A.':ins_logo_1')->toString(),
+            $id,
+            'namespace 5f1b7a8e-3c2d-4e6f-9a1b-141000000001, name "{user}:{institution}"'
+        );
+    }
+
+    #[Test]
+    public function an_institution_logo_id_differs_per_user_per_institution_and_from_the_institution_id(): void
+    {
+        $base = DeterministicId::institutionLogo(self::USER_A, 'ins_logo_1');
+
+        $this->assertNotSame($base, DeterministicId::institutionLogo(self::USER_B, 'ins_logo_1'));
+        $this->assertNotSame($base, DeterministicId::institutionLogo(self::USER_A, 'ins_logo_2'));
+        $this->assertNotSame($base, DeterministicId::institution(self::USER_A, 'ins_logo_1'), 'a logo row never shares an id with its institution row');
+    }
 }

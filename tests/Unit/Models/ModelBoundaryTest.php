@@ -7,6 +7,9 @@ use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
+use ClarionApp\PlaidIntegration\Models\PlaidInstitutionLogo;
+use ClarionApp\PlaidIntegration\Models\PlaidLogoImage;
+use ClarionApp\PlaidIntegration\Models\PlaidMerchantLogo;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitutionPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
@@ -511,6 +514,97 @@ class ModelBoundaryTest extends TestCase
         ])->save();
 
         return $secret->fresh();
+    }
+
+    #[Test]
+    public function the_merchant_logo_and_image_models_are_unbridged_uuid_keyed_and_never_soft_deleted(): void
+    {
+        foreach ([PlaidMerchantLogo::class, PlaidLogoImage::class] as $model) {
+            $uses = class_uses_recursive($model);
+            $this->assertNotContains(EloquentMultiChainBridge::class, $uses, "{$model} is per-node bookkeeping and never bridged (FR-018)");
+            $this->assertNotContains(SoftDeletes::class, $uses, "{$model} has no soft deletes");
+            $this->assertContains(HasUuids::class, $uses, "{$model} has a UUID key");
+        }
+
+        $this->assertSame('plaid_merchant_logos', (new PlaidMerchantLogo())->getTable());
+        $this->assertSame('plaid_logo_images', (new PlaidLogoImage())->getTable());
+        $this->assertNull($this->streamOf(new PlaidMerchantLogo()));
+        $this->assertNull($this->streamOf(new PlaidLogoImage()));
+        $this->assertContains(CutsPlaidText::class, class_uses_recursive(PlaidMerchantLogo::class));
+    }
+
+    #[Test]
+    public function the_institution_logo_model_is_bridged_uuid_keyed_and_soft_deleted(): void
+    {
+        $uses = class_uses_recursive(PlaidInstitutionLogo::class);
+
+        $this->assertContains(EloquentMultiChainBridge::class, $uses, 'institution logos replicate to peers');
+        $this->assertContains(HasUuids::class, $uses);
+        $this->assertContains(SoftDeletes::class, $uses);
+        $this->assertContains(CutsPlaidText::class, $uses);
+        $this->assertSame('plaid_institution_logos', (new PlaidInstitutionLogo())->getTable());
+        $this->assertSame('plaid_institution_logos', $this->streamOf(new PlaidInstitutionLogo()));
+        $this->assertTrue((new PlaidInstitutionLogo())->usesTimestamps());
+    }
+
+    #[Test]
+    public function the_image_data_is_hidden_from_every_serialisation(): void
+    {
+        $image = new PlaidLogoImage();
+        $image->forceFill([
+            'content_sha256' => str_repeat('a', 64),
+            'format'         => 'png',
+            'width'          => 8,
+            'height'         => 8,
+            'byte_size'      => 24,
+            'data'           => 'RAW-BYTES-SENTINEL-141',
+        ]);
+
+        $this->assertContains('data', $image->getHidden());
+        $this->assertArrayNotHasKey('data', $image->toArray());
+        $this->assertStringNotContainsString('RAW-BYTES-SENTINEL-141', $image->toJson());
+        $this->assertSame('RAW-BYTES-SENTINEL-141', $image->data, 'still readable through the model');
+    }
+
+    #[Test]
+    public function the_logo_models_cut_text_at_the_data_model_bounds_and_never_cut_an_address(): void
+    {
+        $bound = fn (string $class) => (new \ReflectionMethod($class, 'textBounds'))->invoke(new $class());
+
+        $merchant = $bound(PlaidMerchantLogo::class);
+        $this->assertSame(['failure' => 32, 'status' => 16], array_intersect_key($merchant, ['failure' => 1, 'status' => 1]));
+        $this->assertArrayNotHasKey('url', $merchant, 'a cut address is a different address (data-model §1)');
+
+        $this->assertSame(['format' => 8], array_intersect_key($bound(PlaidLogoImage::class), ['format' => 1]));
+        $this->assertSame(
+            ['institution_id' => 64, 'format' => 8],
+            array_intersect_key($bound(PlaidInstitutionLogo::class), ['institution_id' => 1, 'format' => 1])
+        );
+
+        $logo = new PlaidMerchantLogo();
+        $logo->failure = str_repeat('f', 40);
+        $logo->url = 'https://logos.example/'.str_repeat('p', 400);
+        $this->assertSame(32, strlen($logo->failure));
+        $this->assertSame(422, strlen($logo->url), 'the address is stored whole');
+    }
+
+    #[Test]
+    public function the_logo_models_fill_exactly_the_data_model_columns(): void
+    {
+        $fillable = fn (object $model) => array_values(array_diff($model->getFillable(), ['id']));
+
+        $this->assertEqualsCanonicalizing(
+            ['url', 'status', 'attempts', 'next_attempt_at', 'claim_token', 'last_attempt_at', 'failure', 'http_status', 'image_id', 'stored_at'],
+            $fillable(new PlaidMerchantLogo())
+        );
+        $this->assertEqualsCanonicalizing(
+            ['content_sha256', 'format', 'width', 'height', 'byte_size', 'data'],
+            $fillable(new PlaidLogoImage())
+        );
+        $this->assertEqualsCanonicalizing(
+            ['user_id', 'institution_id', 'served_id', 'content_sha256', 'format', 'width', 'height', 'byte_size', 'data'],
+            $fillable(new PlaidInstitutionLogo())
+        );
     }
 
     private function streamOf(object $model): ?string
