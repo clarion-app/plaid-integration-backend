@@ -159,6 +159,19 @@ trait LinksInstitutions
         \Illuminate\Support\Facades\DB::table('plaid_item_health_polls')->where('plaid_item_id', $itemId)->delete();
     }
 
+    /**
+     * Put every link and transaction in the state they have before the logo
+     * feature: no merchant logo row, no stored picture and no institution
+     * logo row. The transactions' `logo_url` and the institutions are left as
+     * specs 137, 139 and 140 made them.
+     */
+    protected function predateLogos(): void
+    {
+        foreach (['plaid_merchant_logos', 'plaid_logo_images', 'plaid_institution_logos'] as $table) {
+            \Illuminate\Support\Facades\DB::table($table)->delete();
+        }
+    }
+
     /** Run `plaid:check-health` through Artisan and return its exit code. */
     protected function runHealthCheck(): int
     {
