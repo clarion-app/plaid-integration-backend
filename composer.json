@@ -16,6 +16,7 @@
     ],
     "require": {
         "ext-bcmath": "*",
+        "ext-gd": "*",
         "clarion-app/eloquent-multichain-bridge": "dev-main",
         "clarion-app/backend": "dev-main",
         "guzzlehttp/guzzle": "^7"

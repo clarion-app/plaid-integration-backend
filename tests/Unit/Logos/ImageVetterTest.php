@@ -221,12 +221,18 @@ class ImageVetterTest extends TestCase
     }
 
     #[Test]
-    public function html_is_refused_as_not_an_image_or_an_unsupported_format(): void
+    public function html_is_an_unsupported_format(): void
     {
-        $result = $this->vetter()->vet('<!DOCTYPE html><html><body><script>alert(1)</script></body></html>');
+        $this->assertRefusedAs(
+            $this->vetter()->vet('<!DOCTYPE html><html><body><script>alert(1)</script></body></html>'),
+            'unsupported_format',
+        );
+    }
 
-        $this->assertInstanceOf(LogoFailure::class, $result);
-        $this->assertContains($result->code, ['not_an_image', 'unsupported_format'], "got {$result->code}");
+    #[Test]
+    public function bytes_with_no_image_signature_at_all_are_not_an_image(): void
+    {
+        $this->assertRefusedAs($this->vetter()->vet('just some text, no signature'), 'not_an_image');
     }
 
     #[Test]

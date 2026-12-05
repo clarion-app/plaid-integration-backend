@@ -191,8 +191,8 @@ abstract class TestCase extends BaseTestCase
 
     /**
      * The package tables, exactly per data-model.md. Keep identical to the
-     * three package migrations (create_plaid_tables, add_transaction_detail
-     * and add_connection_health), columns, indexes and defaults.
+     * four package migrations (create_plaid_tables, add_transaction_detail,
+     * add_connection_health and add_local_logos), columns, indexes and defaults.
      */
     protected function declarePlaidTables(): void
     {
@@ -244,6 +244,54 @@ abstract class TestCase extends BaseTestCase
             $table->softDeletes();
 
             $table->unique(['user_id', 'institution_id']);
+        });
+
+        Schema::create('plaid_merchant_logos', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->string('url', 512);
+            $table->string('status', 16);
+            $table->unsignedTinyInteger('attempts')->default(0);
+            $table->dateTime('next_attempt_at')->nullable();
+            $table->char('claim_token', 36)->nullable();
+            $table->dateTime('last_attempt_at')->nullable();
+            $table->string('failure', 32)->nullable();
+            $table->unsignedSmallInteger('http_status')->nullable();
+            $table->uuid('image_id')->nullable();
+            $table->dateTime('stored_at')->nullable();
+            $table->timestamps();
+
+            $table->unique('url');
+            $table->index(['status', 'next_attempt_at']);
+            $table->index('image_id');
+        });
+
+        Schema::create('plaid_logo_images', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->char('content_sha256', 64)->unique();
+            $table->string('format', 8);
+            $table->unsignedSmallInteger('width');
+            $table->unsignedSmallInteger('height');
+            $table->unsignedInteger('byte_size');
+            $table->binary('data');
+            $table->timestamps();
+        });
+
+        Schema::create('plaid_institution_logos', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id')->index();
+            $table->string('institution_id', 64);
+            $table->uuid('served_id');
+            $table->char('content_sha256', 64);
+            $table->string('format', 8);
+            $table->unsignedSmallInteger('width');
+            $table->unsignedSmallInteger('height');
+            $table->unsignedInteger('byte_size');
+            $table->mediumText('data');
+            $table->timestamps();
+            $table->softDeletes();
+
+            $table->unique(['user_id', 'institution_id']);
+            $table->unique('served_id');
         });
 
         Schema::create('plaid_item_health_polls', function (Blueprint $table) {
@@ -385,6 +433,7 @@ abstract class TestCase extends BaseTestCase
             $table->index(['user_id', 'date']);
             $table->index(['plaid_account_id', 'date']);
             $table->index(['user_id', 'payment_channel', 'date'], 'plaid_transactions_user_channel_date_index');
+            $table->index('logo_url', 'plaid_transactions_logo_url_index');
         });
     }
 

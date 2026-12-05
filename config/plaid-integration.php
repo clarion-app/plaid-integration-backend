@@ -79,4 +79,36 @@ return [
 
     // Queue the package's jobs run on.
     'queue' => env('PLAID_QUEUE', 'default'),
+
+    // Local logos (spec 141). Queue the logo fetch jobs run on.
+    'logo_queue' => env('PLAID_LOGO_QUEUE', env('PLAID_QUEUE', 'default')),
+
+    // Whole-fetch deadline and connect timeout of one logo download, seconds.
+    'logo_fetch_seconds' => 10,
+    'logo_connect_seconds' => 5,
+
+    // Hard stop of one logo fetch job, seconds.
+    'logo_job_timeout' => 30,
+
+    // Largest accepted logo (bytes) and side (pixels), before and after re-encoding.
+    'logo_max_bytes' => 262144,
+    'logo_max_dimension' => 1024,
+
+    // Redirects followed by hand per fetch.
+    'logo_max_redirects' => 3,
+
+    // Counted attempts per logo address, and hours between attempts.
+    'logo_max_attempts' => 5,
+    'logo_retry_hours' => 6,
+
+    // Bytes of stored logos in total, and the part of it kept for institution logos.
+    'logo_storage_bytes' => 209715200,
+    'logo_institution_reserve_bytes' => 16777216,
+
+    // Addresses discovered per plaid:tend-logos run, and days a refused address is remembered.
+    'logo_discovery_batch' => 500,
+    'logo_tombstone_days' => 90,
+
+    // Expiry of the tend command's withoutOverlapping mutex, minutes.
+    'logo_tend_mutex_minutes' => 5,
 ];

@@ -28,6 +28,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
 
         $this->assertLockOutlivesJob();
         $this->assertHealthSettings();
+        $this->assertLogoSettings();
 
         $this->publishes([
             __DIR__.'/../config/plaid-integration.php' => config_path('plaid-integration.php'),
@@ -131,6 +132,44 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             (int) config('plaid-integration.institution_check_hours', 24) < 24 => ['institution_check_hours', 'at least 24'],
             (int) config('plaid-integration.health_run_seconds', 45) >= 300 => ['health_run_seconds', 'under 300 (the run repeats every five minutes)'],
             $awaitingHours <= $checkHours => ['consent_awaiting_check_hours', 'more than health_check_hours'],
+            default => null,
+        };
+
+        if ($problem !== null) {
+            throw new RuntimeException(sprintf('plaid-integration.%s must be %s.', $problem[0], $problem[1]));
+        }
+    }
+
+    /**
+     * The logo limits keep every download inside the spec's bounds (FR-009 to
+     * FR-011, FR-016); a value outside them would quietly break them.
+     */
+    private function assertLogoSettings(): void
+    {
+        $fetch = (int) config('plaid-integration.logo_fetch_seconds');
+        $storage = (int) config('plaid-integration.logo_storage_bytes');
+        $maxBytes = (int) config('plaid-integration.logo_max_bytes');
+
+        $problem = match (true) {
+            $fetch < 1 || $fetch > 10 => ['logo_fetch_seconds', 'from 1 to 10'],
+            (int) config('plaid-integration.logo_connect_seconds') < 1
+                || (int) config('plaid-integration.logo_connect_seconds') > $fetch => ['logo_connect_seconds', 'from 1 to logo_fetch_seconds'],
+            (int) config('plaid-integration.logo_job_timeout') <= $fetch + 5
+                || (int) config('plaid-integration.logo_job_timeout') >= 60 => ['logo_job_timeout', 'above logo_fetch_seconds + 5 and under 60 (the worker timeout)'],
+            $maxBytes < 1 || $maxBytes > 262144 => ['logo_max_bytes', 'from 1 to 262144'],
+            (int) config('plaid-integration.logo_max_dimension') < 1
+                || (int) config('plaid-integration.logo_max_dimension') > 1024 => ['logo_max_dimension', 'from 1 to 1024'],
+            (int) config('plaid-integration.logo_max_redirects') < 0
+                || (int) config('plaid-integration.logo_max_redirects') > 5 => ['logo_max_redirects', 'from 0 to 5'],
+            (int) config('plaid-integration.logo_max_attempts') < 1
+                || (int) config('plaid-integration.logo_max_attempts') > 5 => ['logo_max_attempts', 'from 1 to 5'],
+            (int) config('plaid-integration.logo_retry_hours') < 6 => ['logo_retry_hours', 'at least 6'],
+            $storage < 1 || $storage > 209715200 => ['logo_storage_bytes', 'from 1 to 209715200'],
+            (int) config('plaid-integration.logo_institution_reserve_bytes') < 0
+                || (int) config('plaid-integration.logo_institution_reserve_bytes') >= $storage - $maxBytes => ['logo_institution_reserve_bytes', 'under logo_storage_bytes - logo_max_bytes'],
+            (int) config('plaid-integration.logo_discovery_batch') < 1 => ['logo_discovery_batch', 'at least 1'],
+            (int) config('plaid-integration.logo_tombstone_days') < 1 => ['logo_tombstone_days', 'at least 1'],
+            (int) config('plaid-integration.logo_tend_mutex_minutes') < 1 => ['logo_tend_mutex_minutes', 'at least 1'],
             default => null,
         };
 

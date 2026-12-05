@@ -18,6 +18,7 @@ final class DeterministicId
     public const TRANSACTION_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-137000000001';
     public const ACCOUNT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-137000000002';
     public const INSTITUTION_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-140000000001';
+    public const INSTITUTION_LOGO_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-141000000001';
 
     public static function transaction(string $userId, string $plaidTransactionId): string
     {
@@ -27,6 +28,11 @@ final class DeterministicId
     public static function institution(string $userId, string $institutionId): string
     {
         return Uuid::uuid5(self::INSTITUTION_NAMESPACE, $userId.':'.$institutionId)->toString();
+    }
+
+    public static function institutionLogo(string $userId, string $institutionId): string
+    {
+        return Uuid::uuid5(self::INSTITUTION_LOGO_NAMESPACE, $userId.':'.$institutionId)->toString();
     }
 
     public static function account(string $userId, string $plaidAccountId): string
