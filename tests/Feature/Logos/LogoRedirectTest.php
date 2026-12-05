@@ -69,6 +69,23 @@ class LogoRedirectTest extends TestCase
     }
 
     #[Test]
+    public function the_http_client_never_follows_a_redirect_itself_on_any_hop(): void
+    {
+        $this->redirect('/r1', $this->cdn->url('/r2'));
+        $this->redirect('/r2', $this->cdn->url('/final.png'));
+        $this->cdn->script('/final.png', ['mode' => 'png']);
+
+        $this->syncAddresses([$this->cdn->url('/r1')]);
+        $this->runLogoWork(4);
+
+        $calls = $this->logoHttp->calls;
+        $this->assertCount(3, $calls, 'one request per hop');
+        foreach ($calls as $hop => $call) {
+            $this->assertFalse($call['options']['allow_redirects'] ?? null, 'hop '.($hop + 1).': the client is told not to follow redirects, so every hop passes the address policy');
+        }
+    }
+
+    #[Test]
     public function a_three_hop_chain_to_a_public_png_is_stored(): void
     {
         $this->redirect('/c1', $this->cdn->url('/c2'));

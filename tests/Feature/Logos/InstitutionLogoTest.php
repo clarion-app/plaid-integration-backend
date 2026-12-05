@@ -204,6 +204,11 @@ class InstitutionLogoTest extends TestCase
         $this->assertEquals($before, $this->logoRows(), 'no write: not even updated_at moved');
         $this->assertSame([], $bridge->payloadsFor('plaid_institution_logos'), 'no publish');
         $this->assertNotSame([], $bridge->payloadsFor('plaid_institutions'), 'the institution itself still publishes');
+        $this->assertStringNotContainsString(
+            (string) $before[0]['data'],
+            json_encode($bridge->payloadsFor('plaid_institutions'), JSON_UNESCAPED_SLASHES),
+            'the picture never rides along on the published institution'
+        );
     }
 
     #[Test]

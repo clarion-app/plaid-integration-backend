@@ -186,7 +186,7 @@ function serve($connection, int $parent): void
             break;
 
         case 'polyglot':
-            respond($connection, 200, 'image/png', image('png').'<html><script>alert(1)</script></html>');
+            respond($connection, 200, (string) ($behaviour['content_type'] ?? 'image/png'), image('png').'<html><script>alert(1)</script></html>');
             break;
 
         case 'big_dimensions':

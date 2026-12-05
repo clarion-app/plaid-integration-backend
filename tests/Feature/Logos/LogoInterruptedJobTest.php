@@ -142,6 +142,32 @@ class LogoInterruptedJobTest extends TestCase
     }
 
     #[Test]
+    public function stale_job_cannot_record_a_failure_over_another_claim(): void
+    {
+        $url = $this->cdn->url('/stale-fail.png');
+        $this->cdn->script('/stale-fail.png', ['mode' => 'status', 'status' => 429]);
+        $this->syncAddresses([$url]);
+        $foreign = (string) Str::uuid();
+
+        $this->logoResolver->beforeAnswering(function (string $host) use ($foreign) {
+            DB::table('plaid_merchant_logos')->update(['claim_token' => $foreign]);
+        });
+
+        $this->travel(1)->minutes();
+        $this->tend();
+        $this->assertSame(['FetchMerchantLogoJob'], $this->queuedJobNames(), 'tend queued the logo job');
+        $this->workQueueOnce();
+
+        $this->assertSame(1, $this->cdn->requestCount('/stale-fail.png'), 'premise: the job did fetch and got its failure');
+        $row = $this->rowOf($url);
+        $this->assertSame($foreign, $row->claim_token, 'the stale job did not write its failure');
+        $this->assertSame('pending', $row->status, 'the other claim\'s row is untouched');
+        $this->assertNull($row->failure);
+        $this->assertNull($row->http_status);
+        $this->assertNoFailedJobs();
+    }
+
+    #[Test]
     public function an_unexpected_throwable_is_recorded_as_interrupted_and_never_reaches_failed_jobs(): void
     {
         $url = $this->cdn->url('/boom.png');
