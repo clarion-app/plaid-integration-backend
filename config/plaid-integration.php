@@ -7,7 +7,7 @@
 return [
     // A link is due for a scheduled download when its last success is older
     // than this (research R2).
-    'sync_interval_hours' => (int) env('PLAID_SYNC_INTERVAL_HOURS', 6),
+    'sync_interval_hours' => (int) env('PLAID_SYNC_INTERVAL_HOURS', 1),
 
     // /transactions/sync `count` per page (Plaid's maximum is 500).
     'page_size' => (int) env('PLAID_PAGE_SIZE', 500),

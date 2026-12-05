@@ -182,6 +182,10 @@ class TransientFailureTest extends TestCase
     #[Test]
     public function retries_follow_the_ladder_only_through_the_sweep_and_then_fall_back_to_the_interval(): void
     {
+        // The hand-off from the ladder back to the interval is only observable when the
+        // interval outlasts the whole ladder (1+5+15+60 min). With the hourly default the
+        // interval has already passed when the ladder ends, so pin a longer one here.
+        config(['plaid-integration.sync_interval_hours' => 6]);
         $this->failWith(['mode' => 'html_502']);
         $this->requestSync($this->itemId);
 

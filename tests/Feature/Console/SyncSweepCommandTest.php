@@ -91,7 +91,7 @@ class SyncSweepCommandTest extends TestCase
         $now = Carbon::now();
 
         // stale: last success older than the interval, nothing scheduled → due.
-        $this->setState($ids['fresh'], ['last_success_at' => $now->copy()->subHour()]);
+        $this->setState($ids['fresh'], ['last_success_at' => $now->copy()->subMinutes(intdiv($interval * 60, 2))]);
         $this->setState($ids['retry_due'], ['status' => 'failed', 'last_success_at' => $now->copy()->subHour(), 'next_retry_at' => $now->copy()->subMinute()]);
         // A scheduled retry decides on its own: not due yet, even though the last success is old.
         $this->setState($ids['retry_later'], ['status' => 'failed', 'next_retry_at' => $now->copy()->addMinutes(5)]);
