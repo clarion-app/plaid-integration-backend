@@ -90,6 +90,21 @@ class ScriptedPlaidTransport
         return $this;
     }
 
+    /**
+     * Path-routed mode: answer every request to $path that has no response
+     * queued by route() with $answer, however many requests there are. Used
+     * by simulations that make more calls than a script can list.
+     *
+     * @param callable(RequestInterface, array): (array|Throwable) $answer
+     */
+    public function routeAlways(string $path, callable $answer): self
+    {
+        $this->ensureRouting();
+        $this->always[$path] = $answer;
+
+        return $this;
+    }
+
     /** Responses still queued for $path in path-routed mode. */
     public function remainingFor(string $path): int
     {
@@ -104,6 +119,9 @@ class ScriptedPlaidTransport
 
     /** @var array<string, list<mixed>> */
     private array $byPath = [];
+
+    /** @var array<string, callable> */
+    private array $always = [];
 
     /** @var list<string> */
     private array $unscripted = [];
@@ -123,7 +141,13 @@ class ScriptedPlaidTransport
 
     private function answer(RequestInterface $request, array $options): mixed
     {
+        // Keep the handler's queue from running dry on a long simulation.
+        $this->mock->append(fn (RequestInterface $next, array $nextOptions) => $this->answer($next, $nextOptions));
+
         $path = $request->getUri()->getPath();
+        if (($this->byPath[$path] ?? []) === [] && isset($this->always[$path])) {
+            $this->byPath[$path] = [$this->always[$path]];
+        }
         if (($this->byPath[$path] ?? []) === []) {
             $this->unscripted[] = $path;
 

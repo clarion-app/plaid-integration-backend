@@ -5,7 +5,7 @@ namespace Tests\Feature\Bridge;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Facades\Artisan;
 use PHPUnit\Framework\Attributes\Test;
-use Tests\Feature\Concerns\LinksInstitutions;
+use Tests\Feature\Concerns\ChecksHealth;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\Support\RecordingMultiChain;
 use Tests\TestCase;
@@ -17,7 +17,7 @@ use Tests\TestCase;
  */
 class BridgeBoundaryTest extends TestCase
 {
-    use LinksInstitutions;
+    use ChecksHealth;
 
     private const BRIDGED = ['plaid_items', 'plaid_accounts', 'plaid_transactions'];
     private const UNBRIDGED = ['plaid_credentials', 'plaid_item_secrets', 'plaid_item_sync_states'];
@@ -266,5 +266,56 @@ class BridgeBoundaryTest extends TestCase
             array_unique(array_map(fn (array $p) => $p['entry']['tableName'] ?? null, $bridge->published)),
             self::BRIDGED
         )), 'only the three bridged tables publish');
+    }
+
+    #[Test]
+    public function a_health_poll_publishes_the_item_and_its_institution_and_never_the_poll_tables_or_a_secret(): void
+    {
+        $this->travelTo('2026-12-05 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->scriptHealth($plaid, fn (array $body) => PlaidResponses::itemGet(
+            '2027-03-01T00:00:00Z',
+            '2026-12-05T08:00:00Z',
+            '2026-12-04T08:00:00Z',
+            'ins_bridge',
+            ['item' => ['error' => ['error_type' => 'ITEM_ERROR', 'error_code' => 'ITEM_LOGIN_REQUIRED', 'error_message' => 'ECHO-'.self::SENTINEL_SECRET]]],
+        ));
+        $itemId = $this->linkPollable($user, $plaid, 'bridge', 'ins_bridge');
+        $bridge = $this->enableRecordingBridge();
+
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $streams = array_unique($bridge->streams());
+        $this->assertContains('plaid_items', $streams, 'the item is published with its health columns');
+        $this->assertContains('plaid_institutions', $streams, 'the institution is published');
+        foreach (['plaid_item_health_polls', 'plaid_institution_polls', 'plaid_item_sync_states', 'plaid_item_secrets', 'plaid_credentials'] as $never) {
+            $this->assertNotContains($never, $streams, "{$never} is never published");
+        }
+        $tables = array_unique(array_map(fn (array $p) => $p['entry']['tableName'] ?? null, $bridge->published));
+        $this->assertSame([], array_values(array_diff($tables, ['plaid_items', 'plaid_institutions'])), 'a poll publishes only those two tables');
+
+        $items = $bridge->payloadsFor('plaid_items');
+        $item = end($items)['tableData'];
+        $this->assertSame($itemId, $item['id']);
+        $this->assertSame('2027-03-01', substr((string) $item['consent_expires_at'], 0, 10));
+        $this->assertNotNull($item['bank_last_success_at']);
+        $this->assertNotNull($item['bank_last_failure_at']);
+        $this->assertNotNull($item['health_checked_at']);
+        $this->assertArrayHasKey('disconnected_at', $item, 'the payload states the current disconnected_at');
+        $this->assertNull($item['disconnected_at'], 'null on a live link');
+        $this->assertSame('ins_bridge', $item['institution_id']);
+
+        $institutions = $bridge->payloadsFor('plaid_institutions');
+        $institution = end($institutions)['tableData'];
+        $this->assertSame(DeterministicId::institution($user->id, 'ins_bridge'), $institution['id']);
+        $this->assertSame($user->id, $institution['user_id']);
+        $this->assertSame('First Platypus Bank', $institution['name']);
+
+        $text = $bridge->allPayloadText();
+        foreach ([self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'ECHO-', 'access_token', 'SENTINEL-INCIDENT', 'incident'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
+        }
     }
 }

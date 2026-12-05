@@ -5,6 +5,7 @@ namespace Tests\Feature\Plaid;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClient;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
+use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Support\Fixtures\PlaidResponses;
@@ -210,5 +211,125 @@ class PlaidClientTest extends TestCase
         $body = $transport->bodiesFor('/transactions/sync')[0] ?? [];
         $this->assertSame(250, $body['count'] ?? null);
         $this->assertSame('cursor-fixture-7', $body['cursor'] ?? null);
+    }
+
+    #[Test]
+    public function get_item_posts_the_keys_and_the_access_token_to_item_get_with_the_pinned_version(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::itemGet('2027-01-01T00:00:00Z')]);
+
+        $answer = $this->clientFor($this->sentinelCredentials($user))->getItem(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/item/get'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame('POST', $request['method']);
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+        ], $request['body']);
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $this->assertSame('2020-09-14', PlaidClient::PLAID_VERSION);
+        $this->assertSame('2027-01-01T00:00:00Z', $answer['item']['consent_expiration_time'] ?? null, 'the decoded body is returned');
+    }
+
+    #[Test]
+    public function get_institution_by_id_posts_the_id_the_country_codes_and_the_status_options(): void
+    {
+        config(['plaid-integration.country_codes' => ['US', 'CA']]);
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::institution('ins_fixture_9')]);
+
+        $answer = $this->clientFor($this->sentinelCredentials($user))->getInstitutionById('ins_fixture_9');
+
+        $this->assertSame(['/institutions/get_by_id'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame([
+            'client_id'      => self::SENTINEL_CLIENT_ID,
+            'secret'         => self::SENTINEL_SECRET,
+            'institution_id' => 'ins_fixture_9',
+            'country_codes'  => ['US', 'CA'],
+            'options'        => ['include_optional_metadata' => true, 'include_status' => true],
+        ], $request['body']);
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $this->assertSame('ins_fixture_9', $answer['institution']['institution_id'] ?? null);
+    }
+
+    #[Test]
+    public function the_link_token_and_the_institution_lookup_send_the_same_configured_country_codes(): void
+    {
+        config(['plaid-integration.country_codes' => ['US', 'CA']]);
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate(), PlaidResponses::institution()]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $client->createLinkToken($user->id);
+        $client->getInstitutionById('ins_fixture_1');
+
+        $this->assertSame(['US', 'CA'], $transport->bodiesFor('/link/token/create')[0]['country_codes'] ?? null);
+        $this->assertSame(['US', 'CA'], $transport->bodiesFor('/institutions/get_by_id')[0]['country_codes'] ?? null);
+    }
+
+    #[Test]
+    public function a_plaid_error_from_either_new_call_becomes_a_sanitised_plaid_error(): void
+    {
+        $user = $this->makeUser();
+        $this->scriptPlaid([
+            PlaidResponses::error('ITEM_ERROR', 'ITEM_LOGIN_REQUIRED', str_repeat('d', 300), 400, 'echo '.self::SENTINEL_SECRET.' '.self::SENTINEL_ACCESS_TOKEN),
+            PlaidResponses::error('INVALID_INPUT', 'INVALID_INSTITUTION', null, 400, 'echo '.self::SENTINEL_SECRET),
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        foreach ([
+            fn () => $client->getItem(self::SENTINEL_ACCESS_TOKEN),
+            fn () => $client->getInstitutionById('ins_nope'),
+        ] as $i => $call) {
+            try {
+                $call();
+                $this->fail('call '.$i.' should have thrown a PlaidError');
+            } catch (PlaidError $e) {
+                $this->assertSame(['ITEM_LOGIN_REQUIRED', 'INVALID_INSTITUTION'][$i], $e->errorCode);
+                $this->assertLessThanOrEqual(255, mb_strlen((string) $e->displayMessage));
+                $this->assertStringNotContainsString(self::SENTINEL_SECRET, (string) $e);
+                $this->assertStringNotContainsString(self::SENTINEL_ACCESS_TOKEN, (string) $e);
+            }
+        }
+    }
+
+    #[Test]
+    public function the_health_check_client_uses_the_health_timeouts(): void
+    {
+        config([
+            'plaid-integration.health_http_timeout_seconds'         => 7,
+            'plaid-integration.health_http_connect_timeout_seconds' => 3,
+            'plaid-integration.http_timeout_seconds'                => 30,
+            'plaid-integration.http_connect_timeout_seconds'        => 10,
+        ]);
+        $credential = $this->sentinelCredentials($this->makeUser());
+
+        $health = $this->app->make(PlaidClientFactory::class)->forHealthChecks($credential);
+        $download = $this->app->make(PlaidClientFactory::class)->forCredential($credential);
+
+        $timeouts = function (PlaidClient $client): array {
+            $http = (new \ReflectionProperty(PlaidClient::class, 'http'))->getValue($client);
+
+            return [$http->getConfig('timeout'), $http->getConfig('connect_timeout')];
+        };
+        $this->assertEquals([7, 3], $timeouts($health), 'health checks use the short timeouts');
+        $this->assertEquals([30, 10], $timeouts($download), 'downloads keep theirs');
+    }
+
+    #[Test]
+    public function the_health_check_client_uses_a_container_bound_client_as_it_is(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::itemGet()]);
+
+        $this->app->make(PlaidClientFactory::class)
+            ->forHealthChecks($this->sentinelCredentials($user))
+            ->getItem(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/item/get'], $transport->paths(), 'the bound client carried the request');
     }
 }

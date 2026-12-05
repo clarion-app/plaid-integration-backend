@@ -46,7 +46,7 @@ class PlaidClient
         $body = [
             'client_name'   => 'Clarion',
             'language'      => 'en',
-            'country_codes' => array_values((array) config('plaid-integration.country_codes', ['US'])),
+            'country_codes' => $this->countryCodes(),
             'user'          => ['client_user_id' => $clientUserId],
         ];
 
@@ -99,6 +99,31 @@ class PlaidClient
     public function removeItem(string $accessToken): array
     {
         return $this->post('/item/remove', ['access_token' => $accessToken]);
+    }
+
+    /** /item/get: consent expiry, the bank's last update times and the institution id. */
+    public function getItem(string $accessToken): array
+    {
+        return $this->post('/item/get', ['access_token' => $accessToken]);
+    }
+
+    /** /institutions/get_by_id with the optional metadata and the status block. */
+    public function getInstitutionById(string $institutionId): array
+    {
+        return $this->post('/institutions/get_by_id', [
+            'institution_id' => $institutionId,
+            'country_codes'  => $this->countryCodes(),
+            'options'        => [
+                'include_optional_metadata' => true,
+                'include_status'            => true,
+            ],
+        ]);
+    }
+
+    /** @return list<string> */
+    private function countryCodes(): array
+    {
+        return array_values((array) config('plaid-integration.country_codes', ['US']));
     }
 
     /** JSON keys whose numbers are money and must never become a PHP float. */

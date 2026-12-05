@@ -4,6 +4,7 @@ namespace ClarionApp\PlaidIntegration;
 
 use ClarionApp\Backend\ClarionPackageServiceProvider;
 use ClarionApp\PlaidIntegration\Assistant\AssistantOffering;
+use ClarionApp\PlaidIntegration\Console\CheckPlaidHealthCommand;
 use ClarionApp\PlaidIntegration\Console\SyncPlaidItemsCommand;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use Illuminate\Console\Scheduling\Schedule;
@@ -26,6 +27,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         parent::boot();
 
         $this->assertLockOutlivesJob();
+        $this->assertHealthSettings();
 
         $this->publishes([
             __DIR__.'/../config/plaid-integration.php' => config_path('plaid-integration.php'),
@@ -34,7 +36,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([SyncPlaidItemsCommand::class]);
+            $this->commands([SyncPlaidItemsCommand::class, CheckPlaidHealthCommand::class]);
         }
 
         $this->scheduleSweep();
@@ -86,6 +88,11 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             $schedule->command(SyncPlaidItemsCommand::class)
                 ->everyMinute()
                 ->withoutOverlapping((int) config('plaid-integration.sweep_mutex_minutes', 5));
+
+            $schedule->command(CheckPlaidHealthCommand::class)
+                ->everyFiveMinutes()
+                ->withoutOverlapping((int) config('plaid-integration.health_mutex_minutes', 10))
+                ->runInBackground();
         });
     }
 
@@ -106,6 +113,29 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
                 $lockSeconds,
                 $jobTimeout,
             ));
+        }
+    }
+
+    /**
+     * The health settings must keep the cadence inside the call budget and
+     * the repair window inside one check interval; a value outside them would
+     * quietly break both.
+     */
+    private function assertHealthSettings(): void
+    {
+        $checkHours = (int) config('plaid-integration.health_check_hours', 12);
+        $awaitingHours = (int) config('plaid-integration.consent_awaiting_check_hours', 13);
+
+        $problem = match (true) {
+            $checkHours < 12 => ['health_check_hours', 'at least 12'],
+            (int) config('plaid-integration.institution_check_hours', 24) < 24 => ['institution_check_hours', 'at least 24'],
+            (int) config('plaid-integration.health_run_seconds', 45) >= 300 => ['health_run_seconds', 'under 300 (the run repeats every five minutes)'],
+            $awaitingHours <= $checkHours => ['consent_awaiting_check_hours', 'more than health_check_hours'],
+            default => null,
+        };
+
+        if ($problem !== null) {
+            throw new RuntimeException(sprintf('plaid-integration.%s must be %s.', $problem[0], $problem[1]));
         }
     }
 }

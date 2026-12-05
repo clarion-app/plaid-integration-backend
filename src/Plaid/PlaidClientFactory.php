@@ -30,4 +30,17 @@ class PlaidClientFactory
 
         return new PlaidClient($credential, $http);
     }
+
+    /** A client with the short health-check timeouts (a container-bound Client is used as it is). */
+    public function forHealthChecks(PlaidCredential $credential): PlaidClient
+    {
+        $http = $this->app->bound(Client::class)
+            ? $this->app->make(Client::class)
+            : new Client([
+                'timeout'         => (float) config('plaid-integration.health_http_timeout_seconds', 10),
+                'connect_timeout' => (float) config('plaid-integration.health_http_connect_timeout_seconds', 5),
+            ]);
+
+        return new PlaidClient($credential, $http);
+    }
 }
