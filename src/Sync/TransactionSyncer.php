@@ -2,6 +2,7 @@
 
 namespace ClarionApp\PlaidIntegration\Sync;
 
+use ClarionApp\PlaidIntegration\Casts\PlainDecimalCast;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
@@ -106,7 +107,14 @@ class TransactionSyncer
 
                 $locked->sync_heartbeat_at = Carbon::now();
                 if (!$hasMore) {
-                    $locked->cursor = $cursor;
+                    // A cursor reset that landed while this update ran (it
+                    // began from a stored cursor, the row's is now null)
+                    // starts the detail re-download: keep it null, so the
+                    // next download begins at the start.
+                    $resetDuringRun = !$startedFromScratch && $locked->cursor === null;
+                    if (!$resetDuringRun) {
+                        $locked->cursor = $cursor;
+                    }
                     $locked->update_status = $updateStatus;
                     if ($startedFromScratch && $locked->detail_backfill !== 'done') {
                         $locked->detail_backfill = 'done';
@@ -253,15 +261,23 @@ class TransactionSyncer
 
     /**
      * A tolerant money parse for values Plaid may omit or send oddly (the
-     * credit limit). Only a plain non-negative decimal string of at most 15
-     * integer digits is kept; anything else is null. Never throws.
+     * credit limit). Only a plain non-negative decimal string that has at
+     * most 15 integer digits at scale 4 is kept, returned at scale 4;
+     * anything else is null. Never throws.
      */
     public static function moneyOrNull(mixed $value): ?string
     {
-        if (!is_string($value) || preg_match('/^\d{1,15}(\.\d+)?$/', $value) !== 1) {
+        if (!is_string($value) || preg_match('/^\d+(\.\d+)?$/', $value) !== 1) {
             return null;
         }
 
-        return $value;
+        // Judged at the stored scale: rounding to four decimals can carry
+        // into a sixteenth integer digit, which DECIMAL(19,4) cannot hold.
+        $stored = PlainDecimalCast::normalize($value, 4);
+        if ($stored === null || strlen(strstr($stored, '.', true)) > 15) {
+            return null;
+        }
+
+        return $stored;
     }
 }

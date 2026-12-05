@@ -141,6 +141,12 @@ class AccountCreditLimitTest extends TestCase
             'JSON integer'              => ['5000', '5000.0000'],
             'JSON fraction'             => ['5000.5', '5000.5000'],
             'fifteen integer digits'    => ['123456789012345.1234', '123456789012345.1234'],
+            // Kept at four decimals, rounded half up like every stored decimal.
+            'five decimals'             => ['5000.12345', '5000.1235'],
+            'widest that rounds within' => ['999999999999999.99994', '999999999999999.9999'],
+            // Rounding to four decimals would carry into a sixteenth integer
+            // digit, which the column cannot hold.
+            'rounds up past fifteen integer digits' => ['999999999999999.99995', null],
         ];
     }
 

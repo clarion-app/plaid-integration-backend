@@ -10,7 +10,15 @@ Downloads your bank and credit card transactions through [Plaid](https://plaid.c
   - Each page of results is applied in its own database transaction, keyed by Plaid id with deterministic UUIDs.
   - The cursor advances only when a full update has been applied, so replays and interruptions never duplicate or lose a transaction.
   - Balances and the account list come from one `/accounts/get` call after each download.
-- **Browsing** (filters, search, paging) reads local data only and never calls Plaid.
+- **Transaction detail.** Each download also keeps the detail Plaid already sends with every transaction (`Sync\TransactionDetail`), at no extra Plaid cost: payment channel (`online`, `in_store`, `other`), merchant website and stable merchant id, category confidence, time of day of the transaction and of its authorization (UTC), check number, account owner, the bank's original description (requested with `options.include_original_description`), location (address parts and coordinates), the eight payment references and up to 10 counterparties.
+  - Every value is optional. A missing, malformed or over-long value is stored as null or cut to its column; it never causes a transaction to be rejected. A value Plaid stops sending becomes null.
+  - The merchant logo and category icon addresses (and each counterparty's logo address) are stored and replicated for later use, but never served by the API and never shown.
+- **Credit limit.** `/accounts/get`'s `balances.limit` is kept in `plaid_accounts.credit_limit` (null when absent, zero, negative, not a plain decimal, or too large for `DECIMAL(19,4)`). The API shows `credit_limit` and `credit_utilization` only for credit accounts (`credit`, or a `loan` that is a `line of credit`) with a limit above zero. Utilisation is the whole percent of the current balance on the limit, rounded half up, not capped (a negative balance counts as 0), and null without a balance. Overdraft limits of deposit accounts are stored but not shown.
+- **One-time detail re-download.** Links made before the detail was kept get one full re-download of their history, which fills in the detail without duplicating or losing a transaction.
+  - The marker is `plaid_item_sync_states.detail_backfill` (`pending`, `running`, `done`; local to the node, never replicated). The migration marks every existing link `pending`; new links start `done`.
+  - The every-minute sweep starts at most one link per `detail_backfill_spacing_minutes` (default 10, env `PLAID_DETAIL_BACKFILL_SPACING_MINUTES`), oldest first, and only links that are healthy and have downloaded before. A link that needs sign-in, is failing, or is removed waits; an interrupted re-download is finished by the link's next download.
+  - It has finished when no row is left unfinished: `SELECT detail_backfill, COUNT(*) FROM plaid_item_sync_states GROUP BY detail_backfill` shows only `done` (links removed with their data kept stay `pending`, which is harmless).
+- **Browsing** (filters, search, paging, and the payment channel filter `payment_channel`) reads local data only and never calls Plaid.
 - **Attention and repair.**
   - Errors that need the user, such as a required login, put a link in `needs_attention` with a plain explanation, and update-mode Link repairs it.
   - Changing your Plaid keys flags links made under the old keys (`keys_changed`) without rewriting them; restoring the keys clears the flag.
@@ -29,11 +37,12 @@ Settings are in `config/plaid-integration.php`, published with the `clarion-conf
 - `retry_ladder_minutes`;
 - `readiness_poll_minutes`;
 - `revoke_give_up_hours`;
-- `job_timeout` and `lock_seconds` (`lock_seconds` must exceed `job_timeout`).
+- `job_timeout` and `lock_seconds` (`lock_seconds` must exceed `job_timeout`);
+- `detail_backfill_spacing_minutes` (default 10).
 
 ## Bridge boundary
 
-Only `plaid_items`, `plaid_accounts` and `plaid_transactions` replicate over the multichain bridge. The following are local to the node and never replicated: `plaid_credentials` (Plaid keys), `plaid_item_secrets` (access tokens) and `plaid_item_sync_states` (cursor and sync bookkeeping).
+Only `plaid_items`, `plaid_accounts` and `plaid_transactions` replicate over the multichain bridge. The following are local to the node and never replicated: `plaid_credentials` (Plaid keys), `plaid_item_secrets` (access tokens) and `plaid_item_sync_states` (cursor, sync bookkeeping and the re-download marker). A transaction's detail and an account's credit limit replicate with their rows; a peer never re-downloads a link it did not make.
 
 ## What the assistant may do
 
@@ -43,7 +52,7 @@ Offered to the assistant (each has a one-line summary written for a model):
 
 | Operation | Id |
 |---|---|
-| `GET /api/clarion-app/plaid-integration/transactions` (filters `account_id`, `from`, `to`, `min_amount`, `max_amount`, `q`) | `plaidIntegration.transactions.list` |
+| `GET /api/clarion-app/plaid-integration/transactions` (filters `account_id`, `from`, `to`, `min_amount`, `max_amount`, `payment_channel`, `q`; each row carries its detail) | `plaidIntegration.transactions.list` |
 | `GET /api/clarion-app/plaid-integration/items` | `plaidIntegration.links.list` |
 | `GET /api/clarion-app/plaid-integration/items/{id}` | `plaidIntegration.links.show` |
 | `POST /api/clarion-app/plaid-integration/items/{id}/refresh` (downloads what Plaid already holds; starts no sign-in) | `plaidIntegration.links.refresh` |
@@ -70,6 +79,17 @@ Follow-ups outside this package (`llm-client`):
 - Its own default `api_denylist` entries carry `/api/`, but the validator is given the path without it, so they never match.
 - `execute_operation` resolves any documented id, offered or not. Checking the offered set, or a method-aware denylist, would close the residual above.
 - Path parameters are put into the path unencoded, and `execute_operation` validates the path template rather than the filled-in path. A link id such as `<id>/repaired?` turns an allowed refresh into a call to the post-sign-in confirmation. The tool-server path (`McpToolExecutor`) validates the filled-in path, where this package's patterns refuse it; `execute_operation` does not.
+
+### Updating a node to the version with transaction detail
+
+This version adds one migration (`2026_12_05_000001_add_transaction_detail`). Apply it in one maintenance window, by the owner, so no link is created between the migration and the new code:
+
+1. stop the web server, the queue workers and the scheduler (or `php artisan down` and stop the workers and the scheduler);
+2. deploy the new code;
+3. `php artisan migrate`;
+4. start everything again.
+
+On nodes that share the bridge, update every node in the same window: a node that has not migrated cannot store replicated rows that carry the new columns.
 
 After deploying a new version to a node (run by the owner):
 

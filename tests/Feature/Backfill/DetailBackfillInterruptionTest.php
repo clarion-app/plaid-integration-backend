@@ -201,6 +201,58 @@ class DetailBackfillInterruptionTest extends TestCase
         $this->assertSame(1, PlaidTransaction::withTrashed()->where('plaid_transaction_id', 'tx-a-2')->count(), 'no duplicates');
     }
 
+    /**
+     * The stamps have whole-second precision. A download requested in the
+     * same second the previous one finished does not count as syncing, so a
+     * sweep can start the re-download while that download is running. The
+     * running download began from the stored cursor; its last page must not
+     * put a cursor back over the reset, or the marker stays running on an
+     * incremental cursor and the history never gains its detail.
+     */
+    #[Test]
+    public function a_reset_that_lands_while_an_ordinary_download_runs_is_not_overwritten_by_its_cursor(): void
+    {
+        $countsBefore = $this->countPerAccount();
+
+        // An ordinary download finishes, and in the same second the owner
+        // asks for another one (Refresh now).
+        $this->syncAgain($this->itemId, $this->plaid, [
+            PlaidResponses::syncPage(nextCursor: 'cursor-ordinary-1', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        ], [PlaidResponses::account('acc-a')]);
+        $this->actingAs($this->user, 'api')->postJson($this->api("/items/{$this->itemId}/refresh"))->assertStatus(202)->assertJsonPath('queued', true);
+        $this->assertSame([$this->itemId], $this->queuedSyncItemIds(), 'premise: the refresh is queued');
+
+        // While that download is between its two pages, the sweep runs.
+        $markerDuringRun = [];
+        $this->plaid->route('/transactions/sync',
+            function () use (&$markerDuringRun) {
+                $this->sweep();
+                $markerDuringRun[] = $this->marker($this->itemId);
+
+                return PlaidResponses::syncPage(hasMore: true, nextCursor: 'cursor-ordinary-2a');
+            },
+            PlaidResponses::syncPage(nextCursor: 'cursor-ordinary-2b', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        );
+        $this->plaid->route('/accounts/get', PlaidResponses::accountsGet([PlaidResponses::account('acc-a')], 'item-a'));
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $this->assertSame(['running'], $markerDuringRun, 'premise: the sweep started the re-download during the run');
+
+        $state = $this->state($this->itemId);
+        $this->assertSame('running', $this->marker($this->itemId));
+        $this->assertNull($state->cursor, 'while the re-download is running the cursor stays null');
+
+        // The next download starts from the beginning and completes it once.
+        $this->travel(61)->minutes();
+        $this->sweep();
+        $this->assertSame([$this->itemId], $this->queuedSyncItemIds());
+        $this->workDownload('a');
+
+        $this->assertSame('done', $this->marker($this->itemId));
+        $this->assertSame('detail', $this->detailByRow()['tx-a-1'], 'the history gained its detail');
+        $this->assertSame($countsBefore, $this->countPerAccount(), 'no duplicates, no loss');
+    }
+
     #[Test]
     public function reading_between_two_backfill_pages_shows_every_stored_transaction_in_its_place(): void
     {

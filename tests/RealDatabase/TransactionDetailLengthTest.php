@@ -290,10 +290,12 @@ class TransactionDetailLengthTest extends RealDatabaseTestCase
             PlaidResponses::account('acc-wide', 'Wide Card', '1111', 'credit', 'credit card'),
             PlaidResponses::account('acc-huge', 'Huge Card', '2222', 'credit', 'credit card'),
             PlaidResponses::account('acc-plain', 'Plain Card', '3333', 'credit', 'credit card'),
+            PlaidResponses::account('acc-carry', 'Carry Card', '4444', 'credit', 'credit card'),
         ], [
             'acc-wide'  => '123456789012345.1234',
             'acc-huge'  => '12345678901234567890',
             'acc-plain' => '5000.5',
+            'acc-carry' => '999999999999999.99995',
         ]));
 
         $this->app->make(SyncDispatcher::class)->request($itemId);
@@ -304,6 +306,7 @@ class TransactionDetailLengthTest extends RealDatabaseTestCase
         $this->assertSame('123456789012345.1234', $limit('acc-wide'), 'fifteen integer digits with four decimals fit exactly');
         $this->assertNull($limit('acc-huge'), 'twenty digits would overflow the column and are stored null');
         $this->assertSame('5000.5000', $limit('acc-plain'));
-        $this->assertSame(3, DB::table('plaid_accounts')->where('user_id', $userId)->count(), 'every account is stored');
+        $this->assertNull($limit('acc-carry'), 'rounding to four decimals would carry into a sixteenth integer digit');
+        $this->assertSame(4, DB::table('plaid_accounts')->where('user_id', $userId)->count(), 'every account is stored');
     }
 }
