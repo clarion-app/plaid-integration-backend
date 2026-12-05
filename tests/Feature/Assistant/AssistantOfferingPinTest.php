@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Assistant;
 
+use Illuminate\Support\Facades\Route;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Concerns\GeneratesApiDescription;
@@ -105,5 +106,44 @@ class AssistantOfferingPinTest extends TestCase
         $this->useBootOrder($order);
 
         $this->assertCount(11, $this->plaidOperations(), "[$order] the description must keep all eleven Plaid operations");
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function a_sibling_path_that_only_shares_the_prefix_text_is_left_alone(string $order): void
+    {
+        $this->useBootOrder($order);
+
+        Route::get('api/clarion-app/plaid-integration-x/ping', [SiblingPathProbeController::class, 'ping']);
+
+        $sibling = null;
+        foreach ($this->description()['paths'] ?? [] as $path => $methods) {
+            if ($path === '/clarion-app/plaid-integration-x/ping') {
+                $sibling = $methods['get'] ?? null;
+            }
+        }
+
+        $this->assertNotNull($sibling, "[$order] the test-only sibling route is missing from the description");
+        $this->assertSame(
+            'Answer the sibling probe',
+            $sibling['summary'] ?? null,
+            "[$order] /clarion-app/plaid-integration-x/ping is not a Plaid path and must keep its summary"
+        );
+        $this->assertStringNotContainsString(
+            'Not offered to the assistant.',
+            (string) ($sibling['description'] ?? ''),
+            "[$order] /clarion-app/plaid-integration-x/ping must not be marked as not offered"
+        );
+    }
+}
+
+class SiblingPathProbeController
+{
+    /**
+     * Answer the sibling probe
+     */
+    public function ping(): array
+    {
+        return [];
     }
 }
