@@ -27,6 +27,7 @@ class AssistantOfferingPinTest extends TestCase
     /** @var list<string> */
     private const FORBIDDEN = [
         'plaidIntegration.links.fetchFromBank',
+        'plaidIntegration.accounts.readRealtimeBalance',
         'plaidIntegration.links.create',
         'plaidIntegration.links.confirmUpdate',
         'plaidIntegration.links.remove',
@@ -88,7 +89,7 @@ class AssistantOfferingPinTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function none_of_the_nine_other_operations_is_offered_in_either_list(string $order): void
+    public function none_of_the_ten_other_operations_is_offered_in_either_list(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -103,11 +104,11 @@ class AssistantOfferingPinTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_description_still_holds_all_thirteen_plaid_operations(string $order): void
+    public function the_description_still_holds_all_fourteen_plaid_operations(string $order): void
     {
         $this->useBootOrder($order);
 
-        $this->assertCount(13, $this->plaidOperations(), "[$order] the description must keep all thirteen Plaid operations");
+        $this->assertCount(14, $this->plaidOperations(), "[$order] the description must keep all fourteen Plaid operations");
     }
 
     #[DataProvider('bootOrders')]

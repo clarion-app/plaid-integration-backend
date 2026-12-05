@@ -1,5 +1,6 @@
 <?php
 
+use ClarionApp\PlaidIntegration\Controllers\AccountController;
 use ClarionApp\PlaidIntegration\Controllers\CredentialController;
 use ClarionApp\PlaidIntegration\Controllers\ItemController;
 use ClarionApp\PlaidIntegration\Controllers\LinkTokenController;
@@ -25,6 +26,9 @@ Route::group(['middleware'=>['auth:api'], 'prefix'=>$this->routePrefix ], functi
     Route::post('items/{id}/bank-fetch', [ItemController::class, 'fetchFromBank']);
     Route::post('items/{id}/repaired', [ItemController::class, 'repaired']);
     Route::delete('items/{id}', [ItemController::class, 'destroy']);
+
+    // §Accounts
+    Route::post('accounts/{id}/realtime-balance', [AccountController::class, 'realtimeBalance']);
 
     // §Transactions
     Route::get('transactions', [TransactionController::class, 'index']);

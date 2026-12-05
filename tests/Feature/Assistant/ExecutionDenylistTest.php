@@ -14,7 +14,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * What the assistant's call validator says about each of the thirteen Plaid
+ * What the assistant's call validator says about each of the fourteen Plaid
  * operations, using the real validator and the real operation details.
  *
  * Config loading: the real LlmClientServiceProvider is loaded as an extra
@@ -33,6 +33,7 @@ class ExecutionDenylistTest extends TestCase
         'plaidIntegration.links.show'          => 'allow',
         'plaidIntegration.links.refresh'       => 'allow',
         'plaidIntegration.links.fetchFromBank' => 'reject',
+        'plaidIntegration.accounts.readRealtimeBalance' => 'reject',
         'plaidIntegration.links.create'        => 'allow',
         'plaidIntegration.links.confirmUpdate' => 'reject',
         'plaidIntegration.links.remove'        => 'confirm',
@@ -53,6 +54,8 @@ class ExecutionDenylistTest extends TestCase
         '/api/clarion-app/plaid-integration/items/*/repaired*',
         '/clarion-app/plaid-integration/items/*/bank-fetch*',
         '/api/clarion-app/plaid-integration/items/*/bank-fetch*',
+        '/clarion-app/plaid-integration/accounts/*/realtime-balance*',
+        '/api/clarion-app/plaid-integration/accounts/*/realtime-balance*',
         '/clarion-app/plaid-integration/logos/*',
         '/api/clarion-app/plaid-integration/logos/*',
     ];
@@ -71,7 +74,7 @@ class ExecutionDenylistTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function each_of_the_thirteen_gets_its_pinned_verdict(string $order): void
+    public function each_of_the_fourteen_gets_its_pinned_verdict(string $order): void
     {
         $this->boot_in($order);
 
@@ -92,7 +95,7 @@ class ExecutionDenylistTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_packages_ten_patterns_are_present_once_and_the_shipped_defaults_remain(string $order): void
+    public function the_packages_twelve_patterns_are_present_once_and_the_shipped_defaults_remain(string $order): void
     {
         $this->boot_in($order);
 
@@ -204,6 +207,65 @@ class ExecutionDenylistTest extends TestCase
             'reject',
             $verdict,
             "[$order] plaidIntegration.links.refresh with link id '$id' ($path) reaches plaidIntegration.links.fetchFromBank and should be 'reject', got '$verdict'"
+        );
+    }
+
+    /**
+     * Link ids that try to climb out of `items/` onto the BILLED real-time
+     * balance route (spec 142 T053): a dot segment, then `accounts/{id}/realtime-balance`,
+     * ended early by a '?' or '#' that the HTTP client drops.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function smuggledRealtimeBalanceIds(): array
+    {
+        $cases = [];
+        foreach (self::bootOrders() as $order => [$value]) {
+            $cases["$order, dot-dot query"] = [$value, '../accounts/acc-1/realtime-balance?'];
+            $cases["$order, dot-dot fragment"] = [$value, '../accounts/acc-1/realtime-balance#'];
+            $cases["$order, encoded dot-dot query"] = [$value, '%2e%2e/accounts/acc-1/realtime-balance?'];
+        }
+
+        return $cases;
+    }
+
+    /**
+     * The premise of the case ("the router reaches AccountController@realtimeBalance")
+     * is probed, not assumed. Recorded outcome (Phase 4 tests): it does NOT hold.
+     * The path stays `.../items/../accounts/...` (no dot-segment is resolved by
+     * Laravel's router), no route matches it, and the validator refuses it anyway.
+     * So this is a premise-only check: it fails the day the router starts
+     * resolving such a path, and in that case it also demands the verdict 'reject'
+     * that the two realtime-balance denylist patterns give.
+     */
+    #[DataProvider('smuggledRealtimeBalanceIds')]
+    #[Test]
+    public function a_refresh_whose_link_id_climbs_onto_the_realtime_balance_route_is_refused(string $order, string $id): void
+    {
+        $this->boot_in($order);
+
+        $details = (array) ApiManager::getOperationDetails('plaidIntegration.links.refresh');
+        $this->assertNotEmpty($details, "[$order] plaidIntegration.links.refresh: ApiManager has no details for it");
+
+        $resolved = app(McpToolExecutor::class)->extractArguments(['path' => ['id' => $id]], (string) $details['path']);
+        $path = $resolved['path'];
+
+        $reached = null;
+        try {
+            $reached = Route::getRoutes()->match(Request::create('/api'.$path, 'POST'))->getActionName();
+        } catch (\Symfony\Component\HttpKernel\Exception\NotFoundHttpException) {
+            // premise does not hold: nothing is reached
+        }
+        $this->assertTrue(
+            $reached === null || str_ends_with($reached, 'AccountController@realtimeBalance'),
+            "[$order] POST /api$path reaches '$reached', which is neither nothing nor the real-time balance route"
+        );
+
+        $verdict = ApiCallValidator::validate('plaidIntegration.links.refresh', strtoupper((string) $details['method']), $path)['status'];
+        $this->assertSame(
+            'reject',
+            $verdict,
+            "[$order] plaidIntegration.links.refresh with link id '$id' ($path) should be 'reject', got '$verdict'"
         );
     }
 

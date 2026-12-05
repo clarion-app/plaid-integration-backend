@@ -10,7 +10,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * The thirteen Plaid operations carry fixed, explicit ids on their unchanged
+ * The fourteen Plaid operations carry fixed, explicit ids on their unchanged
  * routes, whatever else the node loads and in whichever order.
  */
 class OperationIdsTest extends TestCase
@@ -24,6 +24,7 @@ class OperationIdsTest extends TestCase
         'GET /clarion-app/plaid-integration/items/{id}'                 => 'plaidIntegration.links.show',
         'POST /clarion-app/plaid-integration/items/{id}/refresh'        => 'plaidIntegration.links.refresh',
         'POST /clarion-app/plaid-integration/items/{id}/bank-fetch'     => 'plaidIntegration.links.fetchFromBank',
+        'POST /clarion-app/plaid-integration/accounts/{id}/realtime-balance' => 'plaidIntegration.accounts.readRealtimeBalance',
         'POST /clarion-app/plaid-integration/items'                     => 'plaidIntegration.links.create',
         'POST /clarion-app/plaid-integration/items/{id}/repaired'       => 'plaidIntegration.links.confirmUpdate',
         'DELETE /clarion-app/plaid-integration/items/{id}'              => 'plaidIntegration.links.remove',
@@ -45,6 +46,7 @@ class OperationIdsTest extends TestCase
         'GET api/clarion-app/plaid-integration/items/{id}',
         'POST api/clarion-app/plaid-integration/items/{id}/refresh',
         'POST api/clarion-app/plaid-integration/items/{id}/bank-fetch',
+        'POST api/clarion-app/plaid-integration/accounts/{id}/realtime-balance',
         'POST api/clarion-app/plaid-integration/items/{id}/repaired',
         'DELETE api/clarion-app/plaid-integration/items/{id}',
         'GET api/clarion-app/plaid-integration/transactions',
@@ -67,7 +69,7 @@ class OperationIdsTest extends TestCase
         return $counts;
     }
 
-    private function assertThirteenIds(string $label): void
+    private function assertFourteenIds(string $label): void
     {
         $description = $this->description();
         $operations = $this->plaidOperations($description);
@@ -91,7 +93,7 @@ class OperationIdsTest extends TestCase
 
         $this->assertSame([], $problems, "[$label] operation id problems:\n".implode("\n", $problems));
 
-        $this->assertCount(13, array_unique(array_values($actual)), "[$label] the thirteen Plaid ids must be distinct");
+        $this->assertCount(14, array_unique(array_values($actual)), "[$label] the fourteen Plaid ids must be distinct");
     }
 
     #[DataProvider('bootOrders')]
@@ -99,11 +101,11 @@ class OperationIdsTest extends TestCase
     {
         $this->useBootOrder($order);
 
-        $this->assertThirteenIds($order);
+        $this->assertFourteenIds($order);
     }
 
     #[DataProvider('bootOrders')]
-    public function test_the_route_table_is_the_thirteen_and_authenticated(string $order): void
+    public function test_the_route_table_is_the_fourteen_and_authenticated(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -144,6 +146,6 @@ class OperationIdsTest extends TestCase
             "[$order] multichain's routes must be in the description for this case to mean anything",
         );
 
-        $this->assertThirteenIds($order.' with multichain');
+        $this->assertFourteenIds($order.' with multichain');
     }
 }

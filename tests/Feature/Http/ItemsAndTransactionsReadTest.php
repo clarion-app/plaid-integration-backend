@@ -48,6 +48,11 @@ class ItemsAndTransactionsReadTest extends TestCase
         'id', 'name', 'official_name', 'mask', 'type', 'subtype', 'currency_code',
         'current_balance', 'available_balance', 'balance_updated_at', 'closed', 'disconnected',
         'credit_limit', 'credit_utilization',
+        'balance_source', 'balance_realtime_at', 'realtime_balance',
+    ];
+
+    private const REALTIME_BALANCE_KEYS = [
+        'offered', 'reason', 'state', 'requested_at', 'in_progress_until', 'ended_at', 'outcome', 'message', 'retry_at',
     ];
 
     private const TRANSACTION_KEYS = [
@@ -703,5 +708,114 @@ class ItemsAndTransactionsReadTest extends TestCase
             'id' => (string) \Illuminate\Support\Str::uuid(), 'plaid_item_id' => $itemId, 'user_id' => $this->user->id,
             'state' => $state, 'checks_used' => 0, 'created_at' => $now, 'updated_at' => $now,
         ]);
+    }
+    // ------------------------------------------------- spec 142 T048: the balance fields of an Account
+
+    private function seedReadingRow(string $accountId, string $itemId, string $state, ?string $outcome = null): void
+    {
+        $now = Carbon::now()->toDateTimeString();
+        DB::table('plaid_balance_reads')->insert([
+            'id' => (string) \Illuminate\Support\Str::uuid(), 'plaid_account_id' => $accountId, 'plaid_item_id' => $itemId, 'user_id' => $this->user->id,
+            'state' => $state, 'attempt_id' => (string) \Illuminate\Support\Str::uuid(), 'requested_at' => $now, 'ended_at' => $outcome === null ? null : $now,
+            'outcome' => $outcome, 'message' => null, 'last_error_code' => 'INSTITUTION_NOT_RESPONDING',
+            'baseline_current' => '12.3400', 'baseline_available' => '5.6700', 'created_at' => $now, 'updated_at' => $now,
+        ]);
+    }
+
+    #[Test]
+    public function every_account_carries_the_three_balance_fields_and_an_existing_account_reads_cached_and_idle(): void
+    {
+        $this->setUpFetchLink();
+
+        $item = $this->itemJson();
+        $this->assertCount(1, $item['accounts']);
+        $account = $item['accounts'][0];
+        $this->assertEqualsCanonicalizing(self::ACCOUNT_KEYS, array_keys($account), 'the exact Account key set (FR-029: nothing else moves)');
+        $this->assertSame('cached', $account['balance_source'], 'an account that predates the feature is cached');
+        $this->assertNull($account['balance_realtime_at']);
+        $this->assertEqualsCanonicalizing(self::REALTIME_BALANCE_KEYS, array_keys($account['realtime_balance']), "exactly the API's keys");
+        $this->assertTrue($account['realtime_balance']['offered']);
+        $this->assertSame('idle', $account['realtime_balance']['state']);
+        foreach (['reason', 'requested_at', 'in_progress_until', 'ended_at', 'outcome', 'message', 'retry_at'] as $key) {
+            $this->assertNull($account['realtime_balance'][$key], "an idle, offered account has a null {$key}");
+        }
+
+        $single = $this->actingAs($this->user, 'api')->getJson($this->api('/items/'.$this->itemId))->assertOk()->json('data');
+        $this->assertSame($account, $single['accounts'][0], 'GET /items/{id} carries the same Account');
+    }
+
+    #[Test]
+    public function balance_source_is_realtime_if_and_only_if_balance_realtime_at_is_set(): void
+    {
+        $this->setUpFetchLink();
+        $accountId = DB::table('plaid_accounts')->value('id');
+
+        DB::table('plaid_accounts')->where('id', $accountId)->update(['balance_realtime_at' => '2026-12-05 10:00:30']);
+        $account = $this->itemJson()['accounts'][0];
+        $this->assertSame('realtime', $account['balance_source'] ?? null);
+        $this->assertSame('2026-12-05T10:00:30', substr((string) $account['balance_realtime_at'], 0, 19));
+
+        DB::table('plaid_accounts')->where('id', $accountId)->update(['balance_realtime_at' => null]);
+        $account = $this->itemJson()['accounts'][0];
+        $this->assertSame('cached', $account['balance_source'] ?? null);
+        $this->assertArrayHasKey('balance_realtime_at', $account);
+        $this->assertNull($account['balance_realtime_at']);
+    }
+
+    #[Test]
+    public function no_attempt_id_baseline_or_error_code_appears_anywhere_in_the_body(): void
+    {
+        $this->setUpFetchLink();
+        $accountId = (string) DB::table('plaid_accounts')->value('id');
+        $this->seedReadingRow($accountId, $this->itemId, 'ended', 'failed');
+        $row = DB::table('plaid_balance_reads')->first();
+
+        $body = $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk()->getContent();
+        $single = $this->actingAs($this->user, 'api')->getJson($this->api('/items/'.$this->itemId))->assertOk()->getContent();
+
+        $account = json_decode($body, true)['data'][0]['accounts'][0];
+        $this->assertArrayHasKey('realtime_balance', $account, 'premise: the reading is shown');
+        $this->assertSame('ended', $account['realtime_balance']['state']);
+        foreach ([$body, $single] as $text) {
+            foreach (['attempt_id', 'baseline', 'last_error_code', 'INSTITUTION_NOT_RESPONDING', (string) $row->attempt_id, '12.34', '5.67'] as $forbidden) {
+                $this->assertStringNotContainsString($forbidden, $text, "the body carries no {$forbidden}");
+            }
+        }
+    }
+
+    #[Test]
+    public function get_items_adds_no_per_account_query_for_the_balance_reads(): void
+    {
+        $this->setUpFetchLink();
+        $this->plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet());
+        $reads = function (): array {
+            $queries = [];
+            DB::listen(function ($query) use (&$queries) {
+                $queries[] = $query->sql;
+            });
+            $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk();
+            $count = fn (string $table) => count(array_filter($queries, fn (string $sql) => str_contains($sql, $table)));
+
+            return ['plaid_balance_reads' => $count('plaid_balance_reads'), 'plaid_action_memos' => $count('plaid_action_memos')];
+        };
+        $one = $reads();
+        $this->assertSame(1, $one['plaid_balance_reads'], 'one eager load of the reading rows for one link');
+
+        foreach (['b', 'c', 'd'] as $key) {
+            $this->linkAndSync($this->user, $this->plaid, [PlaidResponses::transaction('tx-'.$key, 'acc-'.$key)],
+                [PlaidResponses::account('acc-'.$key), PlaidResponses::account('acc-'.$key.'-2')],
+                $this->linkRequestBody(institutionId: 'ins_'.$key, institutionName: 'Fixture Bank '.$key, accounts: [['id' => 'acc-'.$key, 'mask' => '0000', 'type' => 'depository', 'subtype' => 'checking']]),
+                'item-'.$key);
+        }
+        foreach (DB::table('plaid_accounts')->get() as $i => $account) {
+            if ($i % 2 === 0) {
+                $this->seedReadingRow((string) $account->id, (string) $account->plaid_item_id, 'ended', 'ok');
+            }
+        }
+        $this->assertGreaterThanOrEqual(7, DB::table('plaid_accounts')->count(), 'premise: many accounts');
+        $many = $reads();
+
+        $this->assertSame(1, $many['plaid_balance_reads'], 'one eager load of the reading rows, however many accounts');
+        $this->assertLessThanOrEqual(1, $many['plaid_action_memos']);
     }
 }
