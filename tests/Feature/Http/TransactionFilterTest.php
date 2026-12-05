@@ -304,4 +304,140 @@ class TransactionFilterTest extends TestCase
 
         $this->assertSame(0, $plaid->requestCount(), 'FR-018: reads use only the local database');
     }
+
+    /**
+     * A: three channels plus rows with no recorded channel, across two accounts;
+     * B: look-alike online rows.
+     */
+    private function seedChannels(): void
+    {
+        $this->a = $this->makeUser();
+        $this->b = $this->makeUser();
+        $this->sentinelCredentials($this->a);
+        $this->sentinelCredentials($this->b);
+        $plaid = $this->scriptPlaidRoutes();
+
+        $withChannel = function (array $tx, ?string $channel): array {
+            if ($channel === null) {
+                unset($tx['payment_channel']);
+            } else {
+                $tx['payment_channel'] = $channel;
+            }
+
+            return $tx;
+        };
+
+        $this->linkAndSync($this->a, $plaid, [
+            $withChannel($this->tx('c-on-1', 'acc-1', 30.00, '2026-11-02', 'Online Coffee Shop', 'Beans'), 'online'),
+            $withChannel($this->tx('c-on-2', 'acc-2', 80.00, '2026-11-20', 'Online Gadget', null), 'online'),
+            $withChannel($this->tx('c-store-1', 'acc-1', 25.00, '2026-11-03', 'Store Coffee Bar', 'Beans'), 'in store'),
+            $withChannel($this->tx('c-store-2', 'acc-2', 45.00, '2026-11-21', 'Store Hardware', null), 'in store'),
+            $withChannel($this->tx('c-other-1', 'acc-1', 12.00, '2026-11-04', 'Other Transfer', null), 'other'),
+            $withChannel($this->tx('c-none-1', 'acc-1', 28.00, '2026-11-05', 'Unknown Coffee', 'Beans'), null),
+            $withChannel($this->tx('c-none-2', 'acc-2', 60.00, '2026-11-22', 'Unknown Thing', null), null),
+        ], $this->accounts());
+
+        $this->linkAndSync($this->b, $plaid, [
+            $withChannel($this->tx('b-on', 'acc-1', 30.00, '2026-11-02', 'Online Coffee B', 'Beans'), 'online'),
+        ], [PlaidResponses::account('acc-1', name: 'B Checking')], plaidItemId: 'item-fixture-b');
+
+        $this->assertSame(7, PlaidTransaction::where('user_id', $this->a->id)->count(), 'premise: A has seven rows');
+        $this->assertSame(2, PlaidTransaction::where('user_id', $this->a->id)->where('payment_channel', 'in_store')->count(), 'premise: "in store" is stored as in_store');
+        $this->assertSame(2, PlaidTransaction::where('user_id', $this->a->id)->whereNull('payment_channel')->count(), 'premise: two rows have no channel');
+    }
+
+    #[Test]
+    public function each_payment_channel_alone_returns_exactly_its_rows(): void
+    {
+        $this->seedChannels();
+
+        $this->assertReturns($this->a, ['payment_channel' => 'online'], ['c-on-1', 'c-on-2']);
+        $this->assertReturns($this->a, ['payment_channel' => 'in_store'], ['c-store-1', 'c-store-2']);
+        $this->assertReturns($this->a, ['payment_channel' => 'other'], ['c-other-1']);
+    }
+
+    #[Test]
+    public function a_row_with_no_channel_never_matches_a_channel_and_is_included_without_one(): void
+    {
+        $this->seedChannels();
+
+        $all = ['c-none-1', 'c-none-2', 'c-on-1', 'c-on-2', 'c-other-1', 'c-store-1', 'c-store-2'];
+        $this->assertReturns($this->a, [], $all, 'no channel filter includes the rows with no channel');
+
+        foreach (['online', 'in_store', 'other'] as $channel) {
+            $response = $this->list($this->a, ['payment_channel' => $channel])->assertOk();
+            $this->assertNotContains('c-none-1', $this->plaidIds($response, $this->a), "{$channel} excludes the null-channel row");
+            $this->assertNotContains('c-none-2', $this->plaidIds($response, $this->a), "{$channel} excludes the null-channel row");
+        }
+    }
+
+    #[Test]
+    public function the_channel_combines_with_account_dates_amounts_and_text(): void
+    {
+        $this->seedChannels();
+
+        $this->assertReturns($this->a, ['payment_channel' => 'online', 'account_id' => $this->accountId($this->a, 'acc-1')], ['c-on-1'], 'channel + account');
+        $this->assertReturns($this->a, ['payment_channel' => 'in_store', 'from' => '2026-11-10', 'to' => '2026-11-30'], ['c-store-2'], 'channel + dates');
+        $this->assertReturns($this->a, ['payment_channel' => 'online', 'min_amount' => '50', 'max_amount' => '100'], ['c-on-2'], 'channel + amount range');
+        $this->assertReturns($this->a, ['payment_channel' => 'in_store', 'q' => 'coffee'], ['c-store-1'], 'channel + q');
+
+        $this->assertReturns($this->a, [
+            'payment_channel' => 'online',
+            'account_id'      => $this->accountId($this->a, 'acc-1'),
+            'from'            => '2026-11-01',
+            'to'              => '2026-11-10',
+            'min_amount'      => '20',
+            'max_amount'      => '40',
+            'q'               => 'COFFEE',
+        ], ['c-on-1'], 'every filter together');
+
+        $this->assertReturns($this->a, [
+            'payment_channel' => 'other',
+            'account_id'      => $this->accountId($this->a, 'acc-2'),
+        ], [], 'a combination that matches nothing');
+    }
+
+    public static function badChannels(): array
+    {
+        return [
+            'with a space'   => ['in store'],
+            'upper case'     => ['ONLINE'],
+            'unknown value'  => ['foo'],
+            'an array'       => [['online', 'other']],
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('badChannels')]
+    public function an_invalid_payment_channel_is_422_with_the_contract_message(string|array $value): void
+    {
+        $this->seedChannels();
+
+        $response = $this->list($this->a, ['payment_channel' => $value]);
+        $response->assertStatus(422);
+        $this->assertSame(['The selected payment channel is invalid.'], $response->json('errors.payment_channel'));
+        $this->assertNull($response->json('data'), 'a refused query returns no rows');
+    }
+
+    #[Test]
+    public function another_users_channel_filter_never_returns_the_owners_rows(): void
+    {
+        $this->seedChannels();
+
+        $this->assertReturns($this->b, ['payment_channel' => 'online'], ['b-on']);
+        $this->assertReturns($this->b, ['payment_channel' => 'in_store'], []);
+        $this->assertReturns($this->a, ['payment_channel' => 'online'], ['c-on-1', 'c-on-2']);
+    }
+
+    #[Test]
+    public function filtering_by_channel_never_calls_plaid(): void
+    {
+        $this->seedChannels();
+
+        $plaid = $this->scriptPlaid();
+        $this->list($this->a, ['payment_channel' => 'online'])->assertOk();
+        $this->list($this->a, ['payment_channel' => 'other', 'q' => 'transfer'])->assertOk();
+
+        $this->assertSame(0, $plaid->requestCount(), 'reads use only the local database');
+    }
 }

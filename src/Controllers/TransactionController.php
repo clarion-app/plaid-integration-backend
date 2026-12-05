@@ -23,7 +23,7 @@ class TransactionController
     private const LIKE_ESCAPE = '!';
 
     /**
-     * List the owner's bank and card transactions, newest first, filtered by account (account_id), date range (from, to), amount range (min_amount, max_amount, compared without sign) and text search on the description or merchant (q)
+     * List the owner's bank and card transactions, newest first, filtered by account (account_id), date range (from, to), amount range (min_amount, max_amount, without sign), payment channel (payment_channel: online, in_store, other) and text search (q); each shows where, how and by whom when known
      *
      * @operationId plaidIntegration.transactions.list
      */
@@ -49,7 +49,7 @@ class TransactionController
         ]);
     }
 
-    /** @param array{account_id?: string, from?: string, to?: string, min_amount?: string, max_amount?: string, q?: string} $filters */
+    /** @param array{account_id?: string, from?: string, to?: string, min_amount?: string, max_amount?: string, q?: string, payment_channel?: string} $filters */
     private function applyFilters(Builder $query, array $filters): void
     {
         if (isset($filters['account_id'])) {
@@ -72,6 +72,10 @@ class TransactionController
         }
         if (isset($filters['max_amount'])) {
             $query->whereRaw('ABS(amount) <= CAST(? AS DECIMAL(19,4))', [$filters['max_amount']]);
+        }
+
+        if (isset($filters['payment_channel'])) {
+            $query->where('payment_channel', $filters['payment_channel']);
         }
 
         if (isset($filters['q'])) {

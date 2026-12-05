@@ -260,6 +260,9 @@ class TransactionSearchTest extends RealDatabaseTestCase
     // ---------------------------------------------------------------------
     // SC-005
 
+    /** Spread across the seeded rows; null is a row with no recorded channel. */
+    private const CHANNELS = ['online', 'in_store', 'other', null];
+
     private const MERCHANTS = [
         'Starbucks Coffee', 'Blue Bottle', 'Whole Foods Market', 'Shell Oil', 'Amazon Marketplace',
         'Netflix', 'Uber Trip', 'Lyft Ride', 'Payroll Deposit', 'Rent Payment',
@@ -320,11 +323,13 @@ class TransactionSearchTest extends RealDatabaseTestCase
                 'category_primary'       => 'GENERAL_MERCHANDISE',
                 'category_detailed'      => 'GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE',
                 'pending'                => false,
+                'payment_channel'        => self::CHANNELS[intdiv($i, 7) % 4],
                 'created_at'             => $now,
                 'updated_at'             => $now,
             ];
             $rows[] = ['id' => $row['id'], 'account' => $row['plaid_account_id'], 'date' => $row['date'],
-                'name' => $row['name'], 'merchant' => $row['merchant_name'], 'cents' => $cents];
+                'name' => $row['name'], 'merchant' => $row['merchant_name'], 'cents' => $cents,
+                'channel' => $row['payment_channel']];
             $batch[] = $row;
             if (count($batch) === 1000) {
                 DB::table('plaid_transactions')->insert($batch);
@@ -355,6 +360,9 @@ class TransactionSearchTest extends RealDatabaseTestCase
                 return false;
             }
             if (isset($f['max_amount']) && $r['cents'] > (int) round(((float) $f['max_amount']) * 100)) {
+                return false;
+            }
+            if (isset($f['payment_channel']) && $r['channel'] !== $f['payment_channel']) {
                 return false;
             }
             if (isset($f['q'])) {
@@ -436,5 +444,86 @@ class TransactionSearchTest extends RealDatabaseTestCase
 
             $this->assertLessThan(self::SC005_SECONDS, $timings[$label], sprintf('%s: first page in %.3f s (SC-005: under 2 s)', $label, $timings[$label]));
         }
+    }
+
+    #[Test]
+    public function the_payment_channel_filter_returns_the_first_page_in_under_two_seconds_at_30k_rows(): void
+    {
+        $this->assertReady();
+
+        $a = (string) Str::uuid();
+        $b = (string) Str::uuid();
+
+        $volumeA = $this->seedVolume($a, 30000, 10);
+        $this->seedVolume($b, 5000, 2);
+        $this->assertSame(35000, DB::table('plaid_transactions')->count(), 'premise: 35,000 rows seeded');
+        $this->assertGreaterThan(0, DB::table('plaid_transactions')->where('user_id', $a)->whereNull('payment_channel')->count(), 'premise: some rows have no channel');
+
+        $filters = [
+            'online'             => ['payment_channel' => 'online'],
+            'in_store'           => ['payment_channel' => 'in_store'],
+            'other'              => ['payment_channel' => 'other'],
+            'channel+account+month' => [
+                'payment_channel' => 'online',
+                'account_id'      => $volumeA['accounts'][2],
+                'from'            => '2024-03-01',
+                'to'              => '2024-03-31',
+            ],
+            'channel+everything' => [
+                'payment_channel' => 'in_store',
+                'account_id'      => $volumeA['accounts'][0],
+                'from'            => '2023-06-01',
+                'to'              => '2025-06-01',
+                'min_amount'      => '10',
+                'max_amount'      => '200',
+                'q'               => 'COFFEE',
+            ],
+        ];
+
+        $timings = [];
+        $responses = [];
+        foreach ($filters as $label => $query) {
+            $started = microtime(true);
+            $responses[$label] = $this->list($a, $query);
+            $timings[$label] = microtime(true) - $started;
+        }
+
+        $report = "\n[SC-006] first page:";
+        foreach ($timings as $label => $seconds) {
+            $report .= sprintf(' %s=%.0f ms;', $label, $seconds * 1000);
+        }
+        fwrite(STDERR, $report."\n");
+
+        $explain = DB::select(
+            'EXPLAIN SELECT * FROM plaid_transactions WHERE user_id = ? AND payment_channel = ? AND plaid_account_id = ? AND date >= ? AND date <= ? AND deleted_at IS NULL ORDER BY date DESC LIMIT 50',
+            [$a, 'online', $volumeA['accounts'][2], '2024-03-01', '2024-03-31']
+        );
+        fwrite(STDERR, '[SC-006] EXPLAIN: '.json_encode(array_map(fn ($r) => ['key' => $r->key, 'possible_keys' => $r->possible_keys, 'rows' => $r->rows, 'Extra' => $r->Extra], $explain))."\n");
+
+        foreach ($filters as $label => $query) {
+            $expected = self::expected($volumeA['rows'], $query);
+            $this->assertNotSame([], $expected, "premise: the {$label} filter matches some rows");
+
+            $response = $responses[$label];
+            $response->assertOk();
+            $this->assertSame(count($expected), $response->json('meta.total'), "{$label}: meta.total is the number of matching rows");
+
+            $page = (array) $response->json('data');
+            $this->assertCount(min(50, count($expected)), $page, "{$label}: the first page is full");
+            $expectedIds = array_flip(array_column($expected, 'id'));
+            foreach ($page as $row) {
+                $this->assertArrayHasKey($row['id'], $expectedIds, "{$label}: every returned row matches the filter");
+                $this->assertSame($query['payment_channel'], $row['payment_channel'], "{$label}: only that channel");
+            }
+
+            $this->assertLessThan(self::SC005_SECONDS, $timings[$label], sprintf('%s: first page in %.3f s (SC-006: under 2 s)', $label, $timings[$label]));
+        }
+
+        // Another user's rows never leak in, and rows with no channel never match.
+        $other = $this->list($b, ['payment_channel' => 'online'])->assertOk();
+        $this->assertSame(
+            DB::table('plaid_transactions')->where('user_id', $b)->where('payment_channel', 'online')->count(),
+            $other->json('meta.total')
+        );
     }
 }

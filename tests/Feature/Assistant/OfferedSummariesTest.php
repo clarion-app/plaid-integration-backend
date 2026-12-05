@@ -103,7 +103,7 @@ class OfferedSummariesTest extends TestCase
         $id = 'plaidIntegration.transactions.list';
         $summary = (string) ($this->summariesFrom($this->offered())[$id] ?? '');
 
-        foreach (['account', 'date', 'amount', 'search'] as $concept) {
+        foreach (['account', 'date', 'amount', 'channel', 'search'] as $concept) {
             $this->assertStringContainsStringIgnoringCase($concept, $summary, "$id: summary does not mention '$concept'");
         }
     }

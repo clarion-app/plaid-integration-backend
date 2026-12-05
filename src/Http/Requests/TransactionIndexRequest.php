@@ -3,6 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Http\Requests;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
 /**
@@ -24,6 +25,9 @@ class TransactionIndexRequest extends FormRequest
     /** A non-negative decimal at the column's scale (DECIMAL(19,4)). */
     public const AMOUNT_PATTERN = '/^\d{1,15}(\.\d{1,4})?$/';
 
+    /** The channels Plaid reports, as stored. */
+    public const PAYMENT_CHANNELS = ['online', 'in_store', 'other'];
+
     public function authorize(): bool
     {
         return true;
@@ -38,6 +42,7 @@ class TransactionIndexRequest extends FormRequest
             'min_amount' => ['nullable', 'string', 'regex:'.self::AMOUNT_PATTERN],
             'max_amount' => ['nullable', 'string', 'regex:'.self::AMOUNT_PATTERN],
             'q'          => ['nullable', 'string', 'max:255'],
+            'payment_channel' => ['nullable', 'string', Rule::in(self::PAYMENT_CHANNELS)],
             'page'       => ['nullable', 'integer', 'min:1'],
             'per_page'   => ['nullable', 'integer', 'min:1'],
         ];
@@ -46,6 +51,8 @@ class TransactionIndexRequest extends FormRequest
     public function messages(): array
     {
         return [
+            'payment_channel.in' => 'The selected payment channel is invalid.',
+            'payment_channel.string' => 'The selected payment channel is invalid.',
             'min_amount.regex' => 'The min amount must be a number such as 20 or 19.99.',
             'max_amount.regex' => 'The max amount must be a number such as 50 or 49.99.',
         ];
@@ -72,13 +79,13 @@ class TransactionIndexRequest extends FormRequest
     /**
      * The validated filters, absent or blank ones left out.
      *
-     * @return array{account_id?: string, from?: string, to?: string, min_amount?: string, max_amount?: string, q?: string}
+     * @return array{account_id?: string, from?: string, to?: string, min_amount?: string, max_amount?: string, q?: string, payment_channel?: string}
      */
     public function filters(): array
     {
         $validated = $this->validated();
         $out = [];
-        foreach (['account_id', 'from', 'to', 'min_amount', 'max_amount', 'q'] as $key) {
+        foreach (['account_id', 'from', 'to', 'min_amount', 'max_amount', 'q', 'payment_channel'] as $key) {
             $value = $validated[$key] ?? null;
             if (is_string($value) && $value !== '') {
                 $out[$key] = $value;
