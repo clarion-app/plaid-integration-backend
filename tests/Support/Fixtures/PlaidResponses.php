@@ -1,0 +1,202 @@
+<?php
+
+namespace Tests\Support\Fixtures;
+
+/**
+ * Plaid response builders using Plaid's documented field names (research R4,
+ * https://plaid.com/docs/api/). Every builder returns
+ * ['status' => int, 'body' => array], the shape ScriptedPlaidTransport::push()
+ * and PlaidStandInServer's ok_json take.
+ *
+ * Tokens here are fixture strings, never real token formats beyond the
+ * sentinels named in tasks.md.
+ */
+final class PlaidResponses
+{
+    public static function linkTokenCreate(
+        string $linkToken = 'link-sandbox-fixture-0001',
+        string $expiration = '2026-12-04T14:00:00Z',
+    ): array {
+        return self::ok([
+            'link_token' => $linkToken,
+            'expiration' => $expiration,
+            'request_id' => 'req-link-token-1',
+        ]);
+    }
+
+    public static function publicTokenExchange(
+        string $accessToken = 'access-sandbox-SENTINEL-137',
+        string $itemId = 'item-fixture-0001',
+    ): array {
+        return self::ok([
+            'access_token' => $accessToken,
+            'item_id'      => $itemId,
+            'request_id'   => 'req-exchange-1',
+        ]);
+    }
+
+    /**
+     * One /transactions/sync page.
+     *
+     * @param list<array> $added    transaction() results
+     * @param list<array> $modified transaction() results
+     * @param list<array|string> $removed transaction ids or ['transaction_id' => …]
+     * @param list<array> $accounts account() results (Plaid sends these; the package ignores them, R5)
+     */
+    public static function syncPage(
+        array $added = [],
+        array $modified = [],
+        array $removed = [],
+        array $accounts = [],
+        bool $hasMore = false,
+        string $nextCursor = 'cursor-fixture-1',
+        string $updateStatus = 'HISTORICAL_UPDATE_COMPLETE',
+    ): array {
+        return self::ok([
+            'accounts'                    => $accounts,
+            'added'                       => $added,
+            'modified'                    => $modified,
+            'removed'                     => array_map(
+                fn ($r) => is_array($r) ? $r : ['transaction_id' => $r, 'account_id' => null],
+                $removed
+            ),
+            'has_more'                    => $hasMore,
+            'next_cursor'                 => $nextCursor,
+            'transactions_update_status'  => $updateStatus,
+            'request_id'                  => 'req-sync-'.$nextCursor,
+        ]);
+    }
+
+    /** /accounts/get. */
+    public static function accountsGet(array $accounts, string $itemId = 'item-fixture-0001', string $institutionId = 'ins_fixture_1'): array
+    {
+        return self::ok([
+            'accounts'   => $accounts,
+            'item'       => [
+                'item_id'                 => $itemId,
+                'institution_id'          => $institutionId,
+                'available_products'      => [],
+                'billed_products'         => ['transactions'],
+                'consent_expiration_time' => null,
+                'error'                   => null,
+                'update_type'             => 'background',
+                'webhook'                 => '',
+            ],
+            'request_id' => 'req-accounts-get-1',
+        ]);
+    }
+
+    public static function itemRemove(): array
+    {
+        return self::ok(['request_id' => 'req-item-remove-1']);
+    }
+
+    /** A Plaid error body (https://plaid.com/docs/errors/). */
+    public static function error(
+        string $type,
+        string $code,
+        ?string $displayMessage = null,
+        int $status = 400,
+        string $errorMessage = 'fixture error message',
+    ): array {
+        return [
+            'status' => $status,
+            'body'   => [
+                'error_type'      => $type,
+                'error_code'      => $code,
+                'error_message'   => $errorMessage,
+                'display_message' => $displayMessage,
+                'request_id'      => 'req-error-'.strtolower($code),
+                'causes'          => [],
+                'status'          => $status,
+                'documentation_url' => 'https://plaid.com/docs/errors/',
+                'suggested_action'  => null,
+            ],
+        ];
+    }
+
+    /** One transaction object as /transactions/sync returns it. */
+    public static function transaction(
+        string $transactionId,
+        string $accountId,
+        float|int $amount = 42.15,
+        string $date = '2026-12-01',
+        string $name = 'Fixture Coffee Shop',
+        ?string $merchantName = 'Fixture Coffee',
+        bool $pending = false,
+        ?string $pendingTransactionId = null,
+        ?string $isoCurrencyCode = 'USD',
+        ?string $unofficialCurrencyCode = null,
+        ?string $authorizedDate = null,
+        ?string $categoryPrimary = 'FOOD_AND_DRINK',
+        ?string $categoryDetailed = 'FOOD_AND_DRINK_COFFEE',
+    ): array {
+        return [
+            'transaction_id'           => $transactionId,
+            'account_id'               => $accountId,
+            'amount'                   => $amount,
+            'iso_currency_code'        => $isoCurrencyCode,
+            'unofficial_currency_code' => $unofficialCurrencyCode,
+            'date'                     => $date,
+            'authorized_date'          => $authorizedDate,
+            'datetime'                 => null,
+            'authorized_datetime'      => null,
+            'name'                     => $name,
+            'merchant_name'            => $merchantName,
+            'merchant_entity_id'       => null,
+            'logo_url'                 => null,
+            'website'                  => null,
+            'payment_channel'          => 'in store',
+            'pending'                  => $pending,
+            'pending_transaction_id'   => $pendingTransactionId,
+            'account_owner'            => null,
+            'transaction_code'         => null,
+            'transaction_type'         => 'place',
+            'location'                 => [],
+            'payment_meta'             => [],
+            'counterparties'           => [],
+            'category'                 => null,
+            'category_id'              => null,
+            'personal_finance_category' => $categoryPrimary === null && $categoryDetailed === null ? null : [
+                'primary'          => $categoryPrimary,
+                'detailed'         => $categoryDetailed,
+                'confidence_level' => 'VERY_HIGH',
+            ],
+        ];
+    }
+
+    /** One account object as /accounts/get (and /transactions/sync) return it. */
+    public static function account(
+        string $accountId,
+        string $name = 'Fixture Checking',
+        ?string $mask = '0000',
+        string $type = 'depository',
+        ?string $subtype = 'checking',
+        float|int|null $current = 110.0,
+        float|int|null $available = 100.0,
+        ?string $isoCurrencyCode = 'USD',
+        ?string $unofficialCurrencyCode = null,
+        ?string $officialName = null,
+    ): array {
+        return [
+            'account_id'    => $accountId,
+            'balances'      => [
+                'available'                => $available,
+                'current'                  => $current,
+                'limit'                    => null,
+                'iso_currency_code'        => $isoCurrencyCode,
+                'unofficial_currency_code' => $unofficialCurrencyCode,
+            ],
+            'mask'          => $mask,
+            'name'          => $name,
+            'official_name' => $officialName,
+            'type'          => $type,
+            'subtype'       => $subtype,
+        ];
+    }
+
+    private static function ok(array $body): array
+    {
+        return ['status' => 200, 'body' => $body];
+    }
+}

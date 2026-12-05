@@ -1,33 +1,53 @@
 {
-  "name": "clarion-app/plaid-integration-backend",
-  "description": "Describe your package",
-  "type": "library",
-  "license": "MIT",
-  "autoload": {
-    "psr-4": {
-      "ClarionApp\\PlaidIntegration\\": "src/"
-    }
-  },
-  "authors": [
-    {
-      "name": "Tim Schwartz",
-      "email": "tim@metaverse.systems"
-    }
-  ],
-  "require": {
-    "clarion-app/eloquent-multichain-bridge": "dev-main",
-    "clarion-app/backend": "dev-main"
-  },
-  "extra": {
-    "laravel": {
-      "providers": [
-        "ClarionApp\\PlaidIntegration\\PlaidIntegrationServiceProvider"
-      ]
+    "name": "clarion-app/plaid-integration-backend",
+    "description": "Downloads your bank and credit card transactions through Plaid and keeps them on your Clarion node",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "ClarionApp\\PlaidIntegration\\": "src/"
+        }
     },
-    "clarion": {
-      "app-name": "@clarion-app/plaid-integration",
-      "description": "Provides operations to implement {user fills this in later}."
+    "authors": [
+        {
+            "name": "Tim Schwartz",
+            "email": "tim@metaverse.systems"
+        }
+    ],
+    "require": {
+        "ext-bcmath": "*",
+        "clarion-app/eloquent-multichain-bridge": "dev-main",
+        "clarion-app/backend": "dev-main",
+        "guzzlehttp/guzzle": "^7"
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "ClarionApp\\PlaidIntegration\\PlaidIntegrationServiceProvider"
+            ]
+        },
+        "clarion": {
+            "app-name": "@clarion-app/plaid-integration",
+            "description": "Downloads your bank and credit card transactions through Plaid and keeps them on your Clarion node"
+        }
+    },
+    "minimum-stability": "dev",
+    "require-dev": {
+        "orchestra/testbench": "^9",
+        "phpunit/phpunit": "^11"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "vendor/bin/phpunit --exclude-group real-db",
+        "test:real-db": "vendor/bin/phpunit tests/RealDatabase --group real-db --fail-on-empty-test-suite"
+    },
+    "config": {
+        "allow-plugins": {
+            "php-http/discovery": true
+        }
     }
-  },
-  "minimum-stability": "dev"
 }

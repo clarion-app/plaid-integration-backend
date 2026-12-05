@@ -3,14 +3,39 @@
 namespace ClarionApp\PlaidIntegration;
 
 use ClarionApp\Backend\ClarionPackageServiceProvider;
+use ClarionApp\PlaidIntegration\Console\SyncPlaidItemsCommand;
+use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
+use Illuminate\Console\Scheduling\Schedule;
+use RuntimeException;
 
 class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
 {
+    public function register(): void
+    {
+        parent::register();
+
+        $this->mergeConfigFrom(__DIR__.'/../config/plaid-integration.php', 'plaid-integration');
+
+        $this->app->singleton(PlaidClientFactory::class);
+    }
+
     public function boot(): void
     {
         parent::boot();
 
+        $this->assertLockOutlivesJob();
+
+        $this->publishes([
+            __DIR__.'/../config/plaid-integration.php' => config_path('plaid-integration.php'),
+        ], 'clarion-config');
+
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([SyncPlaidItemsCommand::class]);
+        }
+
+        $this->scheduleSweep();
 
         if(!$this->app->routesAreCached())
         {
@@ -18,8 +43,37 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         }
     }
 
-    public function register(): void
+    /**
+     * The every-minute sweep (research R2, R5). The mutex expiry is explicit
+     * minutes, never the 24-hour default (MISTAKES L-3). The callback only
+     * registers the event: no query, no Plaid call, nothing queued.
+     */
+    private function scheduleSweep(): void
     {
-        parent::register();
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+            $schedule->command(SyncPlaidItemsCommand::class)
+                ->everyMinute()
+                ->withoutOverlapping((int) config('plaid-integration.sweep_mutex_minutes', 5));
+        });
+    }
+
+    /**
+     * The sync lock must outlive the job (research R5): otherwise a slow run
+     * loses its lock before it finishes and a second run starts on the same
+     * cursor.
+     */
+    private function assertLockOutlivesJob(): void
+    {
+        $lockSeconds = (int) config('plaid-integration.lock_seconds');
+        $jobTimeout = (int) config('plaid-integration.job_timeout');
+
+        if ($lockSeconds <= $jobTimeout) {
+            throw new RuntimeException(sprintf(
+                'plaid-integration.lock_seconds (%d) must exceed plaid-integration.job_timeout (%d). '
+                .'A slow sync would lose its lock before it finishes.',
+                $lockSeconds,
+                $jobTimeout,
+            ));
+        }
     }
 }

@@ -1,0 +1,304 @@
+<?php
+
+namespace ClarionApp\PlaidIntegration\Controllers;
+
+use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
+use ClarionApp\PlaidIntegration\Jobs\RemovePlaidItemJob;
+use ClarionApp\PlaidIntegration\Models\PlaidCredential;
+use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
+use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
+use ClarionApp\PlaidIntegration\Plaid\PlaidError;
+use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
+use ClarionApp\PlaidIntegration\Sync\DuplicateLinkDetector;
+use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
+use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
+use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Institution links (contracts/api.md §POST /items, §GET /items). Every query
+ * is scoped to the caller; another user's link is a 404.
+ */
+class ItemController
+{
+    public function __construct(
+        private readonly PlaidClientFactory $factory,
+        private readonly DuplicateLinkDetector $duplicates,
+        private readonly SyncDispatcher $dispatcher,
+    ) {
+    }
+
+    public function index(Request $request): AnonymousResourceCollection
+    {
+        $items = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->with(['syncState', 'accounts'])
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get();
+
+        return ItemResource::collection($items);
+    }
+
+    public function show(Request $request, string $id): ItemResource
+    {
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->with(['syncState', 'accounts'])
+            ->firstOrFail();
+
+        return ItemResource::make($item);
+    }
+
+    /**
+     * POST /items/{id}/refresh (contracts/api.md, FR-012): request a download
+     * now through SyncDispatcher. 202 {queued: true}, or {queued: false,
+     * reason: already_syncing} when the stamps show one queued or running.
+     * 409 when the link is needs_attention (including the keys_changed
+     * overlay), removing or disconnected; nothing is requested then.
+     */
+    public function refresh(Request $request, string $id): JsonResponse
+    {
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->with('syncState')
+            ->firstOrFail();
+
+        $status = $item->syncState?->status;
+        if ($status === null || in_array($status, SyncDispatcher::UNSYNCABLE_STATUSES, true)) {
+            return response()->json(['error' => 'not_syncable', 'status' => $status], 409);
+        }
+        if (LinkAvailability::keysChanged($item)) {
+            return response()->json(['error' => 'not_syncable', 'status' => PlaidItemSyncState::STATUS_NEEDS_ATTENTION, 'attention_reason' => 'keys_changed'], 409);
+        }
+
+        $outcome = $this->dispatcher->request((string) $item->id);
+        if ($outcome === SyncDispatcher::QUEUED) {
+            return response()->json(['queued' => true], 202);
+        }
+        if ($outcome === SyncDispatcher::ALREADY_SYNCING) {
+            return response()->json(['queued' => false, 'reason' => SyncDispatcher::ALREADY_SYNCING], 202);
+        }
+        if ($outcome === SyncDispatcher::NOT_SYNCABLE) {
+            // The state changed between the check above and the dispatcher's lock.
+            return response()->json(['error' => 'not_syncable'], 409);
+        }
+
+        abort(404);
+    }
+
+    /**
+     * POST /items/{id}/repaired (contracts/api.md): called after update-mode
+     * Link succeeds, with body {mode: repair|accounts} (default repair).
+     *
+     * - repair: the link must be needs_attention (not transactions_unavailable)
+     *   and not under the keys_changed overlay. It becomes active, its
+     *   attention and error fields are cleared, and a download is requested
+     *   through SyncDispatcher (which refuses needs_attention, so the status
+     *   is written first, in the same transaction).
+     * - accounts: the link must be active or failed and not under the
+     *   overlay. A download is requested; a repeat while one is queued
+     *   requests nothing more.
+     *
+     * Anything else is 409 with nothing written or queued. The rules are
+     * LinkAvailability::updateModeRefusal(), re-checked under the row lock.
+     */
+    public function repaired(Request $request, string $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'mode' => ['nullable', 'string', 'in:repair,accounts'],
+        ]);
+        $mode = $validated['mode'] ?? LinkAvailability::MODE_REPAIR;
+
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->firstOrFail();
+        $credential = PlaidCredential::where('user_id', (string) $item->user_id)->first();
+
+        $refusal = DB::transaction(function () use ($item, $mode, $credential) {
+            $state = PlaidItemSyncState::where('plaid_item_id', $item->id)->lockForUpdate()->first();
+
+            $refusal = LinkAvailability::updateModeRefusal($item, $state, $mode, $credential);
+            if ($refusal !== null) {
+                return $refusal;
+            }
+
+            if ($mode === LinkAvailability::MODE_REPAIR) {
+                $state->status = PlaidItemSyncState::STATUS_ACTIVE;
+                $state->attention_reason = null;
+                $state->last_error_code = null;
+                $state->last_error_message = null;
+                $state->retry_count = 0;
+                $state->next_retry_at = null;
+                $state->save();
+            }
+
+            $outcome = $this->dispatcher->request((string) $item->id);
+            if (!in_array($outcome, [SyncDispatcher::QUEUED, SyncDispatcher::ALREADY_SYNCING], true)) {
+                // Cannot happen under the lock (active/failed are syncable);
+                // refuse rather than report a download that was not requested.
+                throw new \LogicException('SyncDispatcher refused a repaired link: '.$outcome);
+            }
+
+            return null;
+        });
+
+        if ($refusal !== null) {
+            return response()->json(array_filter($refusal, fn ($v) => $v !== null), 409);
+        }
+
+        $item = $item->fresh(['syncState', 'accounts']);
+        ItemStatusBroadcast::send($item);
+
+        return ItemResource::make($item)->response()->setStatusCode(200);
+    }
+
+    /**
+     * DELETE /items/{id}?keep_data=true|false (contracts/api.md, FR-024;
+     * data-model.md §Removal semantics).
+     *
+     * keep_data is required and must be the literal `true` or `false`. Under
+     * lockForUpdate on the sync-state row the link becomes `removing`, the
+     * choice and removal_requested_at are stored (the give-up clock is not
+     * restarted by a repeat request), and next_retry_at is set one retry step
+     * ahead as a safety net, so the sweep re-queues the removal if its job is
+     * lost. RemovePlaidItemJob is queued after commit. No Plaid call is made
+     * here. Any link may be removed, including a disconnected one (a kept
+     * removal, or a link Plaid disconnected). 202 {data: Item}.
+     */
+    public function destroy(Request $request, string $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'keep_data' => ['required', 'string', 'in:true,false'],
+        ]);
+        $keepData = $validated['keep_data'] === 'true';
+
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->firstOrFail();
+
+        $accepted = DB::transaction(function () use ($item, $keepData) {
+            $state = PlaidItemSyncState::where('plaid_item_id', $item->id)->lockForUpdate()->first();
+            if ($state === null) {
+                return false;
+            }
+
+            $now = Carbon::now();
+            if ($state->status !== PlaidItemSyncState::STATUS_REMOVING || $state->removal_requested_at === null) {
+                $state->removal_requested_at = $now;
+                $state->retry_count = 0;
+            }
+            $state->status = PlaidItemSyncState::STATUS_REMOVING;
+            $state->removal_keep_data = $keepData;
+            $firstStep = (int) (array_values((array) config('plaid-integration.retry_ladder_minutes', [1]))[0] ?? 1);
+            $state->next_retry_at = $now->copy()->addMinutes(max(1, $firstStep));
+            $state->save();
+
+            RemovePlaidItemJob::dispatch((string) $item->id)->afterCommit();
+
+            return true;
+        });
+
+        if (!$accepted) {
+            abort(404);
+        }
+
+        $item = $item->fresh(['syncState', 'accounts']);
+        ItemStatusBroadcast::send($item);
+
+        return ItemResource::make($item)->response()->setStatusCode(202);
+    }
+
+    /**
+     * Exchange the public token, refuse a duplicate (removing the new Item at
+     * Plaid), otherwise store the link, its token and its sync state in one
+     * transaction and request the first download after commit.
+     */
+    public function store(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'public_token'       => ['required', 'string', 'max:255'],
+            'institution'        => ['required', 'array'],
+            'institution.id'     => ['nullable', 'string', 'max:255'],
+            'institution.name'   => ['required', 'string'],
+            'accounts'           => ['present', 'array'],
+            'accounts.*.id'      => ['nullable', 'string'],
+            'accounts.*.mask'    => ['nullable', 'string'],
+            'accounts.*.type'    => ['nullable', 'string'],
+            'accounts.*.subtype' => ['nullable', 'string'],
+        ]);
+
+        $userId = (string) $request->user()->id;
+        $credential = PlaidCredential::where('user_id', $userId)->first();
+        if ($credential === null) {
+            return response()->json(['error' => 'credentials_missing'], 409);
+        }
+
+        $client = $this->factory->forCredential($credential);
+
+        try {
+            $exchange = $client->exchangePublicToken($validated['public_token']);
+        } catch (PlaidError) {
+            return LinkTokenController::unavailable();
+        }
+
+        $accessToken = $exchange['access_token'] ?? null;
+        $plaidItemId = $exchange['item_id'] ?? null;
+        if (!is_string($accessToken) || $accessToken === '' || !is_string($plaidItemId) || $plaidItemId === '') {
+            return LinkTokenController::unavailable();
+        }
+
+        $institutionId = $validated['institution']['id'] ?? null;
+        $existingId = $this->duplicates->existingLinkId($userId, $institutionId, $validated['accounts']);
+        if ($existingId !== null) {
+            try {
+                $client->removeItem($accessToken);
+            } catch (PlaidError $e) {
+                Log::warning('plaid-integration: could not remove a duplicate Item at Plaid', [
+                    'error_code' => $e->errorCode,
+                ]);
+            }
+
+            return response()->json(['error' => 'already_linked', 'item_id' => $existingId], 409);
+        }
+
+        $item = DB::transaction(function () use ($userId, $plaidItemId, $institutionId, $validated, $credential, $accessToken) {
+            $item = new PlaidItem();
+            $item->user_id = $userId;
+            $item->plaid_item_id = $plaidItemId;
+            $item->institution_id = $institutionId;
+            $item->institution_name = $validated['institution']['name'];
+            $item->key_fingerprint = KeyFingerprint::forCredential($credential);
+            $item->save();
+
+            $secret = new PlaidItemSecret();
+            $secret->plaid_item_id = $item->id;
+            $secret->user_id = $userId;
+            $secret->access_token = $accessToken;
+            $secret->save();
+
+            $ladder = array_values((array) config('plaid-integration.readiness_poll_minutes', [1]));
+            $state = new PlaidItemSyncState();
+            $state->plaid_item_id = $item->id;
+            $state->user_id = $userId;
+            $state->status = PlaidItemSyncState::STATUS_SYNCING_HISTORY;
+            $state->readiness_deadline = Carbon::now()->addMinutes(array_sum($ladder));
+            $state->save();
+
+            return $item;
+        });
+
+        $this->dispatcher->request($item->id);
+
+        $item = $item->fresh(['syncState', 'accounts']);
+        ItemStatusBroadcast::send($item);
+
+        return ItemResource::make($item)->response()->setStatusCode(201);
+    }
+}

@@ -1,0 +1,81 @@
+<?php
+
+namespace Tests\Unit\Support;
+
+use ClarionApp\PlaidIntegration\Support\DeterministicId;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Ramsey\Uuid\Rfc4122\FieldsInterface;
+use Ramsey\Uuid\Uuid;
+
+/**
+ * T011 — deterministic UUIDv5 ids for accounts and transactions (research R3),
+ * so a republish after a rollback updates the same rows on peers.
+ */
+class DeterministicIdTest extends TestCase
+{
+    private const USER_A = '0b6f1c1e-2a4b-4d5e-8f90-1a2b3c4d5e6f';
+    private const USER_B = '9c8d7e6f-5a4b-4c3d-9e1f-0a1b2c3d4e5f';
+
+    #[Test]
+    public function the_same_user_and_plaid_id_always_give_the_same_v5_uuid(): void
+    {
+        $first = DeterministicId::transaction(self::USER_A, 'txn-fixture-1');
+        $second = DeterministicId::transaction(self::USER_A, 'txn-fixture-1');
+
+        $this->assertSame($first, $second);
+        $this->assertTrue(Uuid::isValid($first), "'{$first}' is not a UUID");
+
+        $fields = Uuid::fromString($first)->getFields();
+        $this->assertInstanceOf(FieldsInterface::class, $fields);
+        $this->assertSame(5, $fields->getVersion());
+        $this->assertSame(Uuid::RFC_4122, $fields->getVariant());
+    }
+
+    #[Test]
+    public function account_ids_are_v5_uuids_too(): void
+    {
+        $id = DeterministicId::account(self::USER_A, 'acc-fixture-1');
+
+        $this->assertTrue(Uuid::isValid($id), "'{$id}' is not a UUID");
+        $this->assertSame(5, Uuid::fromString($id)->getFields()->getVersion());
+        $this->assertSame($id, DeterministicId::account(self::USER_A, 'acc-fixture-1'));
+    }
+
+    #[Test]
+    public function a_different_user_or_plaid_id_gives_a_different_uuid(): void
+    {
+        $base = DeterministicId::transaction(self::USER_A, 'txn-fixture-1');
+
+        $this->assertNotSame($base, DeterministicId::transaction(self::USER_B, 'txn-fixture-1'));
+        $this->assertNotSame($base, DeterministicId::transaction(self::USER_A, 'txn-fixture-2'));
+    }
+
+    #[Test]
+    public function transaction_and_account_namespaces_differ(): void
+    {
+        $this->assertNotSame(
+            DeterministicId::transaction(self::USER_A, 'same-plaid-id'),
+            DeterministicId::account(self::USER_A, 'same-plaid-id'),
+        );
+        $this->assertNotSame(DeterministicId::TRANSACTION_NAMESPACE, DeterministicId::ACCOUNT_NAMESPACE);
+        $this->assertTrue(Uuid::isValid(DeterministicId::TRANSACTION_NAMESPACE));
+        $this->assertTrue(Uuid::isValid(DeterministicId::ACCOUNT_NAMESPACE));
+    }
+
+    #[Test]
+    public function the_name_hashed_is_user_id_colon_plaid_id_per_data_model(): void
+    {
+        $this->assertTrue(Uuid::isValid(DeterministicId::TRANSACTION_NAMESPACE), 'TRANSACTION_NAMESPACE is not a UUID');
+        $this->assertTrue(Uuid::isValid(DeterministicId::ACCOUNT_NAMESPACE), 'ACCOUNT_NAMESPACE is not a UUID');
+
+        $this->assertSame(
+            Uuid::uuid5(DeterministicId::TRANSACTION_NAMESPACE, self::USER_A.':txn-fixture-1')->toString(),
+            DeterministicId::transaction(self::USER_A, 'txn-fixture-1'),
+        );
+        $this->assertSame(
+            Uuid::uuid5(DeterministicId::ACCOUNT_NAMESPACE, self::USER_A.':acc-fixture-1')->toString(),
+            DeterministicId::account(self::USER_A, 'acc-fixture-1'),
+        );
+    }
+}

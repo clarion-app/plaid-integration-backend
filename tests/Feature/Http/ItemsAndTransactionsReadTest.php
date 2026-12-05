@@ -1,0 +1,243 @@
+<?php
+
+namespace Tests\Feature\Http;
+
+use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
+use ClarionApp\PlaidIntegration\Support\DeterministicId;
+use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
+use Illuminate\Support\Carbon;
+use PHPUnit\Framework\Attributes\Test;
+use Tests\Feature\Concerns\LinksInstitutions;
+use Tests\Support\Fixtures\PlaidResponses;
+use Tests\TestCase;
+
+/**
+ * T031 — GET /items and GET /transactions (unfiltered) over state built by
+ * the real link-and-sync path (contracts/api.md §Links, §Transactions;
+ * data-model.md "syncing"; FR-003, FR-013, FR-014, FR-017, FR-027, SC-008).
+ */
+class ItemsAndTransactionsReadTest extends TestCase
+{
+    use LinksInstitutions;
+
+    private const ITEM_KEYS = [
+        'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
+        'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts',
+    ];
+
+    private const ACCOUNT_KEYS = [
+        'id', 'name', 'official_name', 'mask', 'type', 'subtype', 'currency_code',
+        'current_balance', 'available_balance', 'balance_updated_at', 'closed', 'disconnected',
+    ];
+
+    private const TRANSACTION_KEYS = [
+        'id', 'account_id', 'account_name', 'date', 'authorized_date', 'name', 'merchant_name',
+        'amount', 'direction', 'currency_code', 'category_primary', 'category_detailed', 'pending',
+        'account_disconnected',
+    ];
+
+    private function accounts(): array
+    {
+        return [
+            PlaidResponses::account('acc-1', name: 'Fixture Checking', mask: '0000', type: 'depository', subtype: 'checking', current: 1234.56, available: 1200.0),
+            PlaidResponses::account('acc-2', name: 'Fixture Card', mask: '4444', type: 'credit', subtype: 'credit card', current: 25.5, available: null,
+                isoCurrencyCode: 'CAD'),
+        ];
+    }
+
+    private function assertNoSecretIn(string $text): void
+    {
+        foreach ([self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_SECRET, self::SENTINEL_CLIENT_ID, '"cursor"', '"access_token"', '"secret"', 'cursor-item-fixture'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text);
+        }
+    }
+
+    private function getItem($user, string $itemId): array
+    {
+        $response = $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        foreach ($response->json('data') as $item) {
+            if ($item['id'] === $itemId) {
+                return $item;
+            }
+        }
+        $this->fail("item {$itemId} is not listed");
+    }
+
+    #[Test]
+    public function get_items_returns_items_with_nested_accounts_money_as_strings_and_no_secret(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($user, $plaid, [
+            PlaidResponses::transaction('tx-1', 'acc-1'),
+        ], $this->accounts());
+
+        $response = $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        $this->assertNoSecretIn($response->getContent());
+        $this->assertSame(['data'], array_keys($response->json()));
+        $this->assertCount(1, $response->json('data'));
+
+        $item = $response->json('data.0');
+        $this->assertEqualsCanonicalizing(self::ITEM_KEYS, array_keys($item));
+        $this->assertSame($itemId, $item['id']);
+        $this->assertSame('First Platypus Bank', $item['institution_name']);
+        $this->assertSame('active', $item['status']);
+        $this->assertFalse($item['syncing']);
+        $this->assertNull($item['attention_reason']);
+        $this->assertFalse($item['no_transactions_reported']);
+        $this->assertFalse($item['revoke_unconfirmed']);
+        $this->assertIsString($item['last_success_at']);
+        $this->assertSame('2026-12-04T10:00:00', substr($item['last_success_at'], 0, 19));
+
+        $this->assertCount(2, $item['accounts']);
+        $byId = array_column($item['accounts'], null, 'id');
+        $checking = $byId[DeterministicId::account($user->id, 'acc-1')];
+        $this->assertEqualsCanonicalizing(self::ACCOUNT_KEYS, array_keys($checking));
+        $this->assertSame('Fixture Checking', $checking['name']);
+        $this->assertSame('0000', $checking['mask']);
+        $this->assertSame('depository', $checking['type']);
+        $this->assertSame('checking', $checking['subtype']);
+        $this->assertSame('USD', $checking['currency_code']);
+        $this->assertSame('1234.5600', $checking['current_balance'], 'money is a decimal string, never a JSON number');
+        $this->assertSame('1200.0000', $checking['available_balance']);
+        $this->assertIsString($checking['balance_updated_at']);
+        $this->assertFalse($checking['closed']);
+        $this->assertFalse($checking['disconnected']);
+
+        $card = $byId[DeterministicId::account($user->id, 'acc-2')];
+        $this->assertSame('25.5000', $card['current_balance']);
+        $this->assertNull($card['available_balance']);
+        $this->assertSame('CAD', $card['currency_code']);
+    }
+
+    #[Test]
+    public function syncing_is_derived_from_the_sync_state_stamps(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($user, $plaid, [], $this->accounts());
+        $lockSeconds = (int) config('plaid-integration.lock_seconds');
+
+        $this->assertFalse($this->getItem($user, $itemId)['syncing'], 'nothing requested after the first download finished');
+
+        // Requested through the one dispatcher: true.
+        $this->travel(1)->minutes();
+        $this->app->make(SyncDispatcher::class)->request($itemId);
+        $this->assertTrue($this->getItem($user, $itemId)['syncing'], 'true after SyncDispatcher::request()');
+
+        // A running job's heartbeat keeps it true past lock_seconds from the request.
+        $this->travel($lockSeconds + 60)->seconds();
+        PlaidItemSyncState::where('plaid_item_id', $itemId)->update([
+            'sync_started_at'   => Carbon::now()->subSeconds($lockSeconds),
+            'sync_heartbeat_at' => Carbon::now()->subSeconds(5),
+        ]);
+        $this->assertTrue($this->getItem($user, $itemId)['syncing'], 'still true while the job heartbeats');
+
+        // The job finishes: false.
+        $this->runQueuedSync($plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-2')], $this->accounts());
+        $this->assertFalse($this->getItem($user, $itemId)['syncing'], 'false after sync_finished_at');
+
+        // A request whose job never ran (crashed worker) stops counting after lock_seconds.
+        $this->travel(1)->minutes();
+        $this->app->make(SyncDispatcher::class)->request($itemId);
+        $this->assertTrue($this->getItem($user, $itemId)['syncing']);
+        $this->travel($lockSeconds + 1)->seconds();
+        $this->assertFalse($this->getItem($user, $itemId)['syncing'], 'a stale request older than lock_seconds is not syncing');
+    }
+
+    #[Test]
+    public function get_transactions_unfiltered_is_date_desc_id_desc_50_per_page_with_derived_fields(): void
+    {
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+
+        $transactions = [];
+        for ($i = 1; $i <= 57; $i++) {
+            // Several rows share each date, so the id tiebreak matters.
+            $date = Carbon::parse('2026-11-01')->addDays($i % 9)->toDateString();
+            $transactions[] = PlaidResponses::transaction("tx-{$i}", 'acc-1', amount: $i + 0.25, date: $date, name: "Fixture Shop {$i}");
+        }
+        $transactions[] = PlaidResponses::transaction('tx-refund', 'acc-1', amount: -10.0, date: '2026-12-02', name: 'Fixture Refund');
+        $transactions[] = PlaidResponses::transaction('tx-cad', 'acc-2', amount: 5.0, date: '2026-12-03', name: 'Fixture Maple Cafe',
+            isoCurrencyCode: 'CAD');
+        $transactions[] = PlaidResponses::transaction('tx-bare', 'acc-1', amount: 1.0, date: '2026-12-01', name: 'Fixture Bare',
+            merchantName: null, categoryPrimary: null, categoryDetailed: null);
+        $this->linkAndSync($user, $plaid, $transactions, $this->accounts());
+
+        $page1 = $this->actingAs($user, 'api')->getJson($this->api('/transactions'))->assertOk();
+        $this->assertNoSecretIn($page1->getContent());
+        $this->assertSame(['page' => 1, 'per_page' => 50, 'total' => 60], $page1->json('meta'));
+        $this->assertCount(50, $page1->json('data'));
+
+        $page2 = $this->getJson($this->api('/transactions?page=2'))->assertOk();
+        $this->assertSame(['page' => 2, 'per_page' => 50, 'total' => 60], $page2->json('meta'));
+        $this->assertCount(10, $page2->json('data'));
+
+        // Order: date desc, then id desc.
+        $expected = PlaidTransaction::where('user_id', $user->id)->get(['id', 'date'])
+            ->map(fn ($t) => ['id' => $t->id, 'date' => $t->date])->all();
+        usort($expected, fn ($a, $b) => [$b['date'], $b['id']] <=> [$a['date'], $a['id']]);
+        $returned = array_merge($page1->json('data'), $page2->json('data'));
+        $this->assertSame(array_column($expected, 'id'), array_column($returned, 'id'));
+
+        $rows = array_column($returned, null, 'id');
+        foreach ($returned as $row) {
+            $this->assertEqualsCanonicalizing(self::TRANSACTION_KEYS, array_keys($row), 'every row has every field, nulls included');
+        }
+
+        $out = $rows[DeterministicId::transaction($user->id, 'tx-1')];
+        $this->assertSame('1.2500', $out['amount']);
+        $this->assertSame('out', $out['direction'], 'a positive amount is money out');
+        $this->assertSame(DeterministicId::account($user->id, 'acc-1'), $out['account_id']);
+        $this->assertSame('Fixture Checking', $out['account_name']);
+        $this->assertSame('USD', $out['currency_code']);
+        $this->assertFalse($out['pending']);
+        $this->assertFalse($out['account_disconnected']);
+
+        $in = $rows[DeterministicId::transaction($user->id, 'tx-refund')];
+        $this->assertSame('-10.0000', $in['amount']);
+        $this->assertSame('in', $in['direction'], 'a negative amount is money in');
+
+        $cad = $rows[DeterministicId::transaction($user->id, 'tx-cad')];
+        $this->assertSame('CAD', $cad['currency_code'], 'the currency is per row');
+        $this->assertSame('Fixture Card', $cad['account_name']);
+        $this->assertSame('2026-12-03', $cad['date']);
+
+        $bare = $rows[DeterministicId::transaction($user->id, 'tx-bare')];
+        $this->assertArrayHasKey('merchant_name', $bare);
+        $this->assertNull($bare['merchant_name'], 'a missing merchant is null, never omitted');
+        $this->assertNull($bare['category_primary']);
+        $this->assertNull($bare['category_detailed']);
+    }
+
+    #[Test]
+    public function another_user_sees_nothing_of_mine_and_gets_404_for_my_item(): void
+    {
+        $a = $this->makeUser();
+        $b = $this->makeUser();
+        $this->sentinelCredentials($a);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($a, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], $this->accounts());
+
+        $this->actingAs($a, 'api')->getJson($this->api('/items/'.$itemId))->assertOk()->assertJsonPath('data.id', $itemId);
+
+        $this->actingAs($b, 'api')->getJson($this->api('/items'))->assertOk()->assertExactJson(['data' => []]);
+        $this->actingAs($b, 'api')->getJson($this->api('/transactions'))->assertOk()
+            ->assertJsonPath('data', [])
+            ->assertJsonPath('meta.total', 0);
+        $this->actingAs($b, 'api')->getJson($this->api('/items/'.$itemId))->assertStatus(404);
+    }
+
+    #[Test]
+    public function unauthenticated_reads_are_401(): void
+    {
+        $this->getJson($this->api('/items'))->assertStatus(401);
+        $this->getJson($this->api('/transactions'))->assertStatus(401);
+    }
+}
