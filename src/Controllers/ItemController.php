@@ -93,6 +93,15 @@ class ItemController
     }
 
     /**
+     * POST /items/{id}/repaired (contracts/api.md): called after update-mode
+     * Link succeeds. T069 stub; T070 implements it.
+     */
+    public function repaired(Request $request, string $id): JsonResponse
+    {
+        return response()->json([], 501);
+    }
+
+    /**
      * Exchange the public token, refuse a duplicate (removing the new Item at
      * Plaid), otherwise store the link, its token and its sync state in one
      * transaction and request the first download after commit.
