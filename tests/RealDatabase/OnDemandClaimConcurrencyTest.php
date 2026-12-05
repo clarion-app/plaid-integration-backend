@@ -44,12 +44,20 @@ class OnDemandClaimConcurrencyTest extends RealDatabaseTestCase
         'plaid_bank_fetches', 'plaid_balance_reads', 'plaid_action_memos', 'jobs', 'failed_jobs', 'cache', 'cache_locks',
     ];
 
+    protected function getEnvironmentSetUp($app): void
+    {
+        parent::getEnvironmentSetUp($app);
+
+        // Two screens of one owner: a request guard over the bearer token. It
+        // is set here, after the base class's session guard: Testbench runs
+        // defineEnvironment() first, so a value set there is overwritten.
+        $app['config']->set('auth.guards.api', ['driver' => 'plaid-two-screens', 'provider' => 'users']);
+    }
+
     protected function defineEnvironment($app): void
     {
         parent::defineEnvironment($app);
 
-        // Two screens of one owner: a request guard over the bearer token.
-        $app['config']->set('auth.guards.api', ['driver' => 'plaid-two-screens', 'provider' => 'users']);
         // The shared database cache and queue, as on a node with several workers.
         $app['config']->set('cache.default', 'database');
         $app['config']->set('cache.stores.database', [

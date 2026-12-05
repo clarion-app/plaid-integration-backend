@@ -59,10 +59,13 @@ class TransactionSyncer
     {
         $firstCursor = $state->cursor;
         $restarts = 0;
+        // The run's own start (the job stamped it on entry): what a changed
+        // row is dated with, never re-read from the locked row (spec 142 R6).
+        $runStart = $state->sync_started_at ?? Carbon::now();
 
         while (true) {
             try {
-                return $this->applyUpdate($item, $state, $client, $accessToken, $firstCursor);
+                return $this->applyUpdate($item, $state, $client, $accessToken, $firstCursor, $runStart);
             } catch (PlaidError $e) {
                 if ($e->errorCode !== self::MUTATION_DURING_PAGINATION || $restarts >= self::MAX_RESTARTS) {
                     throw $e;
@@ -72,7 +75,7 @@ class TransactionSyncer
         }
     }
 
-    private function applyUpdate(PlaidItem $item, PlaidItemSyncState $state, PlaidClient $client, string $accessToken, ?string $cursor): string
+    private function applyUpdate(PlaidItem $item, PlaidItemSyncState $state, PlaidClient $client, string $accessToken, ?string $cursor, Carbon $runStart): string
     {
         $startedFromScratch = $cursor === null;
 
@@ -88,21 +91,29 @@ class TransactionSyncer
             $cursor = is_string($next) && $next !== '' ? $next : $cursor;
             $hasMore = (bool) ($page['has_more'] ?? false);
 
-            $written = DB::transaction(function () use ($item, $state, $page, $hasMore, $cursor, $updateStatus, $startedFromScratch) {
+            $written = DB::transaction(function () use ($item, $state, $page, $hasMore, $cursor, $updateStatus, $startedFromScratch, $runStart) {
                 $locked = PlaidItemSyncState::whereKey($state->getKey())->lockForUpdate()->first();
                 if ($locked === null || self::isStopped($locked)) {
                     return $locked;
                 }
 
+                $changed = false;
                 foreach (['added', 'modified'] as $list) {
                     foreach ((array) ($page[$list] ?? []) as $entry) {
                         if (is_array($entry)) {
-                            $this->upsert($item, $entry);
+                            $changed = $this->upsert($item, $entry) || $changed;
                         }
                     }
                 }
                 foreach ((array) ($page['removed'] ?? []) as $entry) {
-                    $this->remove($item, $entry);
+                    $changed = $this->remove($item, $entry) || $changed;
+                }
+
+                // Only a page that inserted, changed, deleted or restored a
+                // row dates the link's last change, with the run's start,
+                // never moved backward (spec 142 R4 rule 2, R6).
+                if ($changed && ($locked->transactions_changed_at === null || $locked->transactions_changed_at->lessThan($runStart))) {
+                    $locked->transactions_changed_at = $runStart;
                 }
 
                 $locked->sync_heartbeat_at = Carbon::now();
@@ -147,24 +158,26 @@ class TransactionSyncer
      * Soft-delete a removed transaction. An id never stored, or a row already
      * deleted, is left alone, so a replay is a no-op.
      */
-    private function remove(PlaidItem $item, mixed $entry): void
+    private function remove(PlaidItem $item, mixed $entry): bool
     {
         $plaidId = is_array($entry) ? ($entry['transaction_id'] ?? null) : $entry;
         if (!is_string($plaidId) || $plaidId === '') {
-            return;
+            return false;
         }
 
         $tx = PlaidTransaction::where('user_id', (string) $item->user_id)
             ->where('plaid_transaction_id', $plaidId)
             ->first();
-        $tx?->delete();
+
+        return $tx !== null && (bool) $tx->delete();
     }
 
-    private function upsert(PlaidItem $item, array $entry): void
+    /** @return bool whether a row was inserted, changed or restored */
+    private function upsert(PlaidItem $item, array $entry): bool
     {
         $plaidId = (string) ($entry['transaction_id'] ?? '');
         if ($plaidId === '') {
-            return;
+            return false;
         }
 
         $userId = (string) $item->user_id;
@@ -206,7 +219,7 @@ class TransactionSyncer
             $tx->deleted_at = null;
         }
 
-        ChangeWriter::saveIfChanged($tx);
+        return ChangeWriter::saveIfChanged($tx);
     }
 
     /**

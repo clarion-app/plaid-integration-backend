@@ -38,6 +38,8 @@ class AssistantOffering
         '/api/clarion-app/plaid-integration/link-token',
         '/clarion-app/plaid-integration/items/*/repaired*',
         '/api/clarion-app/plaid-integration/items/*/repaired*',
+        '/clarion-app/plaid-integration/items/*/bank-fetch*',
+        '/api/clarion-app/plaid-integration/items/*/bank-fetch*',
         '/clarion-app/plaid-integration/logos/*',
         '/api/clarion-app/plaid-integration/logos/*',
     ];

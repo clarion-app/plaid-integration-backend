@@ -6,6 +6,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
+use ClarionApp\PlaidIntegration\Sync\BankFetchState;
 use ClarionApp\PlaidIntegration\Sync\ConnectionHealth;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\SyncStamps;
@@ -24,6 +25,8 @@ use Illuminate\Support\Carbon;
 class ItemResource extends JsonResource
 {
     public const HISTORY_COMPLETE = 'HISTORICAL_UPDATE_COMPLETE';
+
+    private const FINGERPRINT_RELATION = 'keyFingerprint';
 
     private bool $withAccounts = true;
 
@@ -51,8 +54,9 @@ class ItemResource extends JsonResource
         // The keys_changed overlay (R1, data-model.md): computed here, never
         // stored. A link being removed or already disconnected keeps its own
         // status: removal works without matching keys.
+        $keysChanged = self::keysChanged($item);
         $overlaid = !in_array($status, [PlaidItemSyncState::STATUS_REMOVING, PlaidItemSyncState::STATUS_DISCONNECTED], true)
-            && LinkAvailability::keysChanged($item);
+            && $keysChanged;
         if ($overlaid) {
             $status = PlaidItemSyncState::STATUS_NEEDS_ATTENTION;
             $attentionReason = LinkAvailability::REASON_KEYS_CHANGED;
@@ -117,6 +121,15 @@ class ItemResource extends JsonResource
                 'problem_reported'  => $this->problemReported($institution, $now),
                 'logo_id'           => $item->institutionLogo()?->served_id,
             ],
+            'bank_fetch'               => BankFetchState::view(
+                $item->bankFetch,
+                $state,
+                $item,
+                $item->actionMemos->firstWhere('action', BankFetchState::ACTION),
+                self::hasSecret($item),
+                $keysChanged,
+                $now,
+            ),
         ];
 
         if ($this->withAccounts) {
@@ -129,6 +142,36 @@ class ItemResource extends JsonResource
         }
 
         return $data;
+    }
+
+    /**
+     * Whether the owner's keys no longer match the ones this link was made
+     * with. A list sets the owner's fingerprint once as the `keyFingerprint`
+     * relation (so no per-item query); a single link reads it itself.
+     */
+    private static function keysChanged(PlaidItem $item): bool
+    {
+        if ($item->relationLoaded(self::FINGERPRINT_RELATION)) {
+            return LinkAvailability::keysChangedAgainst($item, $item->getRelation(self::FINGERPRINT_RELATION)['fingerprint']);
+        }
+
+        return LinkAvailability::keysChanged($item);
+    }
+
+    /** Whether this node holds the link's token: `withExists('secret')` on a list, a query otherwise. */
+    private static function hasSecret(PlaidItem $item): bool
+    {
+        $loaded = $item->getAttribute('secret_exists');
+
+        return $loaded !== null ? (bool) $loaded : $item->secret()->exists();
+    }
+
+    /** Set the owner's current key fingerprint on every item of a list, read once. */
+    public static function shareKeyFingerprint(iterable $items, ?string $fingerprint): void
+    {
+        foreach ($items as $item) {
+            $item->setRelation(self::FINGERPRINT_RELATION, ['fingerprint' => $fingerprint]);
+        }
     }
 
     private function problemReported(PlaidInstitution $institution, Carbon $now): bool

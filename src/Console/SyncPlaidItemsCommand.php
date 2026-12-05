@@ -5,6 +5,7 @@ namespace ClarionApp\PlaidIntegration\Console;
 use ClarionApp\PlaidIntegration\Jobs\RemovePlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Sync\BankFetchFollowUp;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Console\Command;
@@ -43,7 +44,7 @@ class SyncPlaidItemsCommand extends Command
 
     protected $description = 'Request a Plaid download for every link that is due';
 
-    public function handle(SyncDispatcher $dispatcher): int
+    public function handle(SyncDispatcher $dispatcher, BankFetchFollowUp $followUp): int
     {
         $now = Carbon::now();
 
@@ -87,6 +88,9 @@ class SyncPlaidItemsCommand extends Command
         }
 
         $this->requestDetailBackfills($dispatcher, $now);
+
+        // Last: the follow-up checks of fetches from the bank (spec 142 R4).
+        $followUp->advance($dispatcher, $now);
 
         return self::SUCCESS;
     }

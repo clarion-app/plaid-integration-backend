@@ -88,7 +88,8 @@ class DuplicateRequestTest extends TestCase
         $body = $this->assertRefused($this->postFetch($this->secondScreen()), 'in_progress');
 
         $this->assertSame(self::IN_PROGRESS_SENTENCE, $body['message']);
-        $this->assertNull($body['retry_at'] ?? null);
+        $this->assertArrayHasKey('retry_at', $body);
+        $this->assertNull($body['retry_at']);
         $this->assertSame(1, $this->callsTo('/transactions/refresh'));
     }
 

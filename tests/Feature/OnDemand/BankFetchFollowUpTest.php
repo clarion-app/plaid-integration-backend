@@ -450,7 +450,11 @@ class BankFetchFollowUpTest extends TestCase
         $readsOf = fn (array $sql) => count(array_filter($sql, fn (string $s) => str_starts_with(strtolower(ltrim($s)), 'select') && str_contains($s, 'plaid_bank_fetches')));
         $this->assertSame(1, $readsOf($one), 'one statement reads plaid_bank_fetches per run with one link');
         $this->assertSame(1, $readsOf($five), 'one statement reads plaid_bank_fetches per run with five links');
-        $this->assertSame(count($one), count($five), "the sweep's total statement count is the same for 1 and 5 idle links");
+        // The cache lock's own housekeeping (Laravel's database lock deletes
+        // expired locks on a 2-in-100 lottery) is not the sweep's work and
+        // varies from run to run, so it is left out of the comparison.
+        $own = fn (array $sql) => array_values(array_filter($sql, fn (string $s) => !str_contains($s, 'cache_locks')));
+        $this->assertSame(count($own($one)), count($own($five)), "the sweep's total statement count is the same for 1 and 5 idle links");
     }
 
     private function seedIdleFetchRow(string $itemId, string $state): void

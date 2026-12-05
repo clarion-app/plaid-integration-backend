@@ -38,7 +38,7 @@ class PlaidItemStatusChanged implements ShouldBroadcastNow
     /** @return array<string, mixed> */
     public function broadcastWith(): array
     {
-        $item = $this->item->fresh(['syncState']) ?? $this->item;
+        $item = $this->item->fresh(['syncState', 'bankFetch', 'actionMemos']) ?? $this->item;
 
         return ItemResource::make($item)->withoutAccounts()->resolve();
     }

@@ -14,6 +14,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
+use ClarionApp\PlaidIntegration\Sync\BankFetchRequests;
 use ClarionApp\PlaidIntegration\Sync\DuplicateLinkDetector;
 use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
@@ -37,6 +38,7 @@ class ItemController
         private readonly PlaidClientFactory $factory,
         private readonly DuplicateLinkDetector $duplicates,
         private readonly SyncDispatcher $dispatcher,
+        private readonly BankFetchRequests $bankFetches,
     ) {
     }
 
@@ -48,7 +50,8 @@ class ItemController
     public function index(Request $request): AnonymousResourceCollection
     {
         $items = PlaidItem::where('user_id', (string) $request->user()->id)
-            ->with(['syncState', 'accounts'])
+            ->with(self::LIST_RELATIONS)
+            ->withExists('secret')
             ->orderBy('created_at')
             ->orderBy('id')
             ->get();
@@ -64,6 +67,7 @@ class ItemController
         ));
 
         $this->loadLogos($items, (string) $request->user()->id);
+        $this->shareFingerprint($items, (string) $request->user()->id);
 
         return ItemResource::collection($items);
     }
@@ -77,12 +81,26 @@ class ItemController
     {
         $item = PlaidItem::where('user_id', (string) $request->user()->id)
             ->where('id', $id)
-            ->with(['syncState', 'accounts'])
+            ->with(self::LIST_RELATIONS)
+            ->withExists('secret')
             ->firstOrFail();
 
         $this->loadLogos(collect([$item]), (string) $request->user()->id);
+        $this->shareFingerprint(collect([$item]), (string) $request->user()->id);
 
         return ItemResource::make($item);
+    }
+
+    /** The relations an Item is served with, eager-loaded (spec 142: no per-item query). */
+    private const LIST_RELATIONS = ['syncState', 'accounts', 'bankFetch', 'actionMemos'];
+
+    /** The owner's key fingerprint, read once and set on each item. */
+    private function shareFingerprint(iterable $items, string $userId): void
+    {
+        ItemResource::shareKeyFingerprint(
+            $items,
+            LinkAvailability::fingerprintOf(PlaidCredential::where('user_id', $userId)->first())
+        );
     }
 
     /**
@@ -147,13 +165,42 @@ class ItemController
     /**
      * Ask Plaid to fetch this link's newest transactions from the bank now (billed by Plaid per call); Clarion then downloads the result by itself over the next minutes
      *
-     * Shape-only stub (spec 142 T024-T032): answers 501 until T033-T040.
+     * POST /items/{id}/bank-fetch (contracts/api.md, spec 142): the only way
+     * a billed /transactions/refresh call is made. 202 {data: Item} with the
+     * fetch in progress once Plaid accepts it; 200 {data: Item} when Plaid
+     * answered with an error or the link was removed meanwhile; 409
+     * {error, message, retry_at?, status?, attention_reason?} when refused
+     * locally, with no Plaid call; 404 for a link that is not the caller's.
      *
      * @operationId plaidIntegration.links.fetchFromBank
      */
     public function fetchFromBank(Request $request, string $id): JsonResponse
     {
-        return response()->json(['error' => 'not_implemented'], 501);
+        $item = PlaidItem::where('user_id', (string) $request->user()->id)
+            ->where('id', $id)
+            ->firstOrFail();
+
+        $outcome = $this->bankFetches->request($item, Carbon::now());
+        if ($outcome['result'] === BankFetchRequests::REFUSED) {
+            $refusal = $outcome['refusal'];
+            $refusal['message'] = $refusal['message'] ?? null;
+
+            return response()->json($refusal, 409);
+        }
+
+        $item = $this->freshItem($item);
+
+        return ItemResource::make($item)->response()->setStatusCode($outcome['result'] === BankFetchRequests::ACCEPTED ? 202 : 200);
+    }
+
+    /** The link as it is now, with everything an Item shows. */
+    private function freshItem(PlaidItem $item): PlaidItem
+    {
+        $fresh = PlaidItem::whereKey($item->id)->with(self::LIST_RELATIONS)->withExists('secret')->firstOrFail();
+        $this->shareFingerprint([$fresh], (string) $fresh->user_id);
+        $this->loadLogos([$fresh], (string) $fresh->user_id);
+
+        return $fresh;
     }
 
     /**
@@ -229,7 +276,7 @@ class ItemController
             return response()->json(array_filter($refusal, fn ($v) => $v !== null), 409);
         }
 
-        $item = $item->fresh(['syncState', 'accounts']);
+        $item = $item->fresh(self::LIST_RELATIONS);
         ItemStatusBroadcast::send($item);
 
         return ItemResource::make($item)->response()->setStatusCode(200);
@@ -319,7 +366,7 @@ class ItemController
             abort(404);
         }
 
-        $item = $item->fresh(['syncState', 'accounts']);
+        $item = $item->fresh(self::LIST_RELATIONS);
         ItemStatusBroadcast::send($item);
 
         return ItemResource::make($item)->response()->setStatusCode(202);
@@ -412,7 +459,7 @@ class ItemController
 
         $this->dispatcher->request($item->id);
 
-        $item = $item->fresh(['syncState', 'accounts']);
+        $item = $item->fresh(self::LIST_RELATIONS);
         ItemStatusBroadcast::send($item);
 
         return ItemResource::make($item)->response()->setStatusCode(201);

@@ -42,6 +42,13 @@ trait FetchesFromBank
         ], [PlaidResponses::account('acc-1')]);
         $this->assertSame('active', $this->itemJson()['status'], 'premise: the link is active');
         $this->assertSame(0, $this->callsTo('/transactions/refresh'), 'premise: nothing billed yet');
+
+        // The first download started at T0. A fetch is asked for a minute
+        // later, so that download started before Plaid accepts it and never
+        // counts as its result (research R4 rule 2, R6; I1): with the clock
+        // frozen, asking at T0 itself would make that download start at the
+        // very instant of acceptance, and "at or after acceptance" would hold.
+        $this->travel(1)->minutes();
     }
 
     /** Every later download answers with a page that changes nothing, and /accounts/get answers. */
