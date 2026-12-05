@@ -2,6 +2,7 @@
 
 namespace ClarionApp\PlaidIntegration\Http\Resources;
 
+use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
@@ -76,6 +77,15 @@ class ItemResource extends JsonResource
             $message = ErrorCatalog::CONSENT_EXPIRED_MESSAGE;
         }
 
+        $institution = $item->institutionRecord();
+        if ($message !== null
+            && $state?->status === PlaidItemSyncState::STATUS_FAILED
+            && !$overlaid
+            && ConnectionHealth::outageApplies($item, $institution, $now)
+        ) {
+            $message = ErrorCatalog::outageMessage($institution->name ?? $item->institution_name, $message);
+        }
+
         $data = [
             'id'                       => $item->id,
             'institution_name'         => $item->institution_name,
@@ -98,6 +108,14 @@ class ItemResource extends JsonResource
                 'checked_at'         => self::iso($item->health_checked_at),
                 'problem'            => $ending ? null : $item->health_problem,
             ],
+            'institution'              => $institution === null ? null : [
+                'name'              => $institution->name,
+                'website'           => $institution->website,
+                'oauth'             => $institution->oauth === null ? null : (bool) $institution->oauth,
+                'health'            => $institution->health,
+                'health_checked_at' => self::iso($institution->health_checked_at),
+                'problem_reported'  => $this->problemReported($institution, $now),
+            ],
         ];
 
         if ($this->withAccounts) {
@@ -110,6 +128,17 @@ class ItemResource extends JsonResource
         }
 
         return $data;
+    }
+
+    private function problemReported(PlaidInstitution $institution, Carbon $now): bool
+    {
+        if (!in_array($institution->health, ['degraded', 'down'], true) || $institution->health_checked_at === null) {
+            return false;
+        }
+
+        $fresh = (int) config('plaid-integration.institution_health_fresh_hours', 26);
+
+        return $institution->health_checked_at->greaterThanOrEqualTo($now->copy()->subHours($fresh));
     }
 
     public static function iso(?DateTimeInterface $at): ?string

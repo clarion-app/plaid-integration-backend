@@ -141,6 +141,26 @@ trait ChecksHealth
         ));
     }
 
+    /**
+     * Store the owner's institution row the way a health check would have
+     * (the deterministic id, so a peer's copy of it is the same row).
+     */
+    protected function storeInstitution(string $userId, string $institutionId, array $attributes = []): void
+    {
+        \Illuminate\Support\Facades\DB::table('plaid_institutions')->insert($attributes + [
+            'id'                => \ClarionApp\PlaidIntegration\Support\DeterministicId::institution($userId, $institutionId),
+            'user_id'           => $userId,
+            'institution_id'    => $institutionId,
+            'name'              => 'Platypus Bank',
+            'website'           => 'https://www.platypus.example',
+            'oauth'             => false,
+            'health'            => 'healthy',
+            'health_checked_at' => Carbon::now()->subHour(),
+            'created_at'        => Carbon::now(),
+            'updated_at'        => Carbon::now(),
+        ]);
+    }
+
     protected function itemRow(string $itemId): PlaidItem
     {
         return PlaidItem::withTrashed()->findOrFail($itemId);

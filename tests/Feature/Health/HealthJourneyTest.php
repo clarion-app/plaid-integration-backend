@@ -105,8 +105,21 @@ class HealthJourneyTest extends TestCase
         $relinkCalls = count($this->plaid->bodiesFor('/item/public_token/exchange'));
         $tokenCalls = count($this->plaid->bodiesFor('/link/token/create'));
 
+        foreach ([$withId, $withoutId] as $id) {
+            $this->assertNull($this->item($id)['institution'], 'premise: nothing is known about the institution before the first run');
+        }
+
         $this->assertSame(0, $this->runHealthCheck());
 
+        foreach ([$withId, $withoutId] as $id) {
+            $institution = $this->item($id)['institution'];
+            $this->assertSame('First Platypus Bank', $institution['name']);
+            $this->assertSame('https://www.platypus.example', $institution['website']);
+            $this->assertFalse($institution['oauth']);
+            $this->assertSame('healthy', $institution['health']);
+            $this->assertNotNull($institution['health_checked_at']);
+            $this->assertFalse($institution['problem_reported']);
+        }
         foreach ([$withId, $withoutId] as $id) {
             $row = $this->itemRow($id);
             $this->assertSame($expires->toDateString(), $row->consent_expires_at?->toDateString());
@@ -357,6 +370,37 @@ class HealthJourneyTest extends TestCase
         $this->assertSame('consent_expired', $item['attention_reason']);
         $this->assertSame('active', DB::table('plaid_item_sync_states')->where('plaid_item_id', $id)->value('status'));
         $this->assertGreaterThan(Carbon::parse($start)->addHours(6)->getTimestamp(), Carbon::parse($item['last_success_at'])->getTimestamp(), 'downloads kept succeeding after the expiry');
+    }
+
+    #[Test]
+    public function an_institution_outage_prefixes_a_failed_download_and_keeps_the_original_sentence(): void
+    {
+        $id = $this->linkPollable($this->owner, $this->plaid, 'outage', 'ins_outage');
+        $this->predateHealth($id);
+        $this->plaid->routeAlways('/institutions/get_by_id', fn (RequestInterface $r) => PlaidResponses::institution('ins_outage', 'Outage Bank', transactionsStatus: 'DEGRADED'));
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $before = $this->item($id);
+        $this->assertSame('degraded', $before['institution']['health']);
+        $this->assertTrue($before['institution']['problem_reported']);
+        $this->assertSame('active', $before['status']);
+        $this->assertNull($before['message'], 'an outage alone changes neither the status nor the message');
+
+        // A real transient failure of the download, produced by the real client against the stand-in.
+        $server = $this->startPlaidStandIn();
+        $server->script(['mode' => 'plaid_error', 'status' => 500, 'error_type' => 'API_ERROR', 'error_code' => 'INTERNAL_SERVER_ERROR']);
+        $server->bind($this->app);
+        $this->requestSync($id);
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+
+        $stored = (string) DB::table('plaid_item_sync_states')->where('plaid_item_id', $id)->value('last_error_message');
+        $this->assertNotSame('', $stored, 'premise: the download failed and stored its sentence');
+        $after = $this->item($id);
+        $this->assertSame('failed', $after['status']);
+        $this->assertSame('Plaid reports that Outage Bank is having problems right now. '.$stored, $after['message']);
+        $this->assertStringNotContainsString('Plaid reports that', $stored, 'the prefix is never stored');
+        $this->assertTrue($after['institution']['problem_reported']);
     }
 
     #[Test]

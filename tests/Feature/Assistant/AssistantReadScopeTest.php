@@ -7,6 +7,8 @@ use ClarionApp\LlmClient\Jobs\ReindexOperationsJob;
 use ClarionApp\LlmClient\Services\ApiCallValidator;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
+use ClarionApp\PlaidIntegration\Support\DeterministicId;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Concerns\DeclaresOperationIndexTable;
@@ -137,5 +139,42 @@ class AssistantReadScopeTest extends TestCase
         $this->assertInstanceOf(\ClarionApp\PlaidIntegration\Jobs\SyncPlaidItemJob::class, $commands[0]);
         $this->assertSame($itemId, $commands[0]->itemId);
         $this->assertSame($callsBefore, $plaid->paths(), 'refresh itself calls Plaid for nothing, in particular no link token');
+    }
+
+    #[Test]
+    public function links_list_and_links_show_return_the_owners_health_and_institution_and_none_of_another_owners(): void
+    {
+        $this->travelTo('2026-12-05 09:00:00');
+        $owner = $this->makeUser();
+        $other = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $this->sentinelCredentials($other);
+        $plaid = $this->scriptPlaidRoutes();
+        $ownerItem = $this->linkAndSync($owner, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], [PlaidResponses::account('acc-1')]);
+        $otherItem = $this->linkAndSync($other, $plaid, [PlaidResponses::transaction('tx-2', 'acc-1')], [PlaidResponses::account('acc-1')], plaidItemId: 'item-fixture-other');
+        foreach ([[$owner, $ownerItem, 'Owner Bank'], [$other, $otherItem, 'Other Bank']] as [$user, $itemId, $name]) {
+            $institutionId = 'ins_'.strtolower(substr($name, 0, 5));
+            DB::table('plaid_items')->where('id', $itemId)->update(['institution_id' => $institutionId, 'consent_expires_at' => Carbon::now()->addDays(3), 'health_checked_at' => Carbon::now()->subHour()]);
+            DB::table('plaid_institutions')->insert([
+                'id' => DeterministicId::institution($user->id, $institutionId), 'user_id' => $user->id, 'institution_id' => $institutionId,
+                'name' => $name, 'website' => 'https://'.strtolower(substr($name, 0, 5)).'.example', 'oauth' => false, 'health' => 'degraded',
+                'health_checked_at' => Carbon::now()->subHour(), 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+            ]);
+        }
+
+        $list = $this->actingAs($owner, 'api')->getJson($this->api('/items'))->assertOk()->json('data');
+        $show = $this->actingAs($owner, 'api')->getJson($this->api('/items/'.$ownerItem))->assertOk()->json('data');
+
+        $this->assertCount(1, $list, 'none of another owner\'s links');
+        foreach ([$list[0], $show] as $item) {
+            $this->assertSame($ownerItem, $item['id']);
+            $this->assertSame('expiring_soon', $item['connection_health']['consent_state']);
+            $this->assertSame('Owner Bank', $item['institution']['name']);
+            $this->assertSame('degraded', $item['institution']['health']);
+        }
+        $this->assertStringNotContainsString('Other Bank', json_encode([$list, $show]));
+        $this->assertStringNotContainsString('other.example', json_encode([$list, $show]));
+        $this->actingAs($owner, 'api')->getJson($this->api('/items/'.$otherItem))->assertStatus(404);
+        $this->noSecretIn(json_encode([$list, $show]));
     }
 }

@@ -67,6 +67,15 @@ final class ErrorCatalog
 
     private const FALLBACK_MESSAGE = 'Clarion could not download from Plaid. It will try again later.';
 
+    /**
+     * The sentence shown ahead of a failed download's message while Plaid
+     * reports the institution as having problems. Built on read, never stored.
+     */
+    public static function outageMessage(string $institutionName, ?string $message): string
+    {
+        return 'Plaid reports that '.$institutionName.' is having problems right now. '.($message ?? '');
+    }
+
     /** @return string one of the OUTCOME_* constants */
     public static function outcome(PlaidError $error): string
     {

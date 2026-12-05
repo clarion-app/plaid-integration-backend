@@ -23,8 +23,10 @@ class ItemsAndTransactionsReadTest extends TestCase
 
     private const ITEM_KEYS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
-        'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts', 'connection_health',
+        'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts', 'connection_health', 'institution',
     ];
+
+    private const INSTITUTION_KEYS = ['name', 'website', 'oauth', 'health', 'health_checked_at', 'problem_reported'];
 
     private const CONNECTION_HEALTH_KEYS = [
         'consent_expires_at', 'consent_state', 'consent_warning', 'bank_last_success_at', 'bank_last_failure_at',
@@ -92,6 +94,7 @@ class ItemsAndTransactionsReadTest extends TestCase
         $item = $response->json('data.0');
         $this->assertEqualsCanonicalizing(self::ITEM_KEYS, array_keys($item));
         $this->assertEqualsCanonicalizing(self::CONNECTION_HEALTH_KEYS, array_keys($item['connection_health']));
+        $this->assertNull($item['institution'], 'a link never checked has no institution details');
         $this->assertSame($itemId, $item['id']);
         $this->assertSame('First Platypus Bank', $item['institution_name']);
         $this->assertSame('active', $item['status']);
@@ -292,5 +295,32 @@ class ItemsAndTransactionsReadTest extends TestCase
                 $this->assertStringNotContainsString($forbidden, $body, "{$where} never carries {$forbidden}");
             }
         }
+    }
+
+    #[Test]
+    public function a_checked_institution_is_one_object_with_exactly_its_own_keys(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($user, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], $this->accounts());
+        $institutionId = (string) \Illuminate\Support\Facades\DB::table('plaid_items')->where('id', $itemId)->value('institution_id');
+        $this->assertNotSame('', $institutionId, 'premise: the link recorded its institution id');
+        \Illuminate\Support\Facades\DB::table('plaid_institutions')->insert([
+            'id' => DeterministicId::institution($user->id, $institutionId), 'user_id' => $user->id, 'institution_id' => $institutionId,
+            'name' => 'Platypus Bank', 'website' => 'https://www.platypus.example', 'oauth' => true, 'health' => 'degraded',
+            'health_checked_at' => Carbon::now()->subHour(), 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+        ]);
+
+        $institution = $this->getItem($user, $itemId)['institution'];
+
+        $this->assertEqualsCanonicalizing(self::INSTITUTION_KEYS, array_keys($institution));
+        $this->assertSame('Platypus Bank', $institution['name']);
+        $this->assertSame('https://www.platypus.example', $institution['website']);
+        $this->assertTrue($institution['oauth']);
+        $this->assertSame('degraded', $institution['health']);
+        $this->assertSame('2026-12-04T09:00:00Z', $institution['health_checked_at']);
+        $this->assertTrue($institution['problem_reported']);
     }
 }

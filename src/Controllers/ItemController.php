@@ -5,6 +5,7 @@ namespace ClarionApp\PlaidIntegration\Controllers;
 use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
 use ClarionApp\PlaidIntegration\Jobs\RemovePlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
+use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
@@ -49,6 +50,16 @@ class ItemController
             ->orderBy('created_at')
             ->orderBy('id')
             ->get();
+
+        // The caller's institution rows, once, keyed by institution id: never
+        // a lookup on institution_id alone, which would cross owners.
+        $institutions = PlaidInstitution::where('user_id', (string) $request->user()->id)
+            ->get()
+            ->keyBy('institution_id');
+        $items->each(fn (PlaidItem $item) => $item->setRelation(
+            'institution',
+            $item->institution_id === null ? null : $institutions->get($item->institution_id),
+        ));
 
         return ItemResource::collection($items);
     }
