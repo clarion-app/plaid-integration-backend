@@ -35,6 +35,9 @@ class ItemsAndTransactionsReadTest extends TestCase
         'id', 'account_id', 'account_name', 'date', 'authorized_date', 'name', 'merchant_name',
         'amount', 'direction', 'currency_code', 'category_primary', 'category_detailed', 'pending',
         'account_disconnected',
+        'payment_channel', 'merchant_website', 'merchant_entity_id', 'category_confidence',
+        'transaction_datetime', 'authorized_datetime', 'check_number', 'account_owner',
+        'original_description', 'location', 'payment_meta', 'counterparties',
     ];
 
     private function accounts(): array

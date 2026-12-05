@@ -80,6 +80,7 @@ class PlaidClient
         $body = [
             'access_token' => $accessToken,
             'count'        => (int) config('plaid-integration.page_size', 500),
+            'options'      => ['include_original_description' => true],
         ];
         if ($cursor !== null && $cursor !== '') {
             $body['cursor'] = $cursor;

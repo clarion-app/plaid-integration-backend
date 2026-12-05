@@ -2,10 +2,12 @@
 
 namespace Tests\Feature\Bridge;
 
+use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Facades\Artisan;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\LinksInstitutions;
 use Tests\Support\Fixtures\PlaidResponses;
+use Tests\Support\RecordingMultiChain;
 use Tests\TestCase;
 
 /**
@@ -86,5 +88,118 @@ class BridgeBoundaryTest extends TestCase
         ], $this->accounts());
 
         $this->assertSame([], $bridge->streams(), 'an unchanged sync publishes nothing (SC-004)');
+    }
+    private const DETAIL_COLUMNS = [
+        'payment_channel', 'merchant_website', 'merchant_entity_id', 'category_confidence',
+        'transaction_datetime', 'authorized_datetime', 'check_number', 'account_owner',
+        'original_description', 'logo_url', 'category_icon_url',
+        'location_address', 'location_city', 'location_region', 'location_postal_code',
+        'location_country', 'location_store_number', 'location_lat', 'location_lon',
+        'payment_reference_number', 'payment_ppd_id', 'payment_payee', 'payment_payer',
+        'payment_by_order_of', 'payment_method', 'payment_processor', 'payment_reason',
+        'counterparties',
+    ];
+
+    /** The last payload published for one transaction row, by its Plaid id. */
+    private function lastPublished(RecordingMultiChain $bridge, string $userId, string $plaidId): ?array
+    {
+        $id = DeterministicId::transaction($userId, $plaidId);
+        $found = null;
+        foreach ($bridge->payloadsFor('plaid_transactions') as $entry) {
+            if (($entry['tableData']['id'] ?? null) === $id) {
+                $found = $entry['tableData'];
+            }
+        }
+
+        return $found;
+    }
+
+    #[Test]
+    public function the_detail_replicates_with_the_transaction_including_the_two_logo_addresses_and_a_string_counterparty_list(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+
+        $itemId = $this->linkAndSync($user, $plaid, [
+            PlaidResponses::transaction('tx-1', 'acc-1', detail: PlaidResponses::fullDetail()),
+        ], $this->accounts());
+
+        $data = $this->lastPublished($bridge, $user->id, 'tx-1');
+        $this->assertNotNull($data, 'premise: the transaction was published');
+        foreach (self::DETAIL_COLUMNS as $column) {
+            $this->assertArrayHasKey($column, $data, "{$column} replicates with the row");
+            $this->assertNotNull($data[$column], "{$column} carries its value");
+        }
+        $this->assertSame('https://plaid-merchant-logos.plaid.com/fixture_coffee_1.png', $data['logo_url']);
+        $this->assertSame('https://plaid-category-icons.plaid.com/PFC_FOOD_AND_DRINK.png', $data['category_icon_url']);
+        $this->assertSame('online', $data['payment_channel']);
+        $this->assertSame('2026-12-01 10:15:30', $data['transaction_datetime']);
+        $this->assertIsString($data['counterparties'], 'a string, never an array or object');
+        $this->assertSame(['Fixture Coffee', 'Fixture Pay'], array_column(json_decode($data['counterparties'], true), 'name'));
+        $this->assertSame('47.608013', (string) $data['location_lat']);
+
+        // A later update publishes the changed detail like any other change.
+        $bridge->reset();
+        $changed = PlaidResponses::fullDetail();
+        $changed['location']['city'] = 'Tacoma';
+        $changed['counterparties'] = [['name' => 'Changed Merchant', 'type' => 'merchant']];
+        $changed['check_number'] = null;
+        $this->syncAgain($itemId, $plaid, [
+            PlaidResponses::syncPage(modified: [PlaidResponses::transaction('tx-1', 'acc-1', detail: $changed)], nextCursor: 'cursor-2'),
+        ], $this->accounts());
+
+        $updated = $this->lastPublished($bridge, $user->id, 'tx-1');
+        $this->assertNotNull($updated, 'the update is published');
+        $this->assertSame('Tacoma', $updated['location_city']);
+        $this->assertNull($updated['check_number'], 'a dropped value replicates as null');
+        $this->assertSame(['Changed Merchant'], array_column(json_decode($updated['counterparties'], true), 'name'));
+
+        // A removal publishes the soft delete with the detail still in the payload.
+        $bridge->reset();
+        $this->syncAgain($itemId, $plaid, [PlaidResponses::syncPage(removed: ['tx-1'], nextCursor: 'cursor-3')], $this->accounts());
+
+        $deleted = $this->lastPublished($bridge, $user->id, 'tx-1');
+        $this->assertNotNull($deleted, 'the removal is published');
+        $this->assertNotNull($deleted['deleted_at'], 'as a soft delete');
+        $this->assertSame('Tacoma', $deleted['location_city']);
+        $this->assertSame('https://plaid-merchant-logos.plaid.com/fixture_coffee_1.png', $deleted['logo_url']);
+    }
+
+    #[Test]
+    public function removing_a_link_without_keeping_its_data_publishes_each_transaction_as_a_soft_delete_with_its_detail(): void
+    {
+        $this->travelTo('2026-12-04 10:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+        $itemId = $this->linkAndSync($user, $plaid, [
+            PlaidResponses::transaction('tx-1', 'acc-1', detail: PlaidResponses::fullDetail()),
+            PlaidResponses::transaction('tx-2', 'acc-1', detail: ['location' => ['city' => 'Boise'], 'website' => 'boise.example']),
+        ], $this->accounts());
+        $this->assertCount(2, $this->actingAs($user, 'api')->getJson($this->api('/transactions'))->json('data'), 'premise');
+
+        $plaid->route('/item/remove', PlaidResponses::itemRemove());
+        $bridge->reset();
+        $this->travel(1)->minutes();
+        $this->actingAs($user, 'api')->deleteJson($this->api('/items/'.$itemId.'?keep_data=false'))->assertStatus(202);
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+
+        $first = $this->lastPublished($bridge, $user->id, 'tx-1');
+        $second = $this->lastPublished($bridge, $user->id, 'tx-2');
+        $this->assertNotNull($first, 'tx-1 is published');
+        $this->assertNotNull($second, 'tx-2 is published');
+        foreach ([$first, $second] as $data) {
+            $this->assertNotNull($data['deleted_at'], 'as a soft delete');
+        }
+        $this->assertSame('Seattle', $first['location_city'], 'the payload still carries the detail columns');
+        $this->assertSame('REF-0001', $first['payment_reference_number']);
+        $this->assertSame('Boise', $second['location_city']);
+        $this->assertSame([], $this->actingAs($user, 'api')->getJson($this->api('/transactions'))->assertOk()->json('data'),
+            'GET /transactions no longer returns them');
     }
 }

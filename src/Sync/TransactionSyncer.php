@@ -187,7 +187,7 @@ class TransactionSyncer
             'category_primary'       => self::stringOrNull($category['primary'] ?? null),
             'category_detailed'      => self::stringOrNull($category['detailed'] ?? null),
             'pending'                => (bool) ($entry['pending'] ?? false),
-        ], ['amount']);
+        ] + TransactionDetail::fromEntry($entry), ['amount' => 4, 'location_lat' => 6, 'location_lon' => 6]);
 
         if ($tx->trashed()) {
             $tx->deleted_at = null;
