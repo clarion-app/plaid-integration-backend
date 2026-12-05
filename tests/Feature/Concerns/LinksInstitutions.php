@@ -195,4 +195,42 @@ trait LinksInstitutions
             }
         }
     }
+
+    /**
+     * Put one link in the state it has when it predates the on-demand feature
+     * (research R13/R14): the migration adds `plaid_accounts.balance_realtime_at`
+     * and `plaid_item_sync_states.transactions_changed_at` as NULL for every
+     * existing row, and the three new tables hold no row of the link.
+     */
+    protected function predateOnDemand(string $itemId): void
+    {
+        \Illuminate\Support\Facades\DB::table('plaid_accounts')
+            ->where('plaid_item_id', $itemId)
+            ->update(['balance_realtime_at' => null]);
+        \Illuminate\Support\Facades\DB::table('plaid_item_sync_states')
+            ->where('plaid_item_id', $itemId)
+            ->update(['transactions_changed_at' => null]);
+
+        \Illuminate\Support\Facades\DB::table('plaid_bank_fetches')->where('plaid_item_id', $itemId)->delete();
+        \Illuminate\Support\Facades\DB::table('plaid_balance_reads')->where('plaid_item_id', $itemId)->delete();
+        \Illuminate\Support\Facades\DB::table('plaid_action_memos')->where('plaid_item_id', $itemId)->delete();
+    }
+
+    /**
+     * Let the sweep run for $minutes of simulated time: each step moves the
+     * clock on by $stepMinutes, runs `plaid:sync-items`, and lets a real
+     * worker take the queue until it is empty. Nothing is called directly:
+     * only the command and the queue.
+     */
+    protected function runSweep(int $minutes, int $stepMinutes = 1): void
+    {
+        for ($elapsed = 0; $elapsed < $minutes; $elapsed += $stepMinutes) {
+            $this->travel($stepMinutes)->minutes();
+            \Illuminate\Support\Facades\Artisan::call('plaid:sync-items');
+
+            for ($i = 0; $i < 20 && \Illuminate\Support\Facades\DB::table('jobs')->count() > 0; $i++) {
+                $this->workQueueOnce();
+            }
+        }
+    }
 }

@@ -120,6 +120,22 @@ class PlaidClient
         ]);
     }
 
+    /** STUB (spec 142 T006-T013): /transactions/refresh. Behaviour comes in T020. */
+    public function refreshTransactions(string $accessToken): array
+    {
+        return [];
+    }
+
+    /**
+     * STUB (spec 142 T006-T013): /accounts/balance/get for one account.
+     *
+     * @return array{current: ?string, available: ?string}|null
+     */
+    public function getRealtimeBalance(string $accessToken, string $plaidAccountId): ?array
+    {
+        return ['current' => null, 'available' => null];
+    }
+
     /** @return list<string> */
     private function countryCodes(): array
     {

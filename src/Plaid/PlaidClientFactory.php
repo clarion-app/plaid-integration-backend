@@ -43,4 +43,16 @@ class PlaidClientFactory
 
         return new PlaidClient($credential, $http);
     }
+
+    /** STUB (spec 142): the real timeouts come in T020. */
+    public function forBankFetch(PlaidCredential $credential): PlaidClient
+    {
+        return $this->forCredential($credential);
+    }
+
+    /** STUB (spec 142): the real timeouts come in T020. */
+    public function forRealtimeBalance(PlaidCredential $credential): PlaidClient
+    {
+        return $this->forCredential($credential);
+    }
 }

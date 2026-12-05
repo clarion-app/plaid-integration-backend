@@ -332,4 +332,178 @@ class PlaidClientTest extends TestCase
 
         $this->assertSame(['/item/get'], $transport->paths(), 'the bound client carried the request');
     }
+
+    // Spec 142 (research R1; contracts/api.md §Outbound): the two billed calls.
+
+    #[Test]
+    public function refresh_transactions_posts_the_keys_and_the_access_token_and_nothing_else(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::transactionsRefresh()]);
+
+        $answer = $this->clientFor($this->sentinelCredentials($user))->refreshTransactions(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/transactions/refresh'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame('POST', $request['method']);
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+        ], $request['body']);
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $this->assertIsArray($answer);
+        $transport->assertNoSecretInRequestsExcept([self::SENTINEL_CLIENT_ID, self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN]);
+    }
+
+    #[Test]
+    public function get_realtime_balance_asks_for_one_account_and_sends_no_minimum_update_time(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::balanceGet([PlaidResponses::account('acc-1', current: 110.5, available: 100.25)])]);
+
+        $this->clientFor($this->sentinelCredentials($user))->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1');
+
+        $this->assertSame(['/accounts/balance/get'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame('POST', $request['method']);
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+            'options'      => ['account_ids' => ['acc-1']],
+        ], $request['body'], 'exactly these keys: no min_last_updated_datetime (D9)');
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $transport->assertNoSecretInRequestsExcept([self::SENTINEL_CLIENT_ID, self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN]);
+    }
+
+    #[Test]
+    public function get_realtime_balance_returns_exactly_current_and_available_of_the_requested_account(): void
+    {
+        $user = $this->makeUser();
+        $this->scriptPlaid([PlaidResponses::balanceGet([
+            PlaidResponses::account('acc-other', current: 999.5, available: 888.5, limit: '5000.00'),
+            PlaidResponses::account('acc-1', name: 'Wanted', current: 110.5, available: 100.25, limit: '2500.00'),
+        ])]);
+
+        $balance = $this->clientFor($this->sentinelCredentials($user))->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1');
+
+        $this->assertSame(['current' => '110.5', 'available' => '100.25'], $balance, 'strings, the requested account only, nothing else read');
+    }
+
+    #[Test]
+    public function get_realtime_balance_keeps_a_19_digit_amount_exact(): void
+    {
+        $user = $this->makeUser();
+        $answer = PlaidResponses::balanceGet([PlaidResponses::account('acc-1', current: 0, available: 0)]);
+        $answer['body'] = str_replace(
+            ['"available":0', '"current":0'],
+            ['"available":1234567890123456789', '"current":9876543210987654321.25'],
+            json_encode($answer['body'])
+        );
+        $this->assertStringContainsString('"current":9876543210987654321.25', $answer['body'], 'premise: the wire carries the exact token');
+        $this->scriptPlaid([$answer]);
+
+        $balance = $this->clientFor($this->sentinelCredentials($user))->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1');
+
+        $this->assertSame(['current' => '9876543210987654321.25', 'available' => '1234567890123456789'], $balance);
+    }
+
+    #[Test]
+    public function get_realtime_balance_reads_an_omitted_or_null_available_as_null(): void
+    {
+        $user = $this->makeUser();
+        $omitted = PlaidResponses::account('acc-1', current: 110.5);
+        unset($omitted['balances']['available']);
+        $this->scriptPlaid([
+            PlaidResponses::balanceGet([$omitted]),
+            PlaidResponses::balanceGet([PlaidResponses::account('acc-1', current: 110.5, available: null)]),
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $this->assertSame(['current' => '110.5', 'available' => null], $client->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1'), 'omitted');
+        $this->assertSame(['current' => '110.5', 'available' => null], $client->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1'), 'null');
+    }
+
+    #[Test]
+    public function get_realtime_balance_returns_null_when_the_answer_does_not_hold_the_account(): void
+    {
+        $user = $this->makeUser();
+        $this->scriptPlaid([
+            PlaidResponses::balanceGet([]),
+            PlaidResponses::balanceGet([PlaidResponses::account('acc-other', current: 5.5, available: 5.5)]),
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $this->assertNull($client->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1'), 'an empty accounts list');
+        $this->assertNull($client->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1'), 'only other accounts');
+    }
+
+    #[Test]
+    public function an_error_answer_to_either_billed_call_throws_a_sanitised_plaid_error_with_the_token_code(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([
+            PlaidResponses::error('ITEM_ERROR', 'PRODUCT_NOT_ENABLED', str_repeat('d', 300), 400, 'echo '.self::SENTINEL_SECRET.' '.self::SENTINEL_ACCESS_TOKEN),
+            PlaidResponses::error('RATE_LIMIT_EXCEEDED', 'BALANCE_LIMIT', null, 429, 'echo '.self::SENTINEL_SECRET),
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        foreach ([
+            fn () => $client->refreshTransactions(self::SENTINEL_ACCESS_TOKEN),
+            fn () => $client->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1'),
+        ] as $i => $call) {
+            try {
+                $call();
+                $this->fail('call '.$i.' should have thrown a PlaidError');
+            } catch (PlaidError $e) {
+                $this->assertSame(['PRODUCT_NOT_ENABLED', 'BALANCE_LIMIT'][$i], $e->errorCode);
+                $this->assertStringNotContainsString(self::SENTINEL_SECRET, (string) $e);
+                $this->assertStringNotContainsString(self::SENTINEL_ACCESS_TOKEN, (string) $e);
+            }
+        }
+        $this->assertSame(['/transactions/refresh', '/accounts/balance/get'], $transport->paths());
+    }
+
+    #[Test]
+    public function the_bank_fetch_and_realtime_balance_clients_carry_their_own_timeouts(): void
+    {
+        config([
+            'plaid-integration.bank_fetch_http_timeout_seconds'         => 10,
+            'plaid-integration.bank_fetch_http_connect_timeout_seconds' => 5,
+            'plaid-integration.balance_http_timeout_seconds'            => 60,
+            'plaid-integration.balance_http_connect_timeout_seconds'    => 5,
+            'plaid-integration.http_timeout_seconds'                    => 30,
+            'plaid-integration.http_connect_timeout_seconds'            => 10,
+        ]);
+        $credential = $this->sentinelCredentials($this->makeUser());
+        $factory = $this->app->make(PlaidClientFactory::class);
+
+        $timeouts = function (PlaidClient $client): array {
+            $http = (new \ReflectionProperty(PlaidClient::class, 'http'))->getValue($client);
+
+            return [$http->getConfig('timeout'), $http->getConfig('connect_timeout')];
+        };
+
+        $this->assertEquals([10, 5], $timeouts($factory->forBankFetch($credential)), 'a fetch holds a web request, so it is short');
+        $this->assertEquals([60, 5], $timeouts($factory->forRealtimeBalance($credential)), 'a reading runs in a queued job');
+        $this->assertEquals([30, 10], $timeouts($factory->forCredential($credential)), 'downloads keep theirs');
+    }
+
+    #[Test]
+    public function the_billed_call_clients_use_a_container_bound_client_as_they_are(): void
+    {
+        $user = $this->makeUser();
+        $credential = $this->sentinelCredentials($user);
+        $transport = $this->scriptPlaid([
+            PlaidResponses::transactionsRefresh(),
+            PlaidResponses::balanceGet([PlaidResponses::account('acc-1', current: 1.5, available: 1.5)]),
+        ]);
+        $factory = $this->app->make(PlaidClientFactory::class);
+
+        $factory->forBankFetch($credential)->refreshTransactions(self::SENTINEL_ACCESS_TOKEN);
+        $factory->forRealtimeBalance($credential)->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'acc-1');
+
+        $this->assertSame(['/transactions/refresh', '/accounts/balance/get'], $transport->paths(), 'the bound client carried both requests');
+    }
 }

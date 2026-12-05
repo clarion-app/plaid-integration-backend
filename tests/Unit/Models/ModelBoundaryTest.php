@@ -3,7 +3,11 @@
 namespace Tests\Unit\Models;
 
 use ClarionApp\EloquentMultiChainBridge\EloquentMultiChainBridge;
+use ClarionApp\PlaidIntegration\Casts\PlainDecimalCast;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidActionMemo;
+use ClarionApp\PlaidIntegration\Models\PlaidBalanceRead;
+use ClarionApp\PlaidIntegration\Models\PlaidBankFetch;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
@@ -605,6 +609,129 @@ class ModelBoundaryTest extends TestCase
             ['user_id', 'institution_id', 'served_id', 'content_sha256', 'format', 'width', 'height', 'byte_size', 'data'],
             $fillable(new PlaidInstitutionLogo())
         );
+    }
+
+    private const ON_DEMAND_MODELS = [PlaidBankFetch::class, PlaidBalanceRead::class, PlaidActionMemo::class];
+
+    #[Test]
+    public function the_three_on_demand_models_are_uuid_keyed_unbridged_and_never_soft_deleted(): void
+    {
+        foreach (self::ON_DEMAND_MODELS as $model) {
+            $uses = class_uses_recursive($model);
+
+            $this->assertContains(HasUuids::class, $uses, "{$model} has a UUID key");
+            $this->assertContains(CutsPlaidText::class, $uses, "{$model} cuts its text at the bounds");
+            $this->assertNotContains(SoftDeletes::class, $uses, "{$model}: a soft-deleted row would keep its unique key and block every later claim");
+            $this->assertNotContains(EloquentMultiChainBridge::class, $uses, "{$model} is per-node bookkeeping and never bridged");
+        }
+    }
+
+    #[Test]
+    public function the_on_demand_models_cut_every_string_column_at_the_data_model_length(): void
+    {
+        $bound = fn (string $class) => (new \ReflectionMethod($class, 'textBounds'))->invoke(new $class());
+
+        $this->assertSame(
+            ['state' => 16, 'outcome' => 24, 'message' => 255, 'last_error_code' => 64],
+            $bound(PlaidBankFetch::class)
+        );
+        $this->assertSame(
+            ['state' => 16, 'outcome' => 24, 'message' => 255, 'last_error_code' => 64],
+            $bound(PlaidBalanceRead::class)
+        );
+        $this->assertSame(
+            ['action' => 24, 'kind' => 16, 'message' => 255, 'last_error_code' => 64],
+            $bound(PlaidActionMemo::class)
+        );
+
+        foreach ([[PlaidBankFetch::class, 'message', 255], [PlaidBalanceRead::class, 'outcome', 24], [PlaidActionMemo::class, 'kind', 16], [PlaidActionMemo::class, 'last_error_code', 64]] as [$class, $column, $length]) {
+            $model = new $class();
+            $model->{$column} = str_repeat('x', $length + 40);
+
+            $this->assertSame($length, mb_strlen((string) $model->{$column}), "{$class}::{$column} is cut to {$length}");
+        }
+    }
+
+    #[Test]
+    public function the_balance_read_baselines_are_scale_four_decimal_strings(): void
+    {
+        $casts = (new PlaidBalanceRead())->getCasts();
+        $this->assertSame(PlainDecimalCast::class.':4', $casts['baseline_current'] ?? null);
+        $this->assertSame(PlainDecimalCast::class.':4', $casts['baseline_available'] ?? null);
+
+        $read = new PlaidBalanceRead();
+        $read->setRawAttributes(['baseline_current' => '1234567890123456.5', 'baseline_available' => null], true);
+        $this->assertSame('1234567890123456.5000', $read->baseline_current);
+        $this->assertNull($read->baseline_available);
+    }
+
+    #[Test]
+    public function the_on_demand_models_cast_their_instants_as_dates(): void
+    {
+        $columns = [
+            PlaidBankFetch::class   => ['requested_at', 'accepted_at', 'next_check_at', 'check_requested_at', 'ended_at'],
+            PlaidBalanceRead::class => ['requested_at', 'started_at', 'ended_at'],
+            PlaidActionMemo::class  => ['answered_at', 'retry_at'],
+        ];
+
+        foreach ($columns as $class => $names) {
+            $model = new $class();
+            $model->setRawAttributes(array_fill_keys($names, '2026-12-08 10:00:00'), true);
+            foreach ($names as $name) {
+                $this->assertInstanceOf(\Carbon\CarbonInterface::class, $model->{$name}, "{$class}::{$name} reads as a date");
+            }
+        }
+    }
+
+    #[Test]
+    public function an_account_carries_its_real_time_mark_and_stays_bridged(): void
+    {
+        $account = new PlaidAccount();
+
+        $this->assertContains('balance_realtime_at', $account->getFillable());
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidAccount::class), 'the mark replicates with the account');
+
+        $account->setRawAttributes(['balance_realtime_at' => '2026-12-08 10:00:00'], true);
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $account->balance_realtime_at);
+        $account->setRawAttributes(['balance_realtime_at' => null], true);
+        $this->assertNull($account->balance_realtime_at);
+    }
+
+    #[Test]
+    public function the_sync_state_hides_the_changed_instant_as_it_hides_the_cursor(): void
+    {
+        $state = new PlaidItemSyncState();
+
+        $this->assertContains('cursor', $state->getHidden(), 'premise');
+        $this->assertContains('transactions_changed_at', $state->getHidden());
+        $this->assertContains('transactions_changed_at', $state->getFillable());
+
+        $state->setRawAttributes(['transactions_changed_at' => '2026-12-08 10:00:00', 'status' => 'active'], true);
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $state->transactions_changed_at);
+        $this->assertArrayNotHasKey('transactions_changed_at', $state->toArray());
+    }
+
+    #[Test]
+    public function the_on_demand_relations_exist_and_return_the_right_related_model(): void
+    {
+        $this->assertTrue(method_exists(PlaidItem::class, 'bankFetch'), 'PlaidItem::bankFetch()');
+        $this->assertTrue(method_exists(PlaidItem::class, 'actionMemos'), 'PlaidItem::actionMemos()');
+        $this->assertTrue(method_exists(PlaidAccount::class, 'balanceRead'), 'PlaidAccount::balanceRead()');
+
+        $bankFetch = (new PlaidItem())->bankFetch();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasOne::class, $bankFetch);
+        $this->assertInstanceOf(PlaidBankFetch::class, $bankFetch->getRelated());
+        $this->assertSame('plaid_item_id', $bankFetch->getForeignKeyName());
+
+        $memos = (new PlaidItem())->actionMemos();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasMany::class, $memos);
+        $this->assertInstanceOf(PlaidActionMemo::class, $memos->getRelated());
+        $this->assertSame('plaid_item_id', $memos->getForeignKeyName());
+
+        $balanceRead = (new PlaidAccount())->balanceRead();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasOne::class, $balanceRead);
+        $this->assertInstanceOf(PlaidBalanceRead::class, $balanceRead->getRelated());
+        $this->assertSame('plaid_account_id', $balanceRead->getForeignKeyName());
     }
 
     private function streamOf(object $model): ?string

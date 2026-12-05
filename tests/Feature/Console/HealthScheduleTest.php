@@ -160,6 +160,62 @@ class HealthScheduleTest extends TestCase
         $provider->boot();
     }
 
+    /** @return array<string, array{0: string, 1: mixed}> */
+    public static function badOnDemandSettings(): array
+    {
+        return [
+            'bank_fetch_check_minutes empty'                  => ['bank_fetch_check_minutes', []],
+            'bank_fetch_check_minutes with six entries'       => ['bank_fetch_check_minutes', [1, 1, 1, 1, 1, 1]],
+            'bank_fetch_check_minutes with an entry of zero'  => ['bank_fetch_check_minutes', [1, 0, 3]],
+            'bank_fetch_check_minutes summing to 31'          => ['bank_fetch_check_minutes', [10, 10, 11]],
+            'bank_fetch_margin_minutes of zero'               => ['bank_fetch_margin_minutes', 0],
+            'bank_fetch_min_interval_minutes below ladder plus margin' => ['bank_fetch_min_interval_minutes', 19],
+            'bank_fetch_http_timeout_seconds of zero'         => ['bank_fetch_http_timeout_seconds', 0],
+            'bank_fetch_http_timeout_seconds of 31'           => ['bank_fetch_http_timeout_seconds', 31],
+            'balance_min_interval_minutes of zero'            => ['balance_min_interval_minutes', 0],
+            'balance_progress_limit_seconds below timeouts plus 25' => ['balance_progress_limit_seconds', 89],
+            'balance_http_timeout_seconds of 9'               => ['balance_http_timeout_seconds', 9],
+            'on_demand_unavailable_hours of 23'               => ['on_demand_unavailable_hours', 23],
+        ];
+    }
+
+    #[DataProvider('badOnDemandSettings')]
+    #[Test]
+    public function booting_with_an_on_demand_setting_outside_its_bounds_throws_and_names_the_key(string $key, mixed $value): void
+    {
+        config(['plaid-integration.'.$key => $value]);
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage($key);
+
+        $provider->boot();
+    }
+
+    #[Test]
+    public function the_on_demand_boundaries_themselves_boot(): void
+    {
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+
+        $this->assertSame(5, config('plaid-integration.bank_fetch_margin_minutes'), 'premise: the other on-demand keys exist at their defaults');
+
+        // The edge of each guarded range is accepted; one step beyond is refused above.
+        config([
+            'plaid-integration.bank_fetch_check_minutes'            => [10, 10, 10],
+            'plaid-integration.bank_fetch_min_interval_minutes'     => 35,
+            'plaid-integration.bank_fetch_http_timeout_seconds'     => 30,
+            'plaid-integration.balance_http_timeout_seconds'        => 10,
+            'plaid-integration.balance_http_connect_timeout_seconds' => 5,
+            'plaid-integration.balance_progress_limit_seconds'      => 40,
+            'plaid-integration.on_demand_unavailable_hours'         => 24,
+        ]);
+
+        $provider->boot();
+
+        $this->addToAssertionCount(1);
+        $this->assertSame([10, 10, 10], config('plaid-integration.bank_fetch_check_minutes'), 'premise: the override reached the guard');
+    }
+
     #[Test]
     public function the_defaults_boot(): void
     {
@@ -187,6 +243,23 @@ class HealthScheduleTest extends TestCase
         $this->assertSame(500, config('plaid-integration.logo_discovery_batch'));
         $this->assertSame(90, config('plaid-integration.logo_tombstone_days'));
         $this->assertSame(5, config('plaid-integration.logo_tend_mutex_minutes'));
+
+        // Spec 142 (data-model §Config): the on-demand settings and their defaults.
+        $this->assertSame([1, 2, 3, 4, 5], config('plaid-integration.bank_fetch_check_minutes'));
+        $this->assertSame(5, config('plaid-integration.bank_fetch_margin_minutes'));
+        $this->assertSame(30, config('plaid-integration.bank_fetch_min_interval_minutes'));
+        $this->assertSame(10, config('plaid-integration.bank_fetch_http_timeout_seconds'));
+        $this->assertSame(5, config('plaid-integration.bank_fetch_http_connect_timeout_seconds'));
+        $this->assertSame(5, config('plaid-integration.balance_min_interval_minutes'));
+        $this->assertSame(120, config('plaid-integration.balance_progress_limit_seconds'));
+        $this->assertSame(60, config('plaid-integration.balance_http_timeout_seconds'));
+        $this->assertSame(5, config('plaid-integration.balance_http_connect_timeout_seconds'));
+        $this->assertSame(24, config('plaid-integration.on_demand_unavailable_hours'));
+        $this->assertSame(
+            (string) env('PLAID_BALANCE_QUEUE', env('PLAID_QUEUE', 'default')),
+            config('plaid-integration.balance_queue'),
+            'PLAID_BALANCE_QUEUE, then PLAID_QUEUE, then default'
+        );
     }
 
     #[Test]

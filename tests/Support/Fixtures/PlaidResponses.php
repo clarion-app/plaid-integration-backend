@@ -237,6 +237,37 @@ final class PlaidResponses
         }
     }
 
+    /** /transactions/refresh: Plaid accepts the request and fetches from the bank on its own. */
+    public static function transactionsRefresh(): array
+    {
+        return self::ok(['request_id' => 'req-transactions-refresh-1']);
+    }
+
+    /**
+     * /accounts/balance/get as Plaid sends it. A balance may leave `available`
+     * out (a null value is sent as JSON null; to leave the key out, build the
+     * account with account() and unset it).
+     *
+     * @param list<array> $accounts account() results
+     */
+    public static function balanceGet(array $accounts, string $itemId = 'item-fixture-0001'): array
+    {
+        return self::ok([
+            'accounts'   => $accounts,
+            'item'       => [
+                'item_id'                 => $itemId,
+                'institution_id'          => 'ins_fixture_1',
+                'available_products'      => [],
+                'billed_products'         => ['transactions'],
+                'consent_expiration_time' => null,
+                'error'                   => null,
+                'update_type'             => 'background',
+                'webhook'                 => '',
+            ],
+            'request_id' => 'req-balance-get-1',
+        ]);
+    }
+
     public static function itemRemove(): array
     {
         return self::ok(['request_id' => 'req-item-remove-1']);

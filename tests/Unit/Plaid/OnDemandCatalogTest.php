@@ -1,0 +1,331 @@
+<?php
+
+namespace Tests\Unit\Plaid;
+
+use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
+use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
+use ClarionApp\PlaidIntegration\Plaid\PlaidError;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use Tests\Support\Fixtures\PlaidResponses;
+
+/**
+ * Research R8 and D8: how a failed fetch-from-the-bank or real-time-balance
+ * call is classified, evaluated before ErrorCatalog. Every error is a real
+ * PlaidError built from a Plaid error body through PlaidError::fromResponse
+ * (or fromGuzzle for no answer at all), never from hand-set fields.
+ *
+ * classify() returns ['kind' => unavailable|link|account_missing|keys|temporary,
+ * 'message' => the fixed sentence], plus 'reason' (plan|institution, the memo
+ * kind) for unavailable and 'outcome' (ErrorCatalog's attention|disconnect) for link.
+ */
+class OnDemandCatalogTest extends TestCase
+{
+    private const FETCH = OnDemandCatalog::ACTION_BANK_FETCH;
+    private const BALANCE = OnDemandCatalog::ACTION_REALTIME_BALANCE;
+
+    private const WORD = [
+        self::FETCH   => 'fetch from the bank',
+        self::BALANCE => 'real-time balance reading',
+    ];
+
+    /** A PlaidError exactly as the client builds it from a Plaid error body. */
+    private function plaid(string $type, string $code, int $status = 400): PlaidError
+    {
+        $answer = PlaidResponses::error($type, $code, 'a display message', $status);
+
+        return PlaidError::fromResponse(new Response($answer['status'], ['Content-Type' => 'application/json'], json_encode($answer['body'])));
+    }
+
+    private function noAnswer(): PlaidError
+    {
+        return PlaidError::fromGuzzle(new ConnectException('refused', new Request('POST', 'https://sandbox.plaid.com/accounts/balance/get')));
+    }
+
+    private function notPlaidJson(int $status): PlaidError
+    {
+        return PlaidError::fromResponse(new Response($status, [], '<html><body>Bad gateway</body></html>'));
+    }
+
+    private function slowDown(string $action): string
+    {
+        return 'Plaid asked Clarion to slow down, so the '.self::WORD[$action].' did not complete. You can try again later.';
+    }
+
+    private function institution(string $action): string
+    {
+        return 'Your institution did not respond, so the '.self::WORD[$action].' did not complete. You can try again later.';
+    }
+
+    private function unreachable(string $action): string
+    {
+        return 'Clarion could not reach Plaid, so the '.self::WORD[$action].' did not complete. You can try again later.';
+    }
+
+    private function plain(string $action): string
+    {
+        return 'The '.self::WORD[$action].' did not complete. You can try again later.';
+    }
+
+    private function keys(string $action): string
+    {
+        return 'Plaid did not accept your Plaid keys, so the '.self::WORD[$action].' did not complete. Check your keys in Plaid settings.';
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function actions(): array
+    {
+        return [
+            'the fetch from the bank'      => [self::FETCH],
+            'the real-time balance reading' => [self::BALANCE],
+        ];
+    }
+
+    #[DataProvider('actions')]
+    #[Test]
+    public function a_missing_plaid_product_is_unavailable_for_the_plan_and_never_a_link_change(string $action): void
+    {
+        $sentence = $action === self::FETCH
+            ? 'Your Plaid account does not include fetching from the bank on demand. Ask Plaid to enable Transactions Refresh, or wait for the automatic download.'
+            : 'Your Plaid account does not include real-time balance. Ask Plaid to enable it, or use the cached balance.';
+
+        foreach ([['INVALID_INPUT', 'INVALID_PRODUCT'], ['ITEM_ERROR', 'PRODUCT_NOT_ENABLED']] as [$type, $code]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code), $action);
+
+            $this->assertSame('unavailable', $result['kind'], $code);
+            $this->assertSame('plan', $result['reason'] ?? null, $code);
+            $this->assertSame($sentence, $result['message'], $code);
+        }
+    }
+
+    #[DataProvider('actions')]
+    #[Test]
+    public function an_institution_that_does_not_support_the_product_is_unavailable_before_errorcatalog_is_asked(string $action): void
+    {
+        $error = $this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED');
+        $sentence = $action === self::FETCH
+            ? 'This institution does not support fetching from the bank on demand. Clarion will keep downloading it automatically.'
+            : 'This institution does not support real-time balance. The cached balance is shown.';
+
+        $this->assertSame(ErrorCatalog::OUTCOME_UNAVAILABLE, ErrorCatalog::outcome($error), 'premise: the download catalogue maps it to transactions_unavailable');
+
+        $result = OnDemandCatalog::classify($error, $action);
+
+        $this->assertSame('unavailable', $result['kind']);
+        $this->assertSame('institution', $result['reason'] ?? null);
+        $this->assertSame($sentence, $result['message']);
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2: string}> */
+    public static function linkErrors(): array
+    {
+        $rows = [];
+        foreach ([self::FETCH, self::BALANCE] as $action) {
+            foreach ([
+                ['ITEM_ERROR', 'ITEM_LOGIN_REQUIRED', ErrorCatalog::OUTCOME_ATTENTION],
+                ['INVALID_INPUT', 'INVALID_ACCESS_TOKEN', ErrorCatalog::OUTCOME_DISCONNECT],
+                ['ITEM_ERROR', 'ITEM_NOT_FOUND', ErrorCatalog::OUTCOME_DISCONNECT],
+            ] as [$type, $code, $outcome]) {
+                $rows[$action.' '.$code] = [$action, $type.'/'.$code, $outcome];
+            }
+        }
+
+        return $rows;
+    }
+
+    #[DataProvider('linkErrors')]
+    #[Test]
+    public function an_error_about_the_link_itself_is_a_link_kind_with_the_downloads_own_sentence(string $action, string $typeAndCode, string $outcome): void
+    {
+        [$type, $code] = explode('/', $typeAndCode);
+        $error = $this->plaid($type, $code);
+
+        $result = OnDemandCatalog::classify($error, $action);
+
+        $this->assertSame('link', $result['kind']);
+        $this->assertSame(ErrorCatalog::message($error), $result['message']);
+        $this->assertSame($outcome, $result['outcome'] ?? null, 'the writer hands this to LinkErrorRecorder');
+    }
+
+    #[Test]
+    public function an_account_no_longer_shared_is_account_missing_for_the_balance_action_only(): void
+    {
+        $error = $this->plaid('INVALID_INPUT', 'INVALID_ACCOUNT_ID');
+
+        $balance = OnDemandCatalog::classify($error, self::BALANCE);
+        $this->assertSame('account_missing', $balance['kind']);
+        $this->assertSame('This account is no longer shared by the link, so its balance could not be read.', $balance['message']);
+
+        $fetch = OnDemandCatalog::classify($error, self::FETCH);
+        $this->assertSame('temporary', $fetch['kind'], 'a fetch names no account');
+        $this->assertSame($this->plain(self::FETCH), $fetch['message']);
+    }
+
+    /** @return array<string, array{0: string, 1: PlaidError}> */
+    private function rateLimitErrors(): array
+    {
+        $rows = [
+            'BALANCE_LIMIT'               => $this->plaid('RATE_LIMIT_EXCEEDED', 'BALANCE_LIMIT', 429),
+            'TRANSACTIONS_LIMIT'          => $this->plaid('RATE_LIMIT_EXCEEDED', 'TRANSACTIONS_LIMIT', 429),
+            'RATE_LIMIT_EXCEEDED'         => $this->plaid('RATE_LIMIT_EXCEEDED', 'RATE_LIMIT_EXCEEDED', 429),
+            'another code of that type'   => $this->plaid('RATE_LIMIT_EXCEEDED', 'ACCOUNTS_LIMIT', 429),
+            'a 429 without a Plaid code'  => PlaidError::fromResponse(new Response(429, [], '{}')),
+        ];
+        $this->assertSame(PlaidError::CODE_RATE_LIMITED, $rows['a 429 without a Plaid code']->errorCode, 'premise');
+
+        return $rows;
+    }
+
+    #[DataProvider('actions')]
+    #[Test]
+    public function every_rate_limit_is_temporary_with_the_slow_down_sentence(string $action): void
+    {
+        foreach ($this->rateLimitErrors() as $label => $error) {
+            $result = OnDemandCatalog::classify($error, $action);
+
+            $this->assertSame('temporary', $result['kind'], $label);
+            $this->assertSame($this->slowDown($action), $result['message'], $label);
+        }
+    }
+
+    #[DataProvider('actions')]
+    #[Test]
+    public function the_four_institution_codes_are_temporary_with_the_institution_sentence(string $action): void
+    {
+        foreach (['INSTITUTION_DOWN', 'INSTITUTION_NOT_RESPONDING', 'INSTITUTION_NOT_AVAILABLE', 'INSTITUTION_NO_LONGER_SUPPORTED'] as $code) {
+            $result = OnDemandCatalog::classify($this->plaid('INSTITUTION_ERROR', $code, 400), $action);
+
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame($this->institution($action), $result['message'], $code);
+        }
+    }
+
+    #[DataProvider('actions')]
+    #[Test]
+    public function no_answer_a_server_failure_and_maintenance_are_temporary_with_the_could_not_reach_sentence(string $action): void
+    {
+        $cases = [
+            'network'               => $this->noAnswer(),
+            'server (not Plaid json)' => $this->notPlaidJson(502),
+            'INTERNAL_SERVER_ERROR' => $this->plaid('API_ERROR', 'INTERNAL_SERVER_ERROR', 500),
+            'PLANNED_MAINTENANCE'   => $this->plaid('API_ERROR', 'PLANNED_MAINTENANCE', 503),
+        ];
+        $this->assertSame(PlaidError::CODE_NETWORK, $cases['network']->errorCode, 'premise: the real failure path');
+        $this->assertSame(PlaidError::CODE_SERVER, $cases['server (not Plaid json)']->errorCode, 'premise: the real failure path');
+
+        foreach ($cases as $label => $error) {
+            $result = OnDemandCatalog::classify($error, $action);
+
+            $this->assertSame('temporary', $result['kind'], $label);
+            $this->assertSame($this->unreachable($action), $result['message'], $label);
+        }
+    }
+
+    #[DataProvider('actions')]
+    #[Test]
+    public function rejected_plaid_keys_are_the_keys_kind_with_the_per_action_sentence(string $action): void
+    {
+        foreach ([$this->plaid('INVALID_INPUT', 'INVALID_API_KEYS', 401), $this->plaid('INVALID_INPUT', 'UNAUTHORIZED_ENVIRONMENT', 400)] as $error) {
+            $result = OnDemandCatalog::classify($error, $action);
+
+            $this->assertSame('keys', $result['kind'], $error->errorCode);
+            $this->assertSame($this->keys($action), $result['message'], $error->errorCode);
+            $this->assertNotContains($result['kind'], ['temporary', 'unavailable', 'link'], 'never the retry, plan or link sentence');
+        }
+    }
+
+    #[DataProvider('actions')]
+    #[Test]
+    public function any_other_code_is_temporary_with_the_plain_sentence(string $action): void
+    {
+        $cases = [
+            'INVALID_FIELD' => $this->plaid('INVALID_REQUEST', 'INVALID_FIELD'),
+            'unknown'       => PlaidError::fromResponse(new Response(400, [], '{}')),
+            'a code of its own' => $this->plaid('API_ERROR', 'SOMETHING_NEW'),
+        ];
+        $this->assertSame(PlaidError::CODE_UNKNOWN, $cases['unknown']->errorCode, 'premise');
+
+        foreach ($cases as $label => $error) {
+            $result = OnDemandCatalog::classify($error, $action);
+
+            $this->assertSame('temporary', $result['kind'], $label);
+            $this->assertSame($this->plain($action), $result['message'], $label);
+        }
+    }
+
+    #[Test]
+    public function the_two_codes_errorcatalog_calls_unavailable_are_never_classified_link(): void
+    {
+        $unavailable = (new ReflectionClass(ErrorCatalog::class))->getConstant('UNAVAILABLE');
+        $this->assertSame(['PRODUCTS_NOT_SUPPORTED', 'PRODUCT_NOT_ENABLED'], $unavailable, 'premise');
+
+        foreach ($unavailable as $code) {
+            foreach ([self::FETCH, self::BALANCE] as $action) {
+                $result = OnDemandCatalog::classify($this->plaid('ITEM_ERROR', $code), $action);
+
+                $this->assertNotSame('link', $result['kind'], "{$code} must never touch the link ({$action})");
+                $this->assertSame('unavailable', $result['kind'], "{$code} ({$action})");
+            }
+        }
+    }
+
+    #[Test]
+    public function every_sentence_the_catalogue_can_give_is_a_constant_within_255_characters_with_no_placeholder(): void
+    {
+        $errors = [
+            $this->plaid('INVALID_INPUT', 'INVALID_PRODUCT'),
+            $this->plaid('ITEM_ERROR', 'PRODUCT_NOT_ENABLED'),
+            $this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'),
+            $this->plaid('ITEM_ERROR', 'ITEM_LOGIN_REQUIRED'),
+            $this->plaid('INVALID_INPUT', 'INVALID_ACCESS_TOKEN'),
+            $this->plaid('ITEM_ERROR', 'ITEM_NOT_FOUND'),
+            $this->plaid('INVALID_INPUT', 'INVALID_ACCOUNT_ID'),
+            $this->plaid('INVALID_INPUT', 'INVALID_API_KEYS', 401),
+            $this->plaid('RATE_LIMIT_EXCEEDED', 'BALANCE_LIMIT', 429),
+            $this->plaid('INSTITUTION_ERROR', 'INSTITUTION_DOWN'),
+            $this->noAnswer(),
+            $this->notPlaidJson(500),
+            $this->plaid('INVALID_REQUEST', 'INVALID_FIELD'),
+        ];
+
+        $sentences = [];
+        foreach ([self::FETCH, self::BALANCE] as $action) {
+            foreach ($errors as $error) {
+                $message = OnDemandCatalog::classify($error, $action)['message'];
+
+                $this->assertIsString($message, "{$action}: {$error->errorCode} has a sentence");
+                $this->assertNotSame('', $message);
+                $this->assertLessThanOrEqual(255, mb_strlen($message), $message);
+                $this->assertStringNotContainsString('{action}', $message);
+                $this->assertStringNotContainsString('{', $message, 'no placeholder of any kind');
+                $this->assertSame($message, OnDemandCatalog::classify($error, $action)['message'], 'a constant: the same answer every time');
+                $sentences[$message] = true;
+            }
+        }
+        $this->assertGreaterThanOrEqual(14, count($sentences), 'the table has distinct sentences, not one for everything');
+    }
+
+    #[Test]
+    public function the_catalogues_own_constants_are_short_fixed_sentences(): void
+    {
+        $constants = (new ReflectionClass(OnDemandCatalog::class))->getConstants();
+        $strings = [];
+        array_walk_recursive($constants, function ($value, $key) use (&$strings) {
+            if (is_string($value)) {
+                $strings[] = $value;
+            }
+        });
+
+        $sentences = array_filter($strings, fn (string $s) => str_contains($s, ' '));
+        $this->assertNotEmpty($sentences, 'the sentences are constants of the class');
+        foreach ($sentences as $sentence) {
+            $this->assertLessThanOrEqual(255, mb_strlen($sentence), $sentence);
+            $this->assertStringNotContainsString('{action}', $sentence);
+        }
+    }
+}
