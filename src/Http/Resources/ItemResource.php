@@ -12,6 +12,8 @@ use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
 use ClarionApp\PlaidIntegration\Sync\BankFetchState;
 use ClarionApp\PlaidIntegration\Sync\ConnectionHealth;
 use ClarionApp\PlaidIntegration\Plaid\ConsentProducts;
+use ClarionApp\PlaidIntegration\Sync\InvestmentAccounts;
+use ClarionApp\PlaidIntegration\Sync\InvestmentStatus;
 use ClarionApp\PlaidIntegration\Sync\LiabilityAccounts;
 use ClarionApp\PlaidIntegration\Sync\LiabilityStatus;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
@@ -144,6 +146,7 @@ class ItemResource extends JsonResource
 
         $accounts = $item->relationLoaded('accounts') ? $item->accounts : $item->accounts()->get();
         $data['liabilities'] = $this->liabilityStatus($item, $state, $accounts, $institution, $keysChanged, $now);
+        $data['investments'] = self::investmentView($item, $accounts, $now);
 
         if ($this->withAccounts) {
             // One read of the link's liability rows serves every account row.
@@ -189,6 +192,45 @@ class ItemResource extends JsonResource
             $institution,
             $received,
             $now,
+        );
+    }
+
+    /**
+     * The link's investments status block, the one call the Item and the
+     * Investments list both make. Every row it needs comes from a loaded
+     * relation when a list loaded it, otherwise from a query that loads no
+     * relation on the (possibly saved) model. The times are the newest of
+     * the link's receipt rows.
+     *
+     * @param iterable<\ClarionApp\PlaidIntegration\Models\PlaidAccount>|null $accounts
+     *
+     * @return array<string, mixed>
+     */
+    public static function investmentView(PlaidItem $item, ?iterable $accounts = null, ?Carbon $now = null): array
+    {
+        $state = $item->relationLoaded('syncState') ? $item->syncState : $item->syncState()->first();
+        $accounts ??= $item->relationLoaded('accounts') ? $item->accounts : $item->accounts()->get();
+        $check = $item->relationLoaded('investmentCheck') ? $item->investmentCheck : $item->investmentCheck()->first();
+        $memos = $item->relationLoaded('actionMemos') ? $item->actionMemos : $item->actionMemos()->get();
+        $steps = $item->relationLoaded('consentSteps') ? $item->consentSteps : $item->consentSteps()->get();
+        $receipts = $item->relationLoaded('investmentReceipts') ? $item->investmentReceipts : $item->investmentReceipts()->get();
+
+        $newest = fn (string $column) => $receipts->map(fn ($row) => $row->{$column})->filter()->sortByDesc(fn ($at) => $at->getTimestamp())->first();
+
+        return InvestmentStatus::view(
+            $item,
+            $state,
+            $check,
+            $memos->firstWhere('action', OnDemandCatalog::ACTION_INVESTMENTS),
+            $steps->where('product', 'investments')->first(),
+            self::hasSecret($item),
+            self::keysChanged($item),
+            InvestmentAccounts::hasAny($accounts),
+            self::keysRefusal($item, 'investments'),
+            $item->institutionRecord(),
+            $newest('holdings_received_at'),
+            $newest('transactions_received_at'),
+            $now ?? Carbon::now(),
         );
     }
 

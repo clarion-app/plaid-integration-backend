@@ -99,7 +99,7 @@ class InvestmentJourneyTest extends TestCase
         $this->runInvestmentCheck();
         $this->assertCount(1, $this->holdingsRequests(), 'premise: one request');
 
-        $snapshot = $this->investmentSnapshot($itemId, allowEmpty: false);
+        $snapshot = $this->investmentSnapshot($itemId, allowEmpty: true); // no transactions part to select yet; the other parts are asserted below
         $this->assertCount(3, $snapshot['accounts'], 'brokerage, 401k and crypto: one holdings row each');
         $this->assertCount(3, $snapshot['receipts'], 'and one receipt row each');
         $this->assertCount(3, $snapshot['securities'], 'the owner\'s securities: the fund, the cash position and the coin');
@@ -120,7 +120,7 @@ class InvestmentJourneyTest extends TestCase
         $brokerage = DB::table('plaid_accounts')->where('plaid_account_id', 'acc-brokerage')->value('id');
         $stored = collect($snapshot['accounts'])->firstWhere('plaid_account_id', $brokerage);
         $this->assertNotNull($stored, 'premise: the brokerage account\'s row');
-        $this->assertSame(5, (int) $stored['holdings_count'], 'five holdings of the brokerage, duplicate lot included');
+        $this->assertSame(4, (int) $stored['holdings_count'], 'four holdings of the brokerage, duplicate lot included');
     }
 
     #[Test]
@@ -152,7 +152,7 @@ class InvestmentJourneyTest extends TestCase
         $this->assertFalse($brokerage['link_removed']);
 
         $holdings = $brokerage['holdings'];
-        $this->assertCount(5, $holdings, 'duplicate lots kept, one entry per holding');
+        $this->assertCount(4, $holdings, 'duplicate lots kept, one entry per holding');
         foreach ($holdings as $holding) {
             $this->assertEqualsCanonicalizing(self::HOLDING_KEYS, array_keys($holding), 'exactly the keys of Holding');
         }

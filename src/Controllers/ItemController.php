@@ -97,7 +97,7 @@ class ItemController
     }
 
     /** The relations an Item is served with, eager-loaded (spec 142: no per-item query). */
-    private const LIST_RELATIONS = ['syncState', 'accounts.balanceRead', 'bankFetch', 'actionMemos', 'liabilityRows', 'liabilityCheck', 'consentSteps'];
+    private const LIST_RELATIONS = ['syncState', 'accounts.balanceRead', 'bankFetch', 'actionMemos', 'liabilityRows', 'liabilityCheck', 'investmentCheck', 'investmentReceipts', 'consentSteps'];
 
     /** The owner's key fingerprint, read once and set on each item. */
     private function shareFingerprint(iterable $items, string $userId): void

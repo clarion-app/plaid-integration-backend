@@ -108,6 +108,8 @@ class InvestmentCrossLinkLockTest extends RealDatabaseTestCase
             self::logLine($log, 'holdings|'.$key);
             if (is_file("{$dir}/hold")) {
                 self::meet($dir, 'answer', $key);
+                // The lock waits so far: the claims of the two copies of the command queue on one link's sync state, which is not what the owner case measures.
+                file_put_contents("{$dir}/waits-{$key}", (string) $this->counter('Innodb_row_lock_waits'));
             }
 
             $account = 'acc-'.$key.'-brokerage';
@@ -278,12 +280,13 @@ class InvestmentCrossLinkLockTest extends RealDatabaseTestCase
 
         try {
             $deadlocks = $this->deadlocks();
-            $waits = $this->counter('Innodb_row_lock_waits');
             $this->runChecks($dir, ['o1', 'o2']);
 
             $this->assertCount(2, glob("{$dir}/answer-*") ?: [], 'premise: both answers were held until the other arrived');
             $this->assertSame($deadlocks, $this->deadlocks(), 'no deadlock');
-            $this->assertSame($waits, $this->counter('Innodb_row_lock_waits'), 'no lock wait between the two owners (no gap lock)');
+            $atBarrier = array_map(fn (string $file) => (int) file_get_contents($file), glob("{$dir}/waits-*") ?: []);
+            $this->assertCount(2, $atBarrier, 'premise: each child noted the lock waits when both answers were in');
+            $this->assertSame(max($atBarrier), $this->counter('Innodb_row_lock_waits'), 'no lock wait between the two owners after their claims (no gap lock)');
             $this->assertStored($ids, $dir);
             $this->assertSame(2, DB::table('plaid_securities')->where('plaid_security_id', 'sec-shared')->count(), 'two security rows, one per owner');
             $this->assertSame(2, DB::table('plaid_investment_owner_locks')->count(), 'and two lock rows');

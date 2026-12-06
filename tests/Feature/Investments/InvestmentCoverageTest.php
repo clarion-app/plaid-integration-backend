@@ -83,6 +83,9 @@ class InvestmentCoverageTest extends TestCase
     {
         $this->server = $this->startPlaidStandIn();
         $this->server->scriptFor(self::HOLDINGS_PATH, ['mode' => 'investment_holdings', 'other_type_holdings' => true]);
+        // The downloads that run while the stand-in is bound keep the history complete and list the open accounts only.
+        $this->server->scriptFor('/transactions/sync', ['mode' => 'ok_json', 'body' => PlaidResponses::syncPage(nextCursor: 'cursor-cov-2', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')['body']]);
+        $this->server->scriptFor('/accounts/get', ['mode' => 'ok_json', 'body' => PlaidResponses::accountsGet($this->accountList(false))['body']]);
         $this->server->bind($this->app);
     }
 
@@ -107,7 +110,8 @@ class InvestmentCoverageTest extends TestCase
         $this->assertContains('acc-closed', array_column($answer['accounts'], 'account_id'), 'premise: and the closed one');
         $this->assertContains('acc-closed', array_column($answer['holdings'], 'account_id'), 'premise: with holdings for it');
 
-        $snapshot = $this->investmentSnapshot($itemId);
+        $snapshot = $this->investmentSnapshot($itemId, allowEmpty: true); // no transactions part to select yet
+        $this->assertNotEmpty($snapshot['securities'], 'premise: the owner\'s securities were written');
         $this->assertCount(3, $snapshot['accounts'], 'exactly three holdings rows');
         $this->assertCount(3, $snapshot['receipts'], 'and three receipts');
         $expected = array_map(fn (string $p) => $this->plaidAccountId($p), ['acc-brokerage', 'acc-401k', 'acc-crypto']);

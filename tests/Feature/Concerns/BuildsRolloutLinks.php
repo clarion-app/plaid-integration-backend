@@ -97,7 +97,7 @@ trait BuildsRolloutLinks
     protected function normalizedRolloutJson(array $answers): string
     {
         $strip = function (array $item) {
-            unset($item['consented_products'], $item['consented_products_at'], $item['liabilities']);
+            unset($item['consented_products'], $item['consented_products_at'], $item['liabilities'], $item['investments']);
             foreach ($item['accounts'] ?? [] as $i => $account) {
                 unset($item['accounts'][$i]['liability']);
             }
