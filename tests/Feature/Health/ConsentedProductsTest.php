@@ -291,10 +291,17 @@ class ConsentedProductsTest extends TestCase
         ]);
     }
 
+    /** The link's one account is a card, so the consent step is offered at all (a deposit account has no liability detail). */
+    private function makeTheAccountACard(): void
+    {
+        DB::table('plaid_accounts')->where('plaid_item_id', $this->itemId)->update(['type' => 'credit', 'subtype' => 'credit card']);
+    }
+
     #[Test]
     public function a_confirmation_completed_while_a_health_check_is_in_flight_keeps_its_record_and_the_health_answer_still_writes_its_health_columns(): void
     {
         $this->predateLiabilities($this->itemId);
+        $this->makeTheAccountACard();
         $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
         $this->consentRequest('/link-token', ['item_id' => $this->itemId])->assertOk();
 
@@ -306,11 +313,12 @@ class ConsentedProductsTest extends TestCase
             $call = ++$calls;
             if ($call === 1) {
                 // The health check has asked and Plaid has not answered: the owner's confirmation is asked and answered meanwhile.
+                $healthAnswer = $this->answer(['consentedProducts' => ['transactions']]);
                 $this->travel(5)->seconds();
                 $confirmedAt = Carbon::now();
                 $confirmation = $this->consentRequest('/items/'.$this->itemId.'/repaired', []);
 
-                return $this->answer(['consentedProducts' => ['transactions']]);
+                return $healthAnswer;
             }
 
             return $this->answer(['consentedProducts' => ['transactions', 'liabilities']]);
@@ -334,6 +342,9 @@ class ConsentedProductsTest extends TestCase
     public function a_confirmation_asked_after_the_health_answer_was_stored_records_its_answer_and_leaves_the_health_columns_as_the_check_wrote_them(): void
     {
         $this->predateLiabilities($this->itemId);
+        $this->makeTheAccountACard();
+        // The institution reports that it offers liabilities (the fixture's default says it does not, which would end the offer).
+        $this->plaid->routeAlways('/institutions/get_by_id', fn () => PlaidResponses::institution('ins_one', products: ['liabilities', 'transactions']));
         $this->report = $this->answer(['consentedProducts' => ['transactions']]);
         $this->assertSame(0, $this->runHealthCheck());
         $health = $this->healthColumns();

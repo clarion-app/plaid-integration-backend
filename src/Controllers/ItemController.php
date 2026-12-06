@@ -11,11 +11,14 @@ use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Plaid\ConsentProducts;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
 use ClarionApp\PlaidIntegration\Sync\BankFetchRequests;
+use ClarionApp\PlaidIntegration\Sync\ConsentSteps;
 use ClarionApp\PlaidIntegration\Sync\DuplicateLinkDetector;
+use ClarionApp\PlaidIntegration\Sync\HealthWriter;
 use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\PollLadder;
@@ -39,6 +42,8 @@ class ItemController
         private readonly DuplicateLinkDetector $duplicates,
         private readonly SyncDispatcher $dispatcher,
         private readonly BankFetchRequests $bankFetches,
+        private readonly ConsentSteps $consent,
+        private readonly HealthWriter $health,
     ) {
     }
 
@@ -221,6 +226,13 @@ class ItemController
      *   overlay. A download is requested; a repeat while one is queued
      *   requests nothing more.
      *
+     * - consent (with a product): confirms the consent step started by
+     *   POST /link-token. One /item/get decides whether Plaid now reports the
+     *   product; only the consented-products record is written. It never
+     *   requests a download and never touches the link's status, sync state,
+     *   repair stamps, health columns, accounts or transactions. 200
+     *   {data: Item, consent: {product, outcome, message}}.
+     *
      * Anything else is 409 with nothing written or queued. The rules are
      * LinkAvailability::updateModeRefusal(), re-checked under the row lock.
      *
@@ -229,13 +241,17 @@ class ItemController
     public function repaired(Request $request, string $id): JsonResponse
     {
         $validated = $request->validate([
-            'mode' => ['nullable', 'string', 'in:repair,accounts'],
+            'mode'    => ['nullable', 'string', 'in:repair,accounts,consent'],
+            'product' => ['exclude_unless:mode,consent', 'required', 'string', 'in:'.implode(',', ConsentProducts::CONSENTABLE)],
         ]);
         $mode = $validated['mode'] ?? LinkAvailability::MODE_REPAIR;
 
         $item = PlaidItem::where('user_id', (string) $request->user()->id)
             ->where('id', $id)
             ->firstOrFail();
+        if ($mode === 'consent') {
+            return $this->completeConsent($item, (string) $validated['product']);
+        }
         $credential = PlaidCredential::where('user_id', (string) $item->user_id)->first();
 
         $refusal = DB::transaction(function () use ($item, $mode, $credential) {
@@ -280,6 +296,49 @@ class ItemController
         ItemStatusBroadcast::send($item);
 
         return ItemResource::make($item)->response()->setStatusCode(200);
+    }
+
+    /**
+     * The consent step's completion: claim one confirmation, ask Plaid with
+     * no transaction open, store only the consented-products record, finish
+     * the step. A failed question leaves the link exactly as it was.
+     */
+    private function completeConsent(PlaidItem $item, string $product): JsonResponse
+    {
+        $claim = $this->consent->claimConfirmation($item, $product, Carbon::now());
+        if ($claim->refusal !== null) {
+            return response()->json($claim->refusal, 409);
+        }
+        if ($claim->outcome !== null) {
+            return $this->consentAnswer($item, $product, $claim->outcome);
+        }
+
+        $attemptId = (string) $claim->attemptId;
+        $askedAt = $claim->askedAt;
+
+        try {
+            $response = $this->factory->forHealthChecks($claim->credential)->getItem($claim->accessToken());
+        } catch (PlaidError $error) {
+            $this->consent->releaseConfirmation($item, $product, $attemptId, $error->errorCode);
+
+            return $this->consentAnswer($item, $product, ConsentSteps::UNCONFIRMED);
+        } catch (\Throwable) {
+            $this->consent->releaseConfirmation($item, $product, $attemptId, PlaidError::CODE_UNKNOWN);
+
+            return $this->consentAnswer($item, $product, ConsentSteps::UNCONFIRMED);
+        }
+
+        $this->health->consentedProducts($item, $response, $askedAt);
+        $outcome = $this->consent->finishConfirmation($item, $product, $attemptId, $askedAt);
+
+        return $this->consentAnswer($item, $product, $outcome);
+    }
+
+    private function consentAnswer(PlaidItem $item, string $product, string $outcome): JsonResponse
+    {
+        return ItemResource::make($this->freshItem($item))->additional([
+            'consent' => ['product' => $product, 'outcome' => $outcome, 'message' => ConsentSteps::message($outcome)],
+        ])->response()->setStatusCode(200);
     }
 
     /**

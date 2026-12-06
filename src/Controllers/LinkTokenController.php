@@ -4,11 +4,14 @@ namespace ClarionApp\PlaidIntegration\Controllers;
 
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
+use ClarionApp\PlaidIntegration\Plaid\ConsentCatalog;
 use ClarionApp\PlaidIntegration\Plaid\ConsentProducts;
 use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClient;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
+use ClarionApp\PlaidIntegration\Sync\ConsentSteps;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\ProductRefusals;
 use Illuminate\Http\JsonResponse;
@@ -24,14 +27,18 @@ use Illuminate\Support\Carbon;
  * Without item_id the token is for a new link. With item_id it is an
  * update-mode token for the caller's own link (mode repair, the default, or
  * accounts), refused with 409 by LinkAvailability::updateModeRefusal()
- * before Plaid is called (T070).
+ * before Plaid is called (T070). With mode consent and a product it starts
+ * the consent step for that product: update-mode Link that asks the bank for
+ * one more permission. It never changes the link itself.
  */
 class LinkTokenController
 {
     public const UNAVAILABLE_MESSAGE = 'Plaid could not be reached. Please try again in a few minutes.';
 
-    public function __construct(private readonly PlaidClientFactory $factory)
-    {
+    public function __construct(
+        private readonly PlaidClientFactory $factory,
+        private readonly ConsentSteps $consent,
+    ) {
     }
 
     /**
@@ -42,11 +49,16 @@ class LinkTokenController
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'item_id' => ['nullable', 'string', 'max:64'],
-            'mode'    => ['nullable', 'string', 'in:repair,accounts'],
+            'item_id' => ['nullable', 'required_if:mode,consent', 'string', 'max:64'],
+            'mode'    => ['nullable', 'string', 'in:repair,accounts,consent'],
+            'product' => ['exclude_unless:mode,consent', 'required', 'string', 'in:'.implode(',', ConsentProducts::CONSENTABLE)],
         ]);
 
         $userId = (string) $request->user()->id;
+        if (($validated['mode'] ?? null) === 'consent') {
+            return $this->startConsent($userId, (string) $validated['item_id'], (string) $validated['product']);
+        }
+
         $credential = PlaidCredential::where('user_id', $userId)->first();
         if ($credential === null) {
             return response()->json(['error' => 'credentials_missing'], 409);
@@ -88,6 +100,52 @@ class LinkTokenController
         $linkToken = $token['link_token'] ?? null;
         if (!is_string($linkToken) || $linkToken === '') {
             return self::unavailable();
+        }
+
+        return response()->json([
+            'link_token' => $linkToken,
+            'expiration' => is_string($token['expiration'] ?? null) ? $token['expiration'] : null,
+        ]);
+    }
+
+    /**
+     * The consent step's start (contracts/api.md §POST /link-token, mode
+     * consent): the offer rule and the started step come first and call
+     * nothing; only then is Plaid asked for a token that adds the product.
+     * A refusal from Plaid ends the step with one fixed sentence.
+     */
+    private function startConsent(string $userId, string $itemId, string $product): JsonResponse
+    {
+        $item = PlaidItem::where('user_id', $userId)->where('id', $itemId)->first();
+        if ($item === null) {
+            return response()->json(['error' => 'not_found'], 404);
+        }
+
+        $startedAt = Carbon::now()->startOfSecond();
+        $refusal = $this->consent->start($item, $product, $startedAt);
+        if ($refusal !== null) {
+            return response()->json($refusal, 409);
+        }
+
+        // The offer rule passed, so the owner's keys and the link's token exist.
+        $credential = PlaidCredential::where('user_id', $userId)->first();
+        $accessToken = PlaidItemSecret::where('plaid_item_id', $item->id)->first()?->access_token;
+
+        $token = null;
+        if ($credential !== null && is_string($accessToken) && $accessToken !== '') {
+            try {
+                $token = $this->factory->forCredential($credential)
+                    ->createLinkToken($userId, $accessToken, false, ConsentProducts::updateShape($product));
+            } catch (PlaidError) {
+                $token = null;
+            }
+        }
+
+        $linkToken = is_array($token) ? ($token['link_token'] ?? null) : null;
+        if (!is_string($linkToken) || $linkToken === '') {
+            $this->consent->markStartFailed($item, $product, $startedAt);
+
+            return response()->json(['error' => 'plaid_unavailable', 'message' => ConsentCatalog::START_FAILED], 502);
         }
 
         return response()->json([

@@ -4,6 +4,7 @@ namespace ClarionApp\PlaidIntegration\Sync;
 
 use Closure;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidConsentStep;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
@@ -63,7 +64,14 @@ final class LiabilityCheckClaims
                 return null;
             }
 
-            // 3. Insert first, then lock.
+            // 3. The latest granted consent for the product: a plain read, the
+            // sync-state lock above already serialises its only writer.
+            $grantedAt = PlaidConsentStep::where('plaid_item_id', $itemId)
+                ->where('product', 'liabilities')
+                ->where('outcome', 'granted')
+                ->first()?->confirmed_at;
+
+            // 3a. Insert first, then lock.
             PlaidLiabilityCheck::insertOrIgnore([[
                 'id'            => (string) Str::uuid(),
                 'plaid_item_id' => $itemId,
@@ -97,8 +105,10 @@ final class LiabilityCheckClaims
                 return null;
             }
 
-            // 7. Owed: a never received, or d the routine check once a day has passed.
+            // 7. Owed: a never received, b consent confirmed since the last request,
+            // or d the routine check once a day has passed.
             $owed = $check->received_at === null
+                || self::consentSince($grantedAt, $check->requested_at)
                 || $now->getTimestamp() >= $check->received_at->getTimestamp() + self::dailySeconds();
             if (!$owed) {
                 return null;
@@ -117,6 +127,13 @@ final class LiabilityCheckClaims
 
             return new LiabilityClaim($attemptId, $item, $credential, (string) $secret->access_token);
         });
+    }
+
+    /** Rule b: a granted confirmation in a later second than the last request (or no request yet). */
+    public static function consentSince(?Carbon $grantedAt, ?Carbon $requestedAt): bool
+    {
+        return $grantedAt !== null
+            && ($requestedAt === null || $grantedAt->getTimestamp() > $requestedAt->getTimestamp());
     }
 
     /** @return list<int> epoch seconds, oldest first */

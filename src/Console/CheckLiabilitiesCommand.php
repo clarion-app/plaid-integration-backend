@@ -95,6 +95,10 @@ class CheckLiabilitiesCommand extends Command
         return DB::table('plaid_items as i')
             ->join('plaid_item_sync_states as s', 's.plaid_item_id', '=', 'i.id')
             ->leftJoin('plaid_liability_checks as c', 'c.plaid_item_id', '=', 'i.id')
+            ->leftJoin('plaid_consent_steps as g', fn ($join) => $join
+                ->on('g.plaid_item_id', '=', 'i.id')
+                ->where('g.product', '=', 'liabilities')
+                ->where('g.outcome', '=', 'granted'))
             ->whereNull('i.deleted_at')
             ->whereNull('i.disconnected_at')
             ->whereIn('s.status', [
@@ -110,8 +114,11 @@ class CheckLiabilitiesCommand extends Command
             ->whereRaw(ConsentedProducts::containsSql('i.consented_products', 'liabilities'))
             // The interval gate: never requested, or more than the interval ago.
             ->where(fn ($q) => $q->whereNull('c.requested_at')->orWhere('c.requested_at', '<', $gate))
-            // Owed: never received, or the routine check after a day.
-            ->where(fn ($q) => $q->whereNull('c.received_at')->orWhere('c.received_at', '<=', $daily))
+            // Owed: never received, a consent confirmed since the last request, or the routine check after a day.
+            ->where(fn ($q) => $q->whereNull('c.received_at')
+                ->orWhere('c.received_at', '<=', $daily)
+                ->orWhere(fn ($b) => $b->whereNotNull('g.confirmed_at')
+                    ->where(fn ($r) => $r->whereNull('c.requested_at')->orWhereColumn('g.confirmed_at', '>', 'c.requested_at'))))
             ->orderByRaw('CASE WHEN c.requested_at IS NULL THEN 0 ELSE 1 END')
             ->orderBy('c.requested_at')
             ->orderBy('i.created_at')

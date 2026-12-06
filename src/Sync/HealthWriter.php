@@ -72,6 +72,35 @@ class HealthWriter
     }
 
     /**
+     * The consent step's confirmation: a successful /item/get asked for at
+     * $askedAt, stored as the consented-products record and nothing else.
+     * No health column is assigned (the expiry, the bank times, the check
+     * time, the problem sentence, the repair stamp and the institution all
+     * stay as they are), so a confirmation never changes what the health
+     * checks show. An answer asked for before the stored record's time is
+     * older news and writes nothing.
+     */
+    public function consentedProducts(PlaidItem $item, array $response, CarbonInterface $askedAt): bool
+    {
+        $saved = $this->locked($item, function (PlaidItem $row) use ($response, $askedAt): bool {
+            if ($row->consented_products_at !== null && $row->consented_products_at->greaterThan($askedAt)) {
+                return false;
+            }
+
+            $list = ConsentedProducts::parse($response);
+            if ($list !== null) {
+                $row->consented_products = $list;
+            }
+            $row->consented_products_at = $askedAt;
+            $row->save();
+
+            return true;
+        });
+
+        return $this->announce($saved);
+    }
+
+    /**
      * A failed /item/get asked for at $askedAt (default now): the catalogue
      * sentence, and nothing else. Saves only when the sentence changes, and
      * never over a success asked for later.
