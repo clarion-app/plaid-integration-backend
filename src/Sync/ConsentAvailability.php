@@ -43,16 +43,22 @@ final class ConsentAvailability
         ?bool $institutionOffers,
         Carbon $now,
     ): ?string {
-        // Row 1.
+        // Row 1. A missing sync state with no secret is a peer (row 2), not an unavailable link.
         if ($item->getAttribute('deleted_at') !== null
             || $item->getAttribute('disconnected_at') !== null
-            || $state === null
-            || in_array($state->status, [PlaidItemSyncState::STATUS_REMOVING, PlaidItemSyncState::STATUS_DISCONNECTED], true)) {
+            || ($state === null && $hasSecret)
+            || ($state !== null
+                && in_array($state->status, [PlaidItemSyncState::STATUS_REMOVING, PlaidItemSyncState::STATUS_DISCONNECTED], true))) {
             return self::LINK_UNAVAILABLE;
         }
 
         // Row 2.
         if (!$hasSecret) {
+            return self::OTHER_NODE;
+        }
+
+        // Rows 3 onward need the sync state, which a link with a secret always has by here.
+        if ($state === null) {
             return self::OTHER_NODE;
         }
 
