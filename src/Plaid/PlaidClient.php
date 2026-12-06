@@ -158,10 +158,14 @@ class PlaidClient
         return null;
     }
 
-    /** Shape-only stub (spec 143 Phase 2 tests). */
+    /**
+     * /transactions/recurring/get: the link's recurring streams. account_ids
+     * is deliberately not sent (research R1, D12): Plaid then reports every
+     * active account of the Item. Both amounts arrive as exact strings.
+     */
     public function getRecurringStreams(string $accessToken): array
     {
-        return [];
+        return $this->post('/transactions/recurring/get', ['access_token' => $accessToken]);
     }
 
     private static function moneyOrNull(mixed $value): ?string

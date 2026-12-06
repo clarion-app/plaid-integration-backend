@@ -41,11 +41,13 @@ class OnDemandCatalog
     public const PLAN_MESSAGES = [
         self::ACTION_BANK_FETCH       => 'Your Plaid account does not include fetching from the bank on demand. Ask Plaid to enable Transactions Refresh, or wait for the automatic download.',
         self::ACTION_REALTIME_BALANCE => 'Your Plaid account does not include real-time balance. Ask Plaid to enable it, or use the cached balance.',
+        self::ACTION_RECURRING_STREAMS => 'Your Plaid account does not include recurring transactions. Ask Plaid to enable it.',
     ];
 
     public const INSTITUTION_UNSUPPORTED_MESSAGES = [
         self::ACTION_BANK_FETCH       => 'This institution does not support fetching from the bank on demand. Clarion will keep downloading it automatically.',
         self::ACTION_REALTIME_BALANCE => 'This institution does not support real-time balance. The cached balance is shown.',
+        self::ACTION_RECURRING_STREAMS => 'This institution does not support recurring transactions.',
     ];
 
     public const ACCOUNT_MISSING_MESSAGE = 'This account is no longer shared by the link, so its balance could not be read.';
@@ -53,27 +55,35 @@ class OnDemandCatalog
     public const KEYS_MESSAGES = [
         self::ACTION_BANK_FETCH       => 'Plaid did not accept your Plaid keys, so the fetch from the bank did not complete. Check your keys in Plaid settings.',
         self::ACTION_REALTIME_BALANCE => 'Plaid did not accept your Plaid keys, so the real-time balance reading did not complete. Check your keys in Plaid settings.',
+        self::ACTION_RECURRING_STREAMS => 'Plaid did not accept your Plaid keys, so recurring payments could not be updated. Check your keys in Plaid settings.',
     ];
 
     public const RATE_LIMIT_MESSAGES = [
         self::ACTION_BANK_FETCH       => 'Plaid asked Clarion to slow down, so the fetch from the bank did not complete. You can try again later.',
         self::ACTION_REALTIME_BALANCE => 'Plaid asked Clarion to slow down, so the real-time balance reading did not complete. You can try again later.',
+        self::ACTION_RECURRING_STREAMS => 'Plaid asked Clarion to slow down, so recurring payments could not be updated. Clarion will try again later.',
     ];
 
     public const INSTITUTION_MESSAGES = [
         self::ACTION_BANK_FETCH       => 'Your institution did not respond, so the fetch from the bank did not complete. You can try again later.',
         self::ACTION_REALTIME_BALANCE => 'Your institution did not respond, so the real-time balance reading did not complete. You can try again later.',
+        self::ACTION_RECURRING_STREAMS => 'Your institution did not respond, so recurring payments could not be updated. Clarion will try again later.',
     ];
 
     public const UNREACHABLE_MESSAGES = [
         self::ACTION_BANK_FETCH       => 'Clarion could not reach Plaid, so the fetch from the bank did not complete. You can try again later.',
         self::ACTION_REALTIME_BALANCE => 'Clarion could not reach Plaid, so the real-time balance reading did not complete. You can try again later.',
+        self::ACTION_RECURRING_STREAMS => 'Clarion could not reach Plaid, so recurring payments could not be updated. Clarion will try again later.',
     ];
 
     public const PLAIN_MESSAGES = [
         self::ACTION_BANK_FETCH       => 'The fetch from the bank did not complete. You can try again later.',
         self::ACTION_REALTIME_BALANCE => 'The real-time balance reading did not complete. You can try again later.',
+        self::ACTION_RECURRING_STREAMS => 'Recurring payments could not be updated. Clarion will try again later.',
     ];
+
+    /** Recurring streams not ready yet (R7 rule 0); also the "waiting" sentence of the screen. */
+    public const NOT_YET_MESSAGE = "Recurring payments are not available yet. They will appear after this link's transactions have downloaded.";
 
     /** A reading that ended past its progress limit (API 409/expired sentence). */
     public const EXPIRED_MESSAGE = 'The real-time balance did not complete. You can ask again.';
@@ -111,6 +121,11 @@ class OnDemandCatalog
     public static function classify(PlaidError $error, string $action): array
     {
         $code = $error->errorCode;
+
+        // Rule 0 (recurring streams only): the product's first data is not ready.
+        if ($action === self::ACTION_RECURRING_STREAMS && $code === 'PRODUCT_NOT_READY') {
+            return ['kind' => self::KIND_NOT_READY, 'message' => self::NOT_YET_MESSAGE];
+        }
 
         // Rules 1 and 2 come before ErrorCatalog, which maps the same codes to
         // OUTCOME_UNAVAILABLE (a link-wide stop).

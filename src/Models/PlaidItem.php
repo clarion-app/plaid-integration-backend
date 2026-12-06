@@ -35,6 +35,7 @@ class PlaidItem extends Model
         'health_checked_at',
         'health_problem',
         'repaired_at',
+        'recurring_received_at',
     ];
 
     protected $casts = [
@@ -44,6 +45,7 @@ class PlaidItem extends Model
         'bank_last_failure_at' => 'datetime',
         'health_checked_at'    => 'datetime',
         'repaired_at'          => 'datetime',
+        'recurring_received_at' => 'datetime',
     ];
 
     protected function textBounds(): array
@@ -117,6 +119,17 @@ class PlaidItem extends Model
     public function actionMemos(): HasMany
     {
         return $this->hasMany(PlaidActionMemo::class, 'plaid_item_id');
+    }
+
+    /** Read-path only: load on instances that are never saved (a loaded relation reaches the published array). */
+    public function recurringStreams(): HasMany
+    {
+        return $this->hasMany(PlaidRecurringStream::class, 'plaid_item_id');
+    }
+
+    public function recurringCheck(): HasOne
+    {
+        return $this->hasOne(PlaidRecurringCheck::class, 'plaid_item_id');
     }
 
     public function accounts(): HasMany

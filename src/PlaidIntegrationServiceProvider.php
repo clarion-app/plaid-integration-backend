@@ -36,6 +36,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->assertHealthSettings();
         $this->assertLogoSettings();
         $this->assertOnDemandSettings();
+        $this->assertRecurringSettings();
 
         $this->publishes([
             __DIR__.'/../config/plaid-integration.php' => config_path('plaid-integration.php'),
@@ -214,6 +215,36 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             $balanceTimeout < 10 => ['balance_http_timeout_seconds', 'at least 10'],
             (int) config('plaid-integration.balance_progress_limit_seconds', 120) < $balanceTimeout + $balanceConnect + 25 => ['balance_progress_limit_seconds', 'at least balance_http_timeout_seconds + balance_http_connect_timeout_seconds + 25'],
             (int) config('plaid-integration.on_demand_unavailable_hours', 24) < 24 => ['on_demand_unavailable_hours', 'at least 24'],
+            default => null,
+        };
+
+        if ($problem !== null) {
+            throw new RuntimeException(sprintf('plaid-integration.%s must be %s.', $problem[0], $problem[1]));
+        }
+    }
+
+    /**
+     * The recurring settings keep the request rate inside the hourly and
+     * daily ceilings and the unavailable memo at 24 hours or more (spec 143
+     * data-model §Configuration); a value outside them would quietly break
+     * the cost ceiling.
+     */
+    private function assertRecurringSettings(): void
+    {
+        $interval = (int) config('plaid-integration.recurring_min_interval_minutes', 60);
+        $daily = (int) config('plaid-integration.recurring_daily_check_hours', 24);
+        $timeout = (int) config('plaid-integration.recurring_http_timeout_seconds', 30);
+        $connect = (int) config('plaid-integration.recurring_http_connect_timeout_seconds', 10);
+
+        $problem = match (true) {
+            $interval < 60 => ['recurring_min_interval_minutes', 'at least 60'],
+            $daily < 1 || $daily > 24 || $daily * 60 < $interval => ['recurring_daily_check_hours', 'from 1 to 24 and not less than recurring_min_interval_minutes'],
+            (int) config('plaid-integration.recurring_unavailable_hours', 24) < 24 => ['recurring_unavailable_hours', 'at least 24'],
+            (int) config('plaid-integration.recurring_calls_per_run', 10) < 1 => ['recurring_calls_per_run', 'at least 1'],
+            (int) config('plaid-integration.recurring_run_seconds', 45) >= 300 => ['recurring_run_seconds', 'under 300 (the run repeats every five minutes)'],
+            (int) config('plaid-integration.recurring_mutex_minutes', 10) < 1 => ['recurring_mutex_minutes', 'at least 1'],
+            $timeout < 1 || $timeout > 60 => ['recurring_http_timeout_seconds', 'from 1 to 60'],
+            $connect < 1 || $connect > $timeout => ['recurring_http_connect_timeout_seconds', 'from 1 to recurring_http_timeout_seconds'],
             default => null,
         };
 

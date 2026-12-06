@@ -133,4 +133,19 @@ return [
 
     // Hours an "unavailable" answer is remembered per link and action (never under 24).
     'on_demand_unavailable_hours' => 24,
+
+    // Recurring transactions (spec 143): least minutes between two requests
+    // for one link (never under 60), hours after which a link is asked again
+    // whatever happened (1-24, not under the interval), hours an "unavailable"
+    // answer is remembered (never under 24), most Plaid calls and seconds of
+    // wall time per plaid:check-recurring run, the command's mutex expiry in
+    // minutes, and the HTTP timeouts of the client the request builds.
+    'recurring_min_interval_minutes' => 60,
+    'recurring_daily_check_hours' => 24,
+    'recurring_unavailable_hours' => 24,
+    'recurring_calls_per_run' => 10,
+    'recurring_run_seconds' => 45,
+    'recurring_mutex_minutes' => 10,
+    'recurring_http_timeout_seconds' => 30,
+    'recurring_http_connect_timeout_seconds' => 10,
 ];

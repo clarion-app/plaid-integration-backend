@@ -51,10 +51,12 @@ class PlaidItemSyncState extends Model
         'detail_backfill',
         'detail_backfill_started_at',
         'transactions_changed_at',
+        'transactions_change_seq',
     ];
 
     protected $attributes = [
         'retry_count'        => 0,
+        'transactions_change_seq' => 0,
         'revoke_unconfirmed' => false,
         'detail_backfill'    => 'done',
     ];
@@ -64,10 +66,12 @@ class PlaidItemSyncState extends Model
         'detail_backfill',
         'detail_backfill_started_at',
         'transactions_changed_at',
+        'transactions_change_seq',
     ];
 
     protected $casts = [
         'retry_count'          => 'integer',
+        'transactions_change_seq' => 'integer',
         'last_success_at'      => 'datetime',
         'last_attempt_at'      => 'datetime',
         'next_retry_at'        => 'datetime',

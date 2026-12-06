@@ -31,7 +31,8 @@ use Tests\Support\ScriptedPlaidTransport;
  * declarePlaidTables() must stay identical, column for column, to
  * database/migrations/2026_12_04_000001_create_plaid_tables.php plus
  * database/migrations/2026_12_05_000001_add_transaction_detail.php plus
- * database/migrations/2026_12_06_000001_add_connection_health.php.
+ * database/migrations/2026_12_06_000001_add_connection_health.php plus the later add_local_logos,
+ * add_on_demand_refresh and add_recurring_streams migrations.
  */
 abstract class TestCase extends BaseTestCase
 {
@@ -247,6 +248,7 @@ abstract class TestCase extends BaseTestCase
             $table->timestamp('health_checked_at')->nullable();
             $table->string('health_problem', 255)->nullable();
             $table->timestamp('repaired_at')->nullable();
+            $table->timestamp('recurring_received_at')->nullable();
             $table->timestamps();
             $table->softDeletes();
 
@@ -376,6 +378,7 @@ abstract class TestCase extends BaseTestCase
             $table->string('detail_backfill', 16)->default('pending');
             $table->timestamp('detail_backfill_started_at')->nullable();
             $table->timestamp('transactions_changed_at')->nullable();
+            $table->unsignedBigInteger('transactions_change_seq')->default(0);
             $table->timestamps();
             $table->softDeletes();
         });
@@ -511,6 +514,56 @@ abstract class TestCase extends BaseTestCase
             $table->index(['plaid_account_id', 'date']);
             $table->index(['user_id', 'payment_channel', 'date'], 'plaid_transactions_user_channel_date_index');
             $table->index('logo_url', 'plaid_transactions_logo_url_index');
+            $table->index(['user_id', 'pending_transaction_id'], 'plaid_transactions_user_pending_index');
+        });
+
+        Schema::create('plaid_recurring_streams', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id');
+            $table->uuid('plaid_item_id');
+            $table->uuid('plaid_account_id');
+            $table->string('plaid_stream_id', 64);
+            $table->string('direction', 8);
+            $table->string('description', 512);
+            $table->string('merchant_name', 255)->nullable();
+            $table->string('frequency', 16);
+            $table->string('category_primary', 128)->nullable();
+            $table->string('category_detailed', 128)->nullable();
+            $table->decimal('average_amount', 19, 4)->nullable();
+            $table->string('average_currency_code', 16)->nullable();
+            $table->boolean('average_currency_is_official');
+            $table->decimal('last_amount', 19, 4)->nullable();
+            $table->string('last_currency_code', 16)->nullable();
+            $table->boolean('last_currency_is_official');
+            $table->date('first_date')->nullable();
+            $table->date('last_date')->nullable();
+            $table->date('predicted_next_date')->nullable();
+            $table->boolean('plaid_is_active');
+            $table->string('plaid_status', 24);
+            $table->timestamp('ended_at')->nullable();
+            $table->string('end_reason', 16)->nullable();
+            $table->mediumText('transaction_ids');
+            $table->timestamps();
+            $table->softDeletes();
+
+            $table->unique(['user_id', 'plaid_stream_id']);
+            $table->index(['user_id', 'plaid_item_id']);
+        });
+
+        Schema::create('plaid_recurring_checks', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_item_id')->unique();
+            $table->uuid('user_id');
+            $table->string('state', 16)->default('idle');
+            $table->uuid('attempt_id')->nullable();
+            $table->timestamp('requested_at')->nullable();
+            $table->timestamp('received_at')->nullable();
+            $table->unsignedBigInteger('claimed_change_seq')->default(0);
+            $table->unsignedBigInteger('seen_change_seq')->default(0);
+            $table->string('outcome', 24)->nullable();
+            $table->string('message', 255)->nullable();
+            $table->string('last_error_code', 64)->nullable();
+            $table->timestamps();
         });
     }
 

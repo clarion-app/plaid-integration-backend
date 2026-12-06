@@ -19,6 +19,7 @@ final class DeterministicId
     public const ACCOUNT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-137000000002';
     public const INSTITUTION_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-140000000001';
     public const INSTITUTION_LOGO_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-141000000001';
+    public const RECURRING_STREAM_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-143000000001';
 
     public static function transaction(string $userId, string $plaidTransactionId): string
     {
@@ -40,9 +41,8 @@ final class DeterministicId
         return Uuid::uuid5(self::ACCOUNT_NAMESPACE, $userId.':'.$plaidAccountId)->toString();
     }
 
-    /** Shape-only stub (spec 143 Phase 2 tests). */
     public static function recurringStream(string $userId, string $plaidStreamId): string
     {
-        return '';
+        return Uuid::uuid5(self::RECURRING_STREAM_NAMESPACE, $userId.':'.$plaidStreamId)->toString();
     }
 }
