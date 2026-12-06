@@ -12,7 +12,12 @@ use Illuminate\Support\Str;
  * The "not available" memo of an on-demand action (spec 142 R8): one row per
  * link and action. Callers hold the link's sync-state lock; the memo is the
  * next lock in the order (R11). Only BankFetchRequests,
- * RealtimeBalanceWriter and RecurringStreamWriter (spec 143) write it.
+ * RealtimeBalanceWriter, RecurringStreamWriter (spec 143), LiabilityWriter
+ * and ConsentSteps write it.
+ *
+ * refusal() locks the memo, which takes a gap lock when the row does not
+ * exist. The liability claim and the consent step read the memo plainly
+ * instead, behind the sync-state lock that already serialises its writers.
  */
 final class ActionMemos
 {

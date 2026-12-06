@@ -4,7 +4,6 @@ namespace ClarionApp\PlaidIntegration\Sync;
 
 use ClarionApp\PlaidIntegration\Models\PlaidProductRefusal;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
@@ -34,35 +33,32 @@ class ProductRefusals
     }
 
     /**
-     * Upsert the refusal. The row is inserted first (INSERT IGNORE on the
-     * unique user, fingerprint, product) and only then locked, so two clicks
-     * never take a gap lock on a row that does not exist yet. Call it with no
-     * other lock held.
+     * Upsert the refusal in ONE statement (INSERT ... ON DUPLICATE KEY UPDATE
+     * on the unique user, fingerprint, product). No link's sync-state lock
+     * serialises this row's writers: two of one owner's requests (two tabs,
+     * or two links' consent starts) can write it at once. Insert-then-lock
+     * would deadlock them when the row already exists, because each INSERT
+     * IGNORE takes a shared lock on it and each FOR UPDATE then waits for the
+     * other's. The single upsert takes the row's exclusive lock at once, so
+     * the second writer only waits. No row that does not exist is ever locked.
      */
     public static function remember(string $userId, string $fingerprint, string $product, ?string $errorCode, Carbon $now): void
     {
         $retryAt = $now->copy()->addHours((int) config('plaid-integration.liabilities_plan_unavailable_hours', 24))->addSecond();
-        $values = [
-            'retry_at'        => $retryAt,
-            'last_error_code' => $errorCode === null ? null : mb_substr($errorCode, 0, 64),
-        ];
 
-        DB::transaction(function () use ($userId, $fingerprint, $product, $values, $now) {
-            PlaidProductRefusal::insertOrIgnore([[
+        PlaidProductRefusal::query()->upsert(
+            [[
                 'id'              => (string) Str::uuid(),
                 'user_id'         => $userId,
                 'key_fingerprint' => mb_substr($fingerprint, 0, 64),
                 'product'         => mb_substr($product, 0, 32),
+                'retry_at'        => $retryAt,
+                'last_error_code' => $errorCode === null ? null : mb_substr($errorCode, 0, 64),
                 'created_at'      => $now,
                 'updated_at'      => $now,
-            ] + $values]);
-
-            $row = PlaidProductRefusal::where('user_id', $userId)
-                ->where('key_fingerprint', $fingerprint)
-                ->where('product', $product)
-                ->lockForUpdate()
-                ->firstOrFail();
-            $row->forceFill($values)->save();
-        });
+            ]],
+            ['user_id', 'key_fingerprint', 'product'],
+            ['retry_at', 'last_error_code', 'updated_at'],
+        );
     }
 }
