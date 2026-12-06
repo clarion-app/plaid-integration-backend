@@ -12,8 +12,9 @@ use Illuminate\Support\Collection;
  * the result, so a download that replaces or removes a transaction needs no
  * stream write.
  *
- * This step matches plaid_transaction_id only. Pending-to-posted matching and
- * de-duplication come with the membership phase.
+ * A stored id matches a row by plaid_transaction_id or pending_transaction_id,
+ * so a pending id follows its posted replacement; the superseded pending row
+ * is dropped.
  */
 final class StreamMembers
 {
@@ -30,12 +31,27 @@ final class StreamMembers
             return new Collection();
         }
 
-        return PlaidTransaction::query()
+        $rows = PlaidTransaction::query()
             ->where('user_id', (string) $stream->user_id)
-            ->whereIn('plaid_transaction_id', $ids)
+            ->where(function ($q) use ($ids) {
+                $q->whereIn('plaid_transaction_id', $ids)
+                    ->orWhereIn('pending_transaction_id', $ids);
+            })
             ->orderByDesc('date')
             ->orderByDesc('id')
             ->get();
+
+        $superseded = [];
+        foreach ($rows as $row) {
+            if ($row->pending_transaction_id !== null && $row->pending_transaction_id !== '') {
+                $superseded[(string) $row->pending_transaction_id] = true;
+            }
+        }
+
+        return $rows
+            ->filter(fn ($row) => ! isset($superseded[(string) $row->plaid_transaction_id]))
+            ->unique(fn ($row) => (string) $row->id)
+            ->values();
     }
 
     /**
@@ -68,28 +84,34 @@ final class StreamMembers
 
         $rows = PlaidTransaction::query()
             ->whereIn('user_id', array_keys($users))
-            ->whereIn('plaid_transaction_id', array_keys($all))
+            ->where(function ($q) use ($all) {
+                $q->whereIn('plaid_transaction_id', array_keys($all))
+                    ->orWhereIn('pending_transaction_id', array_keys($all));
+            })
             ->orderByDesc('date')
             ->orderByDesc('id')
             ->get();
 
         $byKey = [];
         foreach ($rows as $row) {
-            $byKey[$row->user_id.'|'.$row->plaid_transaction_id] = $row;
+            foreach ([$row->plaid_transaction_id, $row->pending_transaction_id] as $key) {
+                if ($key === null || $key === '') {
+                    continue;
+                }
+                $byKey[$row->user_id.'|'.$key][] = $row;
+            }
         }
 
         $out = [];
         foreach ($wanted as $streamId => [$userId, $last]) {
             $newest = null;
             foreach ($last as $id) {
-                $row = $byKey[$userId.'|'.$id] ?? null;
-                if ($row === null) {
-                    continue;
-                }
-                if ($newest === null
-                    || strcmp((string) $row->date, (string) $newest->date) > 0
-                    || ((string) $row->date === (string) $newest->date && strcmp((string) $row->id, (string) $newest->id) > 0)) {
-                    $newest = $row;
+                foreach ($byKey[$userId.'|'.$id] ?? [] as $row) {
+                    if ($newest === null
+                        || strcmp((string) $row->date, (string) $newest->date) > 0
+                        || ((string) $row->date === (string) $newest->date && strcmp((string) $row->id, (string) $newest->id) > 0)) {
+                        $newest = $row;
+                    }
                 }
             }
             if ($newest !== null) {
