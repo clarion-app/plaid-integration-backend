@@ -355,10 +355,10 @@ class LiabilityFailurePathTest extends TestCase
         $this->assertSame(3, DB::table('plaid_liabilities')->count());
     }
 
-    /** G13, FR-018: the memo gate lets a later granted step through, and only that. */
+    /** G13, FR-018: a step that did not grant, and a grant older than the memo, lift nothing. */
     #[DataProvider('planAndInstitutionCases')]
     #[Test]
-    public function a_granted_step_completed_after_the_memo_lifts_it_and_nothing_else_does(string $name): void
+    public function a_step_that_did_not_grant_and_a_grant_older_than_the_memo_lift_nothing(string $name): void
     {
         $case = LiabilityCases::table()[$name];
         $this->bindFailure($case);
@@ -369,7 +369,6 @@ class LiabilityFailurePathTest extends TestCase
         $this->server->scriptFor(self::LIABILITIES_PATH, ['mode' => 'liabilities']);
         $this->bindStandIn();
 
-        // A step that did not grant, and a grant older than the memo, lift nothing.
         $this->travel(61)->minutes();
         $this->seedStep('not_granted', Carbon::now());
         $this->runLiabilityCheck();
@@ -378,12 +377,56 @@ class LiabilityFailurePathTest extends TestCase
         $this->seedStep('granted', $answered->copy()->subHour());
         $this->runLiabilityCheck();
         $this->assertCount(1, $this->standInLiabilityRequests(), 'a grant older than the memo lifts nothing');
+        $this->assertNotNull($this->memoRow(), 'the memo is still held');
+    }
 
-        // A grant completed after the memo does.
-        DB::table('plaid_consent_steps')->delete();
-        $this->seedStep('granted', Carbon::now());
+    /**
+     * G13, FR-018: a granted step completed after the memo lifts it, produced by
+     * the real start and completion endpoints. The step is started while the
+     * record lacks the product (the only time the offer rule allows it), then
+     * the record gains it, the request is refused and remembered, and the
+     * completion that finds the bank reporting the product grants.
+     */
+    #[DataProvider('planAndInstitutionCases')]
+    #[Test]
+    public function a_granted_step_completed_through_the_endpoints_after_the_memo_lifts_it(string $name): void
+    {
+        $case = LiabilityCases::table()[$name];
+
+        // The step starts while the record does not name the product.
+        $this->recordConsent([$this->itemId], 'transactions');
+        $this->server->scriptFor('/link/token/create', ['mode' => 'ok_json', 'body' => PlaidResponses::linkTokenCreate('link-sandbox-consent-2')['body']]);
+        $this->bindStandIn();
+        $start = $this->actingAs($this->owner, 'api')->postJson($this->api('/link-token'), ['item_id' => $this->itemId, 'mode' => 'consent', 'product' => 'liabilities']);
+        $start->assertOk();
+        $this->assertSame('link-sandbox-consent-2', $start->json('link_token'), 'premise: the step started');
+
+        // The record gains the product and Plaid refuses the request: remembered.
+        $this->recordConsent([$this->itemId]);
+        $this->bindFailure($case);
+        $this->runLiabilityCheck();
+        $this->assertCount(1, $this->standInLiabilityRequests(), 'premise: the first request was made');
+        $this->assertNotNull($this->memoRow(), 'premise: remembered');
+
+        // Nothing else lifts it: the memo holds an hour later.
+        $this->travel(61)->minutes();
+        $this->runLiabilityCheck();
+        $this->assertCount(1, $this->standInLiabilityRequests(), 'the live memo holds the link off');
+
+        // The completion finds the bank reporting the product.
+        $this->recordConsent([$this->itemId], 'transactions');
+        $this->server->scriptFor('/item/get', ['mode' => 'item_get', 'consented_products' => ['liabilities', 'transactions']]);
+        $this->server->scriptFor(self::LIABILITIES_PATH, ['mode' => 'liabilities']);
+        $this->bindStandIn();
+        $finish = $this->actingAs($this->owner, 'api')->postJson($this->api('/items/'.$this->itemId.'/repaired'), ['mode' => 'consent', 'product' => 'liabilities']);
+        $finish->assertOk();
+        $this->assertSame('granted', $finish->json('consent.outcome'));
+        $this->assertCount(1, $this->standInRequestsFor('/item/get'), 'one /item/get');
+
         $this->runLiabilityCheck();
         $this->assertCount(2, $this->standInLiabilityRequests(), 'a granted step completed in between lifts the memo: one request at the next run');
+        $this->runLiabilityCheck();
+        $this->assertCount(2, $this->standInLiabilityRequests(), 'and not another');
         $this->assertNull($this->memoRow(), 'the success deleted it');
     }
 

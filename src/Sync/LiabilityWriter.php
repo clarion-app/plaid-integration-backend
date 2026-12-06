@@ -39,6 +39,8 @@ final class LiabilityWriter
         'interest_rate_percentage'     => 6,
     ];
 
+    private bool $linkErrored = false;
+
     /**
      * @param array|null $answer Plaid's decoded body; null with no error counts as a malformed answer
      */
@@ -46,11 +48,18 @@ final class LiabilityWriter
     {
         $now = $now->copy()->startOfSecond();
 
+        $this->linkErrored = false;
         $userId = DB::transaction(fn () => $this->write($itemId, $attemptId, $answer, $error, $now));
 
         // After the commit; a stale record returned null and announces nothing.
         if ($userId !== null) {
             LiabilityBroadcast::send($userId, $itemId);
+            if ($this->linkErrored) {
+                $fresh = PlaidItem::find($itemId);
+                if ($fresh !== null) {
+                    ItemStatusBroadcast::send($fresh);
+                }
+            }
         }
     }
 
@@ -74,12 +83,7 @@ final class LiabilityWriter
         }
 
         if ($error !== null) {
-            $class = OnDemandCatalog::classify($error, OnDemandCatalog::ACTION_LIABILITIES);
-            $this->fail(
-                $check,
-                $class['message'] ?? OnDemandCatalog::PLAIN_MESSAGES[OnDemandCatalog::ACTION_LIABILITIES],
-                $error->errorCode,
-            );
+            $this->failure($item, $state, $check, $error, $now);
 
             return (string) $item->user_id;
         }
@@ -104,6 +108,59 @@ final class LiabilityWriter
         ActionMemos::forget($itemId, OnDemandCatalog::ACTION_LIABILITIES);
 
         return (string) $item->user_id;
+    }
+
+    /** R5 step 4. Stored liabilities are never touched; the memo is written last. */
+    private function failure(PlaidItem $item, PlaidItemSyncState $state, PlaidLiabilityCheck $check, PlaidError $error, Carbon $now): void
+    {
+        $class = OnDemandCatalog::classify($error, OnDemandCatalog::ACTION_LIABILITIES);
+        $code = $error->errorCode;
+
+        switch ($class['kind']) {
+            case OnDemandCatalog::KIND_NO_ACCOUNTS:
+                // Nothing to report is an answer: as a success with no rows.
+                $check->forceFill([
+                    'state'           => 'idle',
+                    'outcome'         => 'no_accounts',
+                    'message'         => null,
+                    'last_error_code' => null,
+                    'received_at'     => $now,
+                ])->save();
+                ActionMemos::forget((string) $item->id, OnDemandCatalog::ACTION_LIABILITIES);
+                break;
+            case OnDemandCatalog::KIND_UNAVAILABLE:
+                $check->forceFill([
+                    'state'           => 'idle',
+                    'outcome'         => 'unavailable',
+                    'message'         => $class['message'],
+                    'last_error_code' => $code,
+                ])->save();
+                $claimedAt = $check->requested_at ?? $now;
+                $hours = OnDemandCatalog::liabilityMemoHours((string) $class['reason']);
+                ActionMemos::remember(
+                    $item,
+                    (string) $item->user_id,
+                    OnDemandCatalog::ACTION_LIABILITIES,
+                    $class,
+                    $code,
+                    $now,
+                    $claimedAt->copy()->startOfSecond()->addHours($hours)->addSecond(),
+                );
+                break;
+            case OnDemandCatalog::KIND_LINK:
+                app(LinkErrorRecorder::class)->apply($state, $error, $class['outcome']);
+                $state->save();
+                $check->forceFill([
+                    'state'           => 'idle',
+                    'outcome'         => 'link_error',
+                    'message'         => $class['message'],
+                    'last_error_code' => $code,
+                ])->save();
+                $this->linkErrored = true;
+                break;
+            default: // keys, temporary
+                $this->fail($check, $class['message'], $code);
+        }
     }
 
     private function fail(PlaidLiabilityCheck $check, string $message, string $code): void

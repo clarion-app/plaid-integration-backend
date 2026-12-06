@@ -132,17 +132,28 @@ class LinkTokenController
         $accessToken = PlaidItemSecret::where('plaid_item_id', $item->id)->first()?->access_token;
 
         $token = null;
+        $refused = null;
         if ($credential !== null && is_string($accessToken) && $accessToken !== '') {
             try {
                 $token = $this->factory->forCredential($credential)
                     ->createLinkToken($userId, $accessToken, false, ConsentProducts::updateShape($product));
-            } catch (PlaidError) {
+            } catch (PlaidError $error) {
                 $token = null;
+                $refused = $error;
             }
         }
 
         $linkToken = is_array($token) ? ($token['link_token'] ?? null) : null;
         if (!is_string($linkToken) || $linkToken === '') {
+            $class = $refused === null ? null : OnDemandCatalog::classify($refused, $product);
+            $reason = ($class['kind'] ?? null) === OnDemandCatalog::KIND_UNAVAILABLE ? ($class['reason'] ?? null) : null;
+            if ($refused !== null && in_array($reason, [OnDemandCatalog::REASON_PLAN, OnDemandCatalog::REASON_INSTITUTION], true)) {
+                return response()->json(
+                    $this->consent->markProductUnavailable($item, $product, $startedAt, $reason, $refused->errorCode),
+                    409,
+                );
+            }
+
             $this->consent->markStartFailed($item, $product, $startedAt);
 
             return response()->json(['error' => 'plaid_unavailable', 'message' => ConsentCatalog::START_FAILED], 502);

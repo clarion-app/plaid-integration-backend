@@ -272,6 +272,48 @@ class ConsentFailurePathTest extends TestCase
         $this->assertNothingLeaked($id, $response);
     }
 
+    public static function refusalsAfterTheLinkWentAway(): array
+    {
+        $cases = [];
+        foreach (['plan' => ['INVALID_INPUT', 'INVALID_PRODUCT'], 'institution' => ['ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED']] as $reason => $answer) {
+            foreach (['removing', 'gone'] as $how) {
+                $cases["{$reason} refusal, link {$how}"] = [$answer[0], $answer[1], $how];
+            }
+        }
+
+        return $cases;
+    }
+
+    /** T094, F19: a link that is removed, or whose sync state is gone, while Plaid is asked for the token is not written to. */
+    #[DataProvider('refusalsAfterTheLinkWentAway')]
+    #[Test]
+    public function a_refusal_after_the_link_is_removing_or_its_sync_state_is_gone_writes_only_the_step_and_answers_link_unavailable(string $type, string $code, string $how): void
+    {
+        $id = $this->standInLink();
+        $this->tokenAnswers($this->plaidError($type, $code));
+        $changed = false;
+        DB::listen(function ($query) use ($id, $how, &$changed) {
+            // The start has committed once the owner's token is read; the link goes away before the answer comes back.
+            if ($changed || !str_contains($query->sql, 'plaid_item_secrets')) {
+                return;
+            }
+            $changed = true;
+            $rows = DB::table('plaid_item_sync_states')->where('plaid_item_id', $id);
+            $how === 'removing' ? $rows->update(['status' => 'removing']) : $rows->delete();
+        });
+
+        $response = $this->startConsent($id);
+
+        $this->assertTrue($changed, 'premise: the link changed while the token was requested');
+        $response->assertStatus(409);
+        $response->assertExactJson(['error' => 'link_unavailable']);
+        $step = $this->stepOf($id);
+        $this->assertSame(['idle', 'start_failed'], [$step['state'], $step['outcome']], 'the step is put back to idle');
+        $this->assertSame(0, DB::table('plaid_action_memos')->count(), 'no memo');
+        $this->assertSame(0, DB::table('plaid_product_refusals')->count(), 'no keys refusal');
+        $this->assertNothingLeaked($id, $response);
+    }
+
     // ---- the confirmation (US5.6) ------------------------------------------
 
     public static function confirmationFailures(): array

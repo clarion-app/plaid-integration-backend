@@ -4,12 +4,14 @@ namespace ClarionApp\PlaidIntegration\Sync;
 
 use Closure;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidActionMemo;
 use ClarionApp\PlaidIntegration\Models\PlaidConsentStep;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidLiabilityCheck;
+use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -70,6 +72,17 @@ final class LiabilityCheckClaims
                 ->where('product', 'liabilities')
                 ->where('outcome', 'granted')
                 ->first()?->confirmed_at;
+
+            // 3b. A live "not available" memo holds the link off, unless a consent
+            // was granted after it was written. A plain read: the sync-state lock
+            // already serialises the memo's writers, and a locking read of a row
+            // that may not exist would take a gap lock.
+            $memo = PlaidActionMemo::where('plaid_item_id', $itemId)
+                ->where('action', OnDemandCatalog::ACTION_LIABILITIES)
+                ->first();
+            if (ConsentAvailability::liveMemo($memo, $grantedAt, $now) !== null) {
+                return null;
+            }
 
             // 3a. Insert first, then lock.
             PlaidLiabilityCheck::insertOrIgnore([[

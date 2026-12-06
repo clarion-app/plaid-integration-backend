@@ -99,6 +99,9 @@ class CheckLiabilitiesCommand extends Command
                 ->on('g.plaid_item_id', '=', 'i.id')
                 ->where('g.product', '=', 'liabilities')
                 ->where('g.outcome', '=', 'granted'))
+            ->leftJoin('plaid_action_memos as m', fn ($join) => $join
+                ->on('m.plaid_item_id', '=', 'i.id')
+                ->where('m.action', '=', 'liabilities'))
             ->whereNull('i.deleted_at')
             ->whereNull('i.disconnected_at')
             ->whereIn('s.status', [
@@ -112,6 +115,12 @@ class CheckLiabilitiesCommand extends Command
                 ->whereColumn('k.plaid_item_id', 'i.id')
                 ->whereNull('k.deleted_at'))
             ->whereRaw(ConsentedProducts::containsSql('i.consented_products', 'liabilities'))
+            // No live "not available" memo, unless a consent was granted after it was written.
+            ->where(fn ($q) => $q->whereNull('m.id')
+                ->orWhereNull('m.retry_at')
+                ->orWhere('m.retry_at', '<=', $now->copy()->startOfSecond())
+                ->orWhere(fn ($b) => $b->whereNotNull('g.confirmed_at')
+                    ->whereColumn('m.answered_at', '<', 'g.confirmed_at')))
             // The interval gate: never requested, or more than the interval ago.
             ->where(fn ($q) => $q->whereNull('c.requested_at')->orWhere('c.requested_at', '<', $gate))
             // Owed: never received, the last request failed, a consent confirmed since the last request, or the routine check after a day.

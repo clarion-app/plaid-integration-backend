@@ -107,6 +107,78 @@ final class ConsentSteps
     }
 
     /**
+     * Plaid refused the start because the product is not available: for the
+     * plan (the owner's keys lack it) or for the institution. One second
+     * transaction, taking the sync-state lock first, then the keys refusal or
+     * the memo (each inserted before it is locked), then the step. Returns the
+     * 409 body. A link that has gone or is being removed by now gets only its
+     * step put back to `idle` (no memo, no refusal) and `link_unavailable`.
+     *
+     * @return array<string, mixed>
+     */
+    public function markProductUnavailable(PlaidItem $item, string $product, Carbon $startedAt, string $reason, ?string $errorCode): array
+    {
+        return DB::transaction(function () use ($item, $product, $startedAt, $reason, $errorCode) {
+            $state = PlaidItemSyncState::where('plaid_item_id', $item->id)->lockForUpdate()->first();
+            $row = PlaidItem::find($item->id);
+
+            if ($state === null || $row === null || $row->disconnected_at !== null || TransactionSyncer::isStopped($state)) {
+                $this->endStart($item, $product, $startedAt);
+
+                return ['error' => ConsentAvailability::LINK_UNAVAILABLE];
+            }
+
+            $userId = (string) $row->user_id;
+            $now = Carbon::now()->startOfSecond();
+
+            if ($reason === OnDemandCatalog::REASON_PLAN) {
+                $fingerprint = LinkAvailability::fingerprintOf(PlaidCredential::where('user_id', $userId)->first());
+                $retryAt = null;
+                if ($fingerprint !== null) {
+                    ProductRefusals::remember($userId, $fingerprint, $product, $errorCode, $now);
+                    $retryAt = ProductRefusals::live($userId, $fingerprint, $product, $now)?->retry_at;
+                }
+                $message = OnDemandCatalog::PLAN_MESSAGES[$product] ?? null;
+            } else {
+                $retryAt = $startedAt->copy()->startOfSecond()
+                    ->addHours(OnDemandCatalog::liabilityMemoHours(OnDemandCatalog::REASON_INSTITUTION))
+                    ->addSecond();
+                $message = OnDemandCatalog::INSTITUTION_UNSUPPORTED_MESSAGES[$product] ?? null;
+                ActionMemos::remember(
+                    $row,
+                    $userId,
+                    $product,
+                    ['reason' => OnDemandCatalog::REASON_INSTITUTION, 'message' => $message],
+                    $errorCode,
+                    $now,
+                    $retryAt,
+                );
+            }
+
+            $this->endStart($item, $product, $startedAt, ConsentAvailability::PRODUCT_UNAVAILABLE);
+
+            return [
+                'error'    => ConsentAvailability::PRODUCT_UNAVAILABLE,
+                'message'  => $message,
+                'reason'   => $reason,
+                'retry_at' => $retryAt === null ? null : ItemResource::iso($retryAt),
+            ];
+        });
+    }
+
+    /** Puts the step this start made back to `idle`; a newer start is left alone. */
+    private function endStart(PlaidItem $item, string $product, Carbon $startedAt, string $outcome = self::START_FAILED): void
+    {
+        $step = self::lockedStep($item, $product, $startedAt);
+        if ($step->state !== self::STATE_STARTED || $step->started_at === null
+            || $step->started_at->getTimestamp() !== $startedAt->getTimestamp()) {
+            return;
+        }
+
+        $step->forceFill(['state' => self::STATE_IDLE, 'outcome' => $outcome])->save();
+    }
+
+    /**
      * Claim one confirmation. Rows 1 to 6 of the offer rule come first (a
      * refusal is a 409; "already consented" is an answer, not an error), then
      * the step: it must be `started` inside its window, not claimed by another
