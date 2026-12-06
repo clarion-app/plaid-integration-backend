@@ -20,6 +20,10 @@ class OnDemandCatalog
 
     public const ACTION_REALTIME_BALANCE = 'realtime_balance';
 
+    public const ACTION_RECURRING_STREAMS = 'recurring_streams';
+
+    public const KIND_NOT_READY = 'not_ready';
+
     public const KIND_UNAVAILABLE = 'unavailable';
 
     public const KIND_LINK = 'link';

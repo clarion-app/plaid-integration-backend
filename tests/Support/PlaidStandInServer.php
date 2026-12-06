@@ -72,6 +72,26 @@ final class PlaidStandInServer
         return $this;
     }
 
+    /**
+     * Choose how the next requests to one path are answered, keeping the
+     * behaviours already set for other paths. Each key of the control file
+     * has its own list (the last behaviour is kept). When the control file
+     * is still the list form (script() or the default), that list becomes
+     * the "*" entry, so it keeps answering every path without its own key.
+     *
+     * @param array{mode: string} ...$behaviours
+     */
+    public function scriptFor(string $path, array ...$behaviours): self
+    {
+        $current = json_decode((string) file_get_contents($this->controlPath), true);
+        $keyed = is_array($current) && $current !== [] && !array_is_list($current) ? $current : ['*' => is_array($current) && $current !== [] ? $current : [['mode' => 'ok_json']]];
+        $keyed[$path] = array_values($behaviours);
+
+        file_put_contents($this->controlPath, json_encode($keyed), LOCK_EX);
+
+        return $this;
+    }
+
     public function url(): string
     {
         return 'http://127.0.0.1:'.$this->port;

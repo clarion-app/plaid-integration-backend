@@ -448,6 +448,83 @@ final class PlaidResponses
         ];
     }
 
+    /** Override value for stream(): leave that key out of the stream. */
+    public const OMIT = '__omit__';
+
+    /**
+     * One Plaid recurring stream as /transactions/recurring/get returns it
+     * (spec 143 research R1). Amounts are JSON numbers, as on the wire.
+     * $overrides replaces top-level keys; for the nested objects
+     * (average_amount, last_amount, personal_finance_category) only the keys
+     * named are replaced, so ['average_amount' => ['amount' => 5]] keeps the
+     * currency. A list (transaction_ids) is replaced whole. A value of
+     * PlaidResponses::OMIT leaves the key out.
+     */
+    public static function stream(array $overrides = []): array
+    {
+        $stream = [
+            'stream_id'                 => 'stream-fixture-1',
+            'account_id'                => 'acc-1',
+            'description'               => 'ACME PAYROLL',
+            'merchant_name'             => 'Acme Payroll',
+            'frequency'                 => 'MONTHLY',
+            'personal_finance_category' => [
+                'primary'          => 'INCOME',
+                'detailed'         => 'INCOME_WAGES',
+                'confidence_level' => 'HIGH',
+            ],
+            'average_amount'            => [
+                'amount'                   => -2500.5,
+                'iso_currency_code'        => 'USD',
+                'unofficial_currency_code' => null,
+            ],
+            'last_amount'               => [
+                'amount'                   => -2500.5,
+                'iso_currency_code'        => 'USD',
+                'unofficial_currency_code' => null,
+            ],
+            'first_date'                => '2026-01-01',
+            'last_date'                 => '2026-11-01',
+            'predicted_next_date'       => '2026-12-01',
+            'is_active'                 => true,
+            'status'                    => 'MATURE',
+            'transaction_ids'           => ['txn-stream-1-a', 'txn-stream-1-b'],
+            // Fields the package ignores (R1): they must never reach a stored row.
+            'category'                  => ['Transfer', 'Payroll'],
+            'is_user_modified'          => false,
+            'last_user_modified_datetime' => null,
+            'updated_datetime'          => '2026-12-02T10:00:00Z',
+        ];
+
+        foreach ($overrides as $key => $value) {
+            if ($value === self::OMIT) {
+                unset($stream[$key]);
+            } elseif (is_array($value) && isset($stream[$key]) && is_array($stream[$key]) && !array_is_list($stream[$key])) {
+                $stream[$key] = array_replace($stream[$key], $value);
+            } else {
+                $stream[$key] = $value;
+            }
+        }
+
+        return $stream;
+    }
+
+    /**
+     * /transactions/recurring/get as Plaid sends it.
+     *
+     * @param list<array> $inflow  stream() results
+     * @param list<array> $outflow stream() results
+     */
+    public static function recurringGet(array $inflow, array $outflow): array
+    {
+        return self::ok([
+            'inflow_streams'   => $inflow,
+            'outflow_streams'  => $outflow,
+            'updated_datetime' => '2026-12-02T10:00:00Z',
+            'request_id'       => 'req-recurring-get-1',
+        ]);
+    }
+
     private static function ok(array $body): array
     {
         return ['status' => 200, 'body' => $body];

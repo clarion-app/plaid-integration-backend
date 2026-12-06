@@ -158,6 +158,12 @@ class PlaidClient
         return null;
     }
 
+    /** Shape-only stub (spec 143 Phase 2 tests). */
+    public function getRecurringStreams(string $accessToken): array
+    {
+        return [];
+    }
+
     private static function moneyOrNull(mixed $value): ?string
     {
         return is_string($value) || is_int($value) ? (string) $value : null;

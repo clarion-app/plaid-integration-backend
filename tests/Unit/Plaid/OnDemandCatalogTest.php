@@ -328,4 +328,191 @@ class OnDemandCatalogTest extends TestCase
             $this->assertStringNotContainsString('{action}', $sentence);
         }
     }
+
+    // ---- Spec 143 (research R7, D7): the third action, recurring streams ----
+
+    private const RECURRING = OnDemandCatalog::ACTION_RECURRING_STREAMS;
+
+    private const RECURRING_NOT_YET = "Recurring payments are not available yet. They will appear after this link's transactions have downloaded.";
+    private const RECURRING_PLAN = 'Your Plaid account does not include recurring transactions. Ask Plaid to enable it.';
+    private const RECURRING_INSTITUTION = 'This institution does not support recurring transactions.';
+    private const RECURRING_KEYS = 'Plaid did not accept your Plaid keys, so recurring payments could not be updated. Check your keys in Plaid settings.';
+    private const RECURRING_SLOW_DOWN = 'Plaid asked Clarion to slow down, so recurring payments could not be updated. Clarion will try again later.';
+    private const RECURRING_INSTITUTION_DOWN = 'Your institution did not respond, so recurring payments could not be updated. Clarion will try again later.';
+    private const RECURRING_UNREACHABLE = 'Clarion could not reach Plaid, so recurring payments could not be updated. Clarion will try again later.';
+    private const RECURRING_PLAIN = 'Recurring payments could not be updated. Clarion will try again later.';
+
+    #[Test]
+    public function product_not_ready_is_the_not_ready_kind_for_recurring_streams_only(): void
+    {
+        $error = $this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY');
+
+        $result = OnDemandCatalog::classify($error, self::RECURRING);
+
+        $this->assertSame('not_ready', $result['kind']);
+        $this->assertSame(self::RECURRING_NOT_YET, $result['message']);
+        $this->assertArrayNotHasKey('outcome', $result, 'no link change');
+        $this->assertArrayNotHasKey('reason', $result, 'no memo');
+
+        foreach ([self::FETCH, self::BALANCE] as $action) {
+            $other = OnDemandCatalog::classify($error, $action);
+
+            $this->assertSame('temporary', $other['kind'], "{$action}: classified exactly as before spec 143");
+            $this->assertSame($this->plain($action), $other['message'], $action);
+        }
+    }
+
+    #[Test]
+    public function a_missing_plaid_product_is_unavailable_for_the_plan_for_recurring_streams(): void
+    {
+        foreach ([['INVALID_INPUT', 'INVALID_PRODUCT'], ['ITEM_ERROR', 'PRODUCT_NOT_ENABLED']] as [$type, $code]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code), self::RECURRING);
+
+            $this->assertSame('unavailable', $result['kind'], $code);
+            $this->assertSame('plan', $result['reason'] ?? null, $code);
+            $this->assertSame(self::RECURRING_PLAN, $result['message'], $code);
+        }
+    }
+
+    #[Test]
+    public function an_institution_without_recurring_support_is_unavailable_before_errorcatalog_is_asked(): void
+    {
+        $error = $this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED');
+        $this->assertSame(ErrorCatalog::OUTCOME_UNAVAILABLE, ErrorCatalog::outcome($error), 'premise: the download catalogue would stop the whole link');
+
+        $result = OnDemandCatalog::classify($error, self::RECURRING);
+
+        $this->assertSame('unavailable', $result['kind']);
+        $this->assertSame('institution', $result['reason'] ?? null);
+        $this->assertSame(self::RECURRING_INSTITUTION, $result['message']);
+        $this->assertArrayNotHasKey('outcome', $result, 'never a link change (FR-017)');
+    }
+
+    #[Test]
+    public function an_error_about_the_link_itself_is_a_link_kind_for_recurring_streams_with_the_downloads_sentence(): void
+    {
+        foreach ([
+            ['ITEM_ERROR', 'ITEM_LOGIN_REQUIRED', ErrorCatalog::OUTCOME_ATTENTION],
+            ['INVALID_INPUT', 'INVALID_ACCESS_TOKEN', ErrorCatalog::OUTCOME_DISCONNECT],
+            ['ITEM_ERROR', 'ITEM_NOT_FOUND', ErrorCatalog::OUTCOME_DISCONNECT],
+        ] as [$type, $code, $outcome]) {
+            $error = $this->plaid($type, $code);
+
+            $result = OnDemandCatalog::classify($error, self::RECURRING);
+
+            $this->assertSame('link', $result['kind'], $code);
+            $this->assertSame(ErrorCatalog::message($error), $result['message'], $code);
+            $this->assertSame($outcome, $result['outcome'] ?? null, $code);
+        }
+    }
+
+    #[Test]
+    public function rejected_plaid_keys_are_the_keys_kind_for_recurring_streams(): void
+    {
+        foreach ([$this->plaid('INVALID_INPUT', 'INVALID_API_KEYS', 401), $this->plaid('INVALID_INPUT', 'UNAUTHORIZED_ENVIRONMENT', 400)] as $error) {
+            $result = OnDemandCatalog::classify($error, self::RECURRING);
+
+            $this->assertSame('keys', $result['kind'], $error->errorCode);
+            $this->assertSame(self::RECURRING_KEYS, $result['message'], $error->errorCode);
+        }
+    }
+
+    #[Test]
+    public function every_rate_limit_is_temporary_for_recurring_streams_with_the_slow_down_sentence(): void
+    {
+        foreach ($this->rateLimitErrors() as $label => $error) {
+            $result = OnDemandCatalog::classify($error, self::RECURRING);
+
+            $this->assertSame('temporary', $result['kind'], $label);
+            $this->assertSame(self::RECURRING_SLOW_DOWN, $result['message'], $label);
+        }
+    }
+
+    #[Test]
+    public function the_institution_codes_are_temporary_for_recurring_streams_with_the_institution_sentence(): void
+    {
+        foreach (['INSTITUTION_DOWN', 'INSTITUTION_NOT_RESPONDING', 'INSTITUTION_NOT_AVAILABLE', 'INSTITUTION_NO_LONGER_SUPPORTED'] as $code) {
+            $result = OnDemandCatalog::classify($this->plaid('INSTITUTION_ERROR', $code), self::RECURRING);
+
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame(self::RECURRING_INSTITUTION_DOWN, $result['message'], $code);
+        }
+    }
+
+    #[Test]
+    public function no_answer_a_server_failure_and_maintenance_are_temporary_for_recurring_streams_with_the_could_not_reach_sentence(): void
+    {
+        $cases = [
+            'network'               => $this->noAnswer(),
+            'server (not Plaid json)' => $this->notPlaidJson(502),
+            'INTERNAL_SERVER_ERROR' => $this->plaid('API_ERROR', 'INTERNAL_SERVER_ERROR', 500),
+            'PLANNED_MAINTENANCE'   => $this->plaid('API_ERROR', 'PLANNED_MAINTENANCE', 503),
+        ];
+
+        foreach ($cases as $label => $error) {
+            $result = OnDemandCatalog::classify($error, self::RECURRING);
+
+            $this->assertSame('temporary', $result['kind'], $label);
+            $this->assertSame(self::RECURRING_UNREACHABLE, $result['message'], $label);
+        }
+    }
+
+    #[Test]
+    public function any_other_code_is_temporary_for_recurring_streams_with_the_plain_sentence(): void
+    {
+        $cases = [
+            'ADDITIONAL_CONSENT_REQUIRED' => $this->plaid('ITEM_ERROR', 'ADDITIONAL_CONSENT_REQUIRED'),
+            'INVALID_FIELD'               => $this->plaid('INVALID_REQUEST', 'INVALID_FIELD'),
+            'INVALID_ACCOUNT_ID'          => $this->plaid('INVALID_INPUT', 'INVALID_ACCOUNT_ID'),
+            'unknown'                     => PlaidError::fromResponse(new Response(400, [], '{}')),
+            'a code of its own'           => $this->plaid('API_ERROR', 'SOMETHING_NEW'),
+        ];
+
+        foreach ($cases as $label => $error) {
+            $result = OnDemandCatalog::classify($error, self::RECURRING);
+
+            $this->assertSame('temporary', $result['kind'], $label);
+            $this->assertSame(self::RECURRING_PLAIN, $result['message'], $label);
+        }
+    }
+
+    #[Test]
+    public function the_two_codes_errorcatalog_calls_unavailable_are_never_a_link_kind_for_recurring_streams(): void
+    {
+        foreach (['PRODUCTS_NOT_SUPPORTED', 'PRODUCT_NOT_ENABLED'] as $code) {
+            $result = OnDemandCatalog::classify($this->plaid('ITEM_ERROR', $code), self::RECURRING);
+
+            $this->assertSame('unavailable', $result['kind'], $code);
+            $this->assertContains($result['message'], [self::RECURRING_PLAN, self::RECURRING_INSTITUTION], "{$code}: the recurring sentence, never the download's");
+            $this->assertArrayNotHasKey('outcome', $result, "{$code} must never touch the link");
+        }
+    }
+
+    #[Test]
+    public function every_recurring_sentence_is_a_distinct_constant_within_255_characters_with_no_placeholder(): void
+    {
+        $errors = [
+            $this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'),
+            $this->plaid('INVALID_INPUT', 'INVALID_PRODUCT'),
+            $this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'),
+            $this->plaid('INVALID_INPUT', 'INVALID_API_KEYS', 401),
+            $this->plaid('RATE_LIMIT_EXCEEDED', 'TRANSACTIONS_LIMIT', 429),
+            $this->plaid('INSTITUTION_ERROR', 'INSTITUTION_DOWN'),
+            $this->noAnswer(),
+            $this->plaid('INVALID_REQUEST', 'INVALID_FIELD'),
+        ];
+
+        $sentences = [];
+        foreach ($errors as $error) {
+            $message = OnDemandCatalog::classify($error, self::RECURRING)['message'];
+
+            $this->assertIsString($message);
+            $this->assertNotSame('', $message);
+            $this->assertLessThanOrEqual(255, mb_strlen($message), $message);
+            $this->assertStringNotContainsString('{', $message, 'no placeholder of any kind');
+            $this->assertSame($message, OnDemandCatalog::classify($error, self::RECURRING)['message'], 'a constant: the same answer every time');
+            $sentences[$message] = true;
+        }
+        $this->assertCount(8, $sentences, 'eight different situations, eight different sentences');
+    }
 }

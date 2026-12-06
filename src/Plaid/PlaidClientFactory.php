@@ -56,6 +56,12 @@ class PlaidClientFactory
         return $this->withTimeouts($credential, 'balance_http_timeout_seconds', 60, 'balance_http_connect_timeout_seconds', 5);
     }
 
+    /** Shape-only stub (spec 143 Phase 2 tests). */
+    public function forRecurringStreams(PlaidCredential $credential): PlaidClient
+    {
+        return $this->forCredential($credential);
+    }
+
     private function withTimeouts(PlaidCredential $credential, string $timeoutKey, int $timeout, string $connectKey, int $connect): PlaidClient
     {
         $http = $this->app->bound(Client::class)

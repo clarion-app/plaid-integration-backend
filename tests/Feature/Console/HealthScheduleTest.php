@@ -234,6 +234,79 @@ class HealthScheduleTest extends TestCase
         $this->assertSame([10, 10, 10], config('plaid-integration.bank_fetch_check_minutes'), 'premise: the override reached the guard');
     }
 
+    /** @return array<string, array{0: string, 1: mixed, 2?: array<string, mixed>}> key, bad value, other settings to set first */
+    public static function badRecurringSettings(): array
+    {
+        return [
+            'recurring_min_interval_minutes of 59'              => ['recurring_min_interval_minutes', 59],
+            'recurring_daily_check_hours of 0'                  => ['recurring_daily_check_hours', 0],
+            'recurring_daily_check_hours of 25'                 => ['recurring_daily_check_hours', 25],
+            'recurring_daily_check_hours below the interval'    => ['recurring_daily_check_hours', 2, ['recurring_min_interval_minutes' => 180]],
+            'recurring_unavailable_hours of 23'                 => ['recurring_unavailable_hours', 23],
+            'recurring_calls_per_run of 0'                      => ['recurring_calls_per_run', 0],
+            'recurring_run_seconds of 300'                      => ['recurring_run_seconds', 300],
+            'recurring_mutex_minutes of 0'                      => ['recurring_mutex_minutes', 0],
+            'recurring_http_timeout_seconds of 0'               => ['recurring_http_timeout_seconds', 0],
+            'recurring_http_timeout_seconds of 61'              => ['recurring_http_timeout_seconds', 61],
+            'recurring_http_connect_timeout_seconds of 0'       => ['recurring_http_connect_timeout_seconds', 0],
+            'recurring_http_connect_timeout_seconds above the timeout' => ['recurring_http_connect_timeout_seconds', 31, ['recurring_http_timeout_seconds' => 30]],
+        ];
+    }
+
+    #[DataProvider('badRecurringSettings')]
+    #[Test]
+    public function booting_with_a_recurring_setting_outside_its_bounds_throws_and_names_the_key(string $key, mixed $value, array $others = []): void
+    {
+        $this->assertSame(60, config('plaid-integration.recurring_min_interval_minutes'), 'premise: the recurring settings exist at their defaults');
+        foreach ($others as $other => $otherValue) {
+            config(['plaid-integration.'.$other => $otherValue]);
+        }
+        config(['plaid-integration.'.$key => $value]);
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage($key);
+
+        $provider->boot();
+    }
+
+    #[Test]
+    public function the_recurring_boundaries_themselves_boot(): void
+    {
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+        $this->assertSame(60, config('plaid-integration.recurring_min_interval_minutes'), 'premise: the recurring settings exist at their defaults');
+
+        // The low edge of each guarded range is accepted; one step below is refused above.
+        config([
+            'plaid-integration.recurring_min_interval_minutes'         => 60,
+            'plaid-integration.recurring_daily_check_hours'           => 1,
+            'plaid-integration.recurring_unavailable_hours'           => 24,
+            'plaid-integration.recurring_calls_per_run'               => 1,
+            'plaid-integration.recurring_run_seconds'                 => 299,
+            'plaid-integration.recurring_mutex_minutes'               => 1,
+            'plaid-integration.recurring_http_timeout_seconds'        => 1,
+            'plaid-integration.recurring_http_connect_timeout_seconds' => 1,
+        ]);
+        $provider->boot();
+
+        // The high edge, and the daily check equal to the interval in hours.
+        config([
+            'plaid-integration.recurring_min_interval_minutes'         => 120,
+            'plaid-integration.recurring_daily_check_hours'           => 2,
+            'plaid-integration.recurring_http_timeout_seconds'        => 60,
+            'plaid-integration.recurring_http_connect_timeout_seconds' => 60,
+        ]);
+        $provider->boot();
+        config([
+            'plaid-integration.recurring_min_interval_minutes'         => 1440,
+            'plaid-integration.recurring_daily_check_hours'           => 24,
+        ]);
+        $provider->boot();
+
+        $this->addToAssertionCount(1);
+        $this->assertSame(1440, config('plaid-integration.recurring_min_interval_minutes'), 'premise: the override reached the guard');
+    }
+
     #[Test]
     public function the_defaults_boot(): void
     {
@@ -278,6 +351,16 @@ class HealthScheduleTest extends TestCase
             config('plaid-integration.balance_queue'),
             'PLAID_BALANCE_QUEUE, then PLAID_QUEUE, then default'
         );
+
+        // Spec 143 (data-model §Configuration): the recurring settings and their defaults.
+        $this->assertSame(60, config('plaid-integration.recurring_min_interval_minutes'));
+        $this->assertSame(24, config('plaid-integration.recurring_daily_check_hours'));
+        $this->assertSame(24, config('plaid-integration.recurring_unavailable_hours'));
+        $this->assertSame(10, config('plaid-integration.recurring_calls_per_run'));
+        $this->assertSame(45, config('plaid-integration.recurring_run_seconds'));
+        $this->assertSame(10, config('plaid-integration.recurring_mutex_minutes'));
+        $this->assertSame(30, config('plaid-integration.recurring_http_timeout_seconds'));
+        $this->assertSame(10, config('plaid-integration.recurring_http_connect_timeout_seconds'));
     }
 
     #[Test]

@@ -39,4 +39,10 @@ final class DeterministicId
     {
         return Uuid::uuid5(self::ACCOUNT_NAMESPACE, $userId.':'.$plaidAccountId)->toString();
     }
+
+    /** Shape-only stub (spec 143 Phase 2 tests). */
+    public static function recurringStream(string $userId, string $plaidStreamId): string
+    {
+        return '';
+    }
 }

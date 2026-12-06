@@ -506,4 +506,210 @@ class PlaidClientTest extends TestCase
 
         $this->assertSame(['/transactions/refresh', '/accounts/balance/get'], $transport->paths(), 'the bound client carried both requests');
     }
+
+    // Spec 143 (research R1, R15; contracts/api.md §Outbound): the recurring streams call.
+
+    private const RECURRING_USER = '8a6f2c1e-0d4b-4f7a-9c3e-143000000042';
+
+    #[Test]
+    public function get_recurring_streams_posts_the_keys_and_the_access_token_and_nothing_else(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::recurringGet(
+            [PlaidResponses::stream(['stream_id' => 'in-1'])],
+            [PlaidResponses::stream(['stream_id' => 'out-1'])],
+        )]);
+
+        $answer = $this->clientFor($this->sentinelCredentials($user))->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/transactions/recurring/get'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame('POST', $request['method']);
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+        ], $request['body'], 'no account_ids and no options (D12)');
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $this->assertSame('2020-09-14', PlaidClient::PLAID_VERSION);
+        $this->assertSame('in-1', $answer['inflow_streams'][0]['stream_id'] ?? null, 'the decoded body is returned');
+        $this->assertSame('out-1', $answer['outflow_streams'][0]['stream_id'] ?? null);
+        $transport->assertNoSecretInRequestsExcept([self::SENTINEL_CLIENT_ID, self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN]);
+    }
+
+    #[Test]
+    public function get_recurring_streams_keeps_every_amount_an_exact_string_a_19_digit_one_included(): void
+    {
+        $user = $this->makeUser();
+        $answer = PlaidResponses::recurringGet(
+            [PlaidResponses::stream(['stream_id' => 'in-1'])],
+            [PlaidResponses::stream(['stream_id' => 'out-1', 'average_amount' => ['amount' => 15.99], 'last_amount' => ['amount' => 16.0]])],
+        );
+        $answer['body'] = str_replace(
+            ['"amount":-2500.5,"iso_currency_code":"USD","unofficial_currency_code":null},"last_amount"', '"amount":-2500.5,"iso_currency_code":"USD","unofficial_currency_code":null},"first_date"'],
+            ['"amount":1234567890123456789,"iso_currency_code":"USD","unofficial_currency_code":null},"last_amount"', '"amount":9876543210987654321.25,"iso_currency_code":"USD","unofficial_currency_code":null},"first_date"'],
+            json_encode($answer['body'])
+        );
+        $this->assertStringContainsString('"amount":9876543210987654321.25', $answer['body'], 'premise: the wire carries the exact token');
+        $this->scriptPlaid([$answer]);
+
+        $body = $this->clientFor($this->sentinelCredentials($user))->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame('1234567890123456789', $body['inflow_streams'][0]['average_amount']['amount'] ?? null);
+        $this->assertSame('9876543210987654321.25', $body['inflow_streams'][0]['last_amount']['amount'] ?? null);
+        $this->assertSame('15.99', $body['outflow_streams'][0]['average_amount']['amount'] ?? null, 'strings, never floats');
+        $this->assertSame('16', $body['outflow_streams'][0]['last_amount']['amount'] ?? null, 'a whole number stays as it came');
+    }
+
+    #[Test]
+    public function an_error_answer_to_the_recurring_call_throws_a_sanitised_plaid_error_with_the_token_code(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([
+            PlaidResponses::error('ITEM_ERROR', 'PRODUCT_NOT_READY', str_repeat('d', 300), 400, 'echo '.self::SENTINEL_SECRET.' '.self::SENTINEL_ACCESS_TOKEN),
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        try {
+            $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+            $this->fail('the call should have thrown a PlaidError');
+        } catch (PlaidError $e) {
+            $this->assertSame('PRODUCT_NOT_READY', $e->errorCode);
+            $this->assertStringNotContainsString(self::SENTINEL_SECRET, (string) $e);
+            $this->assertStringNotContainsString(self::SENTINEL_ACCESS_TOKEN, (string) $e);
+        }
+        $this->assertSame(['/transactions/recurring/get'], $transport->paths(), 'the request was made');
+    }
+
+    #[Test]
+    public function the_recurring_client_carries_its_own_timeouts_and_defaults_to_thirty_and_ten(): void
+    {
+        $this->assertSame(30, config('plaid-integration.recurring_http_timeout_seconds'), 'the shipped default');
+        $this->assertSame(10, config('plaid-integration.recurring_http_connect_timeout_seconds'), 'the shipped default');
+        config([
+            'plaid-integration.http_timeout_seconds'                    => 45,
+            'plaid-integration.http_connect_timeout_seconds'            => 12,
+            'plaid-integration.recurring_http_timeout_seconds'          => 25,
+            'plaid-integration.recurring_http_connect_timeout_seconds'  => 7,
+        ]);
+        $credential = $this->sentinelCredentials($this->makeUser());
+        $factory = $this->app->make(PlaidClientFactory::class);
+
+        $timeouts = function (PlaidClient $client): array {
+            $http = (new \ReflectionProperty(PlaidClient::class, 'http'))->getValue($client);
+
+            return [$http->getConfig('timeout'), $http->getConfig('connect_timeout')];
+        };
+
+        $this->assertEquals([25, 7], $timeouts($factory->forRecurringStreams($credential)), 'its own keys, not the download ones');
+        $this->assertEquals([45, 12], $timeouts($factory->forCredential($credential)), 'downloads keep theirs');
+    }
+
+    #[Test]
+    public function the_recurring_client_uses_a_container_bound_client_as_it_is(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::recurringGet([], [])]);
+
+        $answer = $this->app->make(PlaidClientFactory::class)
+            ->forRecurringStreams($this->sentinelCredentials($user))
+            ->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/transactions/recurring/get'], $transport->paths(), 'the bound client carried the request');
+        $this->assertSame([], $answer['inflow_streams'] ?? null);
+        $this->assertSame([], $answer['outflow_streams'] ?? null);
+    }
+
+    #[Test]
+    public function the_stand_in_recurring_mode_answers_a_body_the_parser_accepts_with_three_streams(): void
+    {
+        $server = $this->startPlaidStandIn();
+        $server->script(['mode' => 'recurring_streams']);
+        $server->bind($this->app);
+        $client = $this->app->make(PlaidClientFactory::class)->forRecurringStreams($this->sentinelCredentials($this->makeUser()));
+
+        $body = $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/transactions/recurring/get'], array_map(fn (array $r) => $r['path'], $server->requests()), 'the real Guzzle client reached the stand-in');
+        $parsed = \ClarionApp\PlaidIntegration\Sync\RecurringAnswer::parse($body, self::RECURRING_USER);
+        $this->assertIsArray($parsed, 'the body is a valid streams answer');
+        $this->assertCount(3, $parsed, 'one inflow salary stream and two outflow streams');
+        $this->assertSame(['inflow', 'outflow', 'outflow'], array_values(array_map(fn (array $s) => $s['direction'] ?? null, $parsed)));
+        foreach ($parsed as $stream) {
+            $this->assertNotSame('[]', $stream['transaction_ids'] ?? '[]', 'each stream has transaction ids');
+            $this->assertNotNull($stream['average_currency_code'] ?? null);
+            $this->assertNotNull($stream['last_currency_code'] ?? null);
+        }
+    }
+
+    #[Test]
+    public function the_stand_in_serves_its_options_long_text_and_given_ids(): void
+    {
+        $server = $this->startPlaidStandIn();
+        $server->script(['mode' => 'recurring_streams', 'long_text' => true, 'transaction_ids' => ['txn-x-1', 'txn-x-2', 'txn-x-3']]);
+        $server->bind($this->app);
+        $client = $this->app->make(PlaidClientFactory::class)->forRecurringStreams($this->sentinelCredentials($this->makeUser()));
+
+        $body = $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+
+        $first = $body['inflow_streams'][0] ?? [];
+        $this->assertSame(600, mb_strlen((string) ($first['description'] ?? '')), 'the description is 600 characters');
+        $this->assertGreaterThan(600, strlen((string) ($first['description'] ?? '')), 'and multibyte');
+        $this->assertSame(['txn-x-1', 'txn-x-2', 'txn-x-3'], $first['transaction_ids'] ?? null);
+    }
+
+    #[Test]
+    public function path_keyed_control_answers_one_path_from_its_own_list_while_another_keeps_the_list_form(): void
+    {
+        $server = $this->startPlaidStandIn();
+        $server->script(['mode' => 'ok_json', 'body' => ['item' => ['item_id' => 'item-from-the-list-form']]]);
+        $server->scriptFor(
+            '/transactions/recurring/get',
+            ['mode' => 'plaid_error', 'error_type' => 'ITEM_ERROR', 'error_code' => 'PRODUCT_NOT_READY'],
+            ['mode' => 'recurring_streams'],
+        );
+        $server->bind($this->app);
+        $client = $this->app->make(PlaidClientFactory::class)->forRecurringStreams($this->sentinelCredentials($this->makeUser()));
+
+        try {
+            $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+            $this->fail('the first answer for the recurring path is its error');
+        } catch (PlaidError $e) {
+            $this->assertSame('PRODUCT_NOT_READY', $e->errorCode, 'a real PlaidError from the stand-in');
+        }
+        $this->assertSame('item-from-the-list-form', $client->getItem(self::SENTINEL_ACCESS_TOKEN)['item']['item_id'] ?? null, 'another path keeps answering from the list form');
+
+        $second = $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+        $third = $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+        $this->assertCount(1, $second['inflow_streams'] ?? [], 'then its own next behaviour');
+        $this->assertCount(1, $third['inflow_streams'] ?? [], 'the last behaviour is kept for every later request');
+        $this->assertSame('item-from-the-list-form', $client->getItem(self::SENTINEL_ACCESS_TOKEN)['item']['item_id'] ?? null, 'and the other path is unchanged');
+
+        $this->assertSame(
+            ['/transactions/recurring/get', '/item/get', '/transactions/recurring/get', '/transactions/recurring/get', '/item/get'],
+            array_map(fn (array $r) => $r['path'], $server->requests())
+        );
+    }
+
+    #[Test]
+    public function a_list_form_control_file_becomes_the_star_key_when_a_path_is_scripted(): void
+    {
+        $server = $this->startPlaidStandIn();
+        $server->script(['mode' => 'rate_limited']);
+        $server->scriptFor('/transactions/recurring/get', ['mode' => 'recurring_streams']);
+        $server->bind($this->app);
+        $client = $this->app->make(PlaidClientFactory::class)->forRecurringStreams($this->sentinelCredentials($this->makeUser()));
+
+        try {
+            $client->getItem(self::SENTINEL_ACCESS_TOKEN);
+            $this->fail('the earlier list form still answers every other path');
+        } catch (PlaidError $e) {
+            $this->assertSame('TRANSACTIONS_SYNC_LIMIT', $e->errorCode, 'the stand-in rate_limited answer');
+        }
+
+        $answer = $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertCount(1, $answer['inflow_streams'] ?? [], 'the keyed path answers from its own list');
+        $this->assertSame(['/item/get', '/transactions/recurring/get'], array_map(fn (array $r) => $r['path'], $server->requests()));
+    }
 }

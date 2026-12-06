@@ -9,7 +9,12 @@
  *   PLAID_STANDIN_CONTROL  JSON file holding a list of behaviours. Each request
  *                          takes the first one; it is removed from the list
  *                          unless it is the last, which then answers every
- *                          later request.
+ *                          later request. The file may instead be an object
+ *                          {"/transactions/recurring/get": [...], "*": [...]}:
+ *                          each key holds its own list with the same rule, a
+ *                          request takes the list of its own path, else the
+ *                          "*" list, else answers ok_json `{}`. The list form
+ *                          means "every path" (the same as only a "*" key).
  *   PLAID_STANDIN_LOG      every request and the response sent, one JSON line
  *                          each: {path, host, body, status, response, at}.
  *
@@ -26,6 +31,15 @@
  *   html_502            502 with an HTML body (also echoing the secret).
  *   sleep_past_timeout  sleep `seconds` (3), then 200 `{}`.
  *   ok_json             HTTP `status` (200) with `body` as JSON.
+ *   recurring_streams   200 with a Plaid-shaped /transactions/recurring/get
+ *                       body (spec 143 R15). Defaults: one inflow salary stream
+ *                       and two outflow streams, each with `transaction_ids`
+ *                       and both amounts with ISO currencies. Options:
+ *                       `inflow_streams` / `outflow_streams` (lists of stream
+ *                       objects replacing the defaults), `transaction_ids`
+ *                       (the ids of every default stream), `long_text` (true:
+ *                       600-character multibyte description, merchant and
+ *                       categories on every default stream).
  */
 
 $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
@@ -33,7 +47,7 @@ $raw = (string) file_get_contents('php://input');
 $body = json_decode($raw, true);
 $body = is_array($body) ? $body : [];
 
-$behaviour = takeBehaviour((string) getenv('PLAID_STANDIN_CONTROL'));
+$behaviour = takeBehaviour((string) getenv('PLAID_STANDIN_CONTROL'), (string) $path);
 $mode = (string) ($behaviour['mode'] ?? 'ok_json');
 
 $secret = (string) ($body['secret'] ?? '');
@@ -86,6 +100,11 @@ switch ($mode) {
         sleep((int) ($behaviour['seconds'] ?? 3));
         break;
 
+    case 'recurring_streams':
+        $status = 200;
+        $response = json_encode(recurringBody($behaviour));
+        break;
+
     case 'ok_json':
     default:
         $status = (int) ($behaviour['status'] ?? 200);
@@ -135,8 +154,12 @@ function plaidError(string $type, string $code, ?string $displayMessage, string 
     ];
 }
 
-/** Pop the next behaviour off the control file's list (keeping the last). */
-function takeBehaviour(string $controlPath): array
+/**
+ * Pop the next behaviour for $path off the control file (keeping the last of
+ * each list). A list file answers every path; an object file is keyed by path,
+ * with "*" for any path that has no key of its own.
+ */
+function takeBehaviour(string $controlPath, string $path = ''): array
 {
     if ($controlPath === '' || !is_file($controlPath)) {
         return ['mode' => 'ok_json'];
@@ -148,19 +171,76 @@ function takeBehaviour(string $controlPath): array
     }
 
     flock($handle, LOCK_EX);
-    $list = json_decode((string) stream_get_contents($handle), true);
+    $decoded = json_decode((string) stream_get_contents($handle), true);
+
+    $keyed = is_array($decoded) && $decoded !== [] && !array_is_list($decoded);
+    if ($keyed) {
+        $key = array_key_exists($path, $decoded) ? $path : (array_key_exists('*', $decoded) ? '*' : null);
+        $list = $key !== null && is_array($decoded[$key]) ? $decoded[$key] : [];
+    } else {
+        $key = null;
+        $list = $decoded;
+    }
     $list = is_array($list) && array_is_list($list) && $list !== [] ? $list : [['mode' => 'ok_json']];
 
     $current = $list[0];
     if (count($list) > 1) {
         array_shift($list);
+        $rewrite = $keyed && $key !== null ? array_replace($decoded, [$key => $list]) : $list;
         ftruncate($handle, 0);
         rewind($handle);
-        fwrite($handle, json_encode($list));
+        fwrite($handle, json_encode($rewrite));
         fflush($handle);
     }
     flock($handle, LOCK_UN);
     fclose($handle);
 
     return is_array($current) ? $current : ['mode' => 'ok_json'];
+}
+
+/** The /transactions/recurring/get body for the recurring_streams mode. */
+function recurringBody(array $options): array
+{
+    $text = ($options['long_text'] ?? false) === true;
+    $long = static fn (string $seed): string => mb_substr(str_repeat($seed.' é€漢 ', 200), 0, 600);
+
+    $stream = static function (string $id, string $account, string $description, string $merchant, string $primary, string $detailed, float $average, float $last, string $frequency) use ($options, $text, $long): array {
+        $ids = $options['transaction_ids'] ?? ['txn-'.$id.'-a', 'txn-'.$id.'-b'];
+
+        return [
+            'stream_id'                 => $id,
+            'account_id'                => $account,
+            'description'               => $text ? $long($description) : $description,
+            'merchant_name'             => $text ? $long($merchant) : $merchant,
+            'frequency'                 => $frequency,
+            'personal_finance_category' => [
+                'primary'          => $text ? $long($primary) : $primary,
+                'detailed'         => $text ? $long($detailed) : $detailed,
+                'confidence_level' => 'HIGH',
+            ],
+            'average_amount'            => ['amount' => $average, 'iso_currency_code' => 'USD', 'unofficial_currency_code' => null],
+            'last_amount'               => ['amount' => $last, 'iso_currency_code' => 'USD', 'unofficial_currency_code' => null],
+            'first_date'                => '2026-01-01',
+            'last_date'                 => '2026-11-01',
+            'predicted_next_date'       => '2026-12-01',
+            'is_active'                 => true,
+            'status'                    => 'MATURE',
+            'transaction_ids'           => $ids,
+            'category'                  => ['Service'],
+            'is_user_modified'          => false,
+            'updated_datetime'          => '2026-12-02T10:00:00Z',
+        ];
+    };
+
+    return [
+        'inflow_streams'   => $options['inflow_streams'] ?? [
+            $stream('stream-salary', 'acc-1', 'ACME PAYROLL', 'Acme Payroll', 'INCOME', 'INCOME_WAGES', -2500.5, -2500.5, 'MONTHLY'),
+        ],
+        'outflow_streams'  => $options['outflow_streams'] ?? [
+            $stream('stream-rent', 'acc-1', 'RENT PAYMENT', 'Fixture Landlord', 'RENT_AND_UTILITIES', 'RENT_AND_UTILITIES_RENT', 1200.0, 1200.0, 'MONTHLY'),
+            $stream('stream-streaming', 'acc-1', 'STREAMING SERVICE', 'Fixture Streaming', 'ENTERTAINMENT', 'ENTERTAINMENT_TV_AND_MOVIES', 15.99, 15.99, 'MONTHLY'),
+        ],
+        'updated_datetime' => '2026-12-02T10:00:00Z',
+        'request_id'       => 'req-standin-recurring-get',
+    ];
 }

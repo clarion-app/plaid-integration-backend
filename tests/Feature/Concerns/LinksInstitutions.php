@@ -217,6 +217,39 @@ trait LinksInstitutions
     }
 
     /**
+     * Put one link in the state it has when it predates recurring streams
+     * (research R14): the migration adds `plaid_items.recurring_received_at`
+     * and `plaid_item_sync_states.transactions_change_seq` as NULL and 0 for
+     * every existing row, and no check row, stream row or recurring memo
+     * exists for the link.
+     */
+    protected function predateRecurring(string $itemId): void
+    {
+        \Illuminate\Support\Facades\DB::table('plaid_items')
+            ->where('id', $itemId)
+            ->update(['recurring_received_at' => null]);
+        \Illuminate\Support\Facades\DB::table('plaid_item_sync_states')
+            ->where('plaid_item_id', $itemId)
+            ->update(['transactions_change_seq' => 0]);
+
+        \Illuminate\Support\Facades\DB::table('plaid_recurring_checks')->where('plaid_item_id', $itemId)->delete();
+        \Illuminate\Support\Facades\DB::table('plaid_recurring_streams')->where('plaid_item_id', $itemId)->delete();
+        \Illuminate\Support\Facades\DB::table('plaid_action_memos')
+            ->where('plaid_item_id', $itemId)
+            ->where('action', 'recurring_streams')
+            ->delete();
+    }
+
+    /** Run `plaid:check-recurring` through Artisan, assert it exits 0 and return the exit code. */
+    protected function runRecurringCheck(): int
+    {
+        $exit = \Illuminate\Support\Facades\Artisan::call('plaid:check-recurring');
+        $this->assertSame(0, $exit, 'plaid:check-recurring exits 0, whatever Plaid answered');
+
+        return $exit;
+    }
+
+    /**
      * Let the sweep run for $minutes of simulated time: each step moves the
      * clock on by $stepMinutes, runs `plaid:sync-items`, and lets a real
      * worker take the queue until it is empty. Nothing is called directly:

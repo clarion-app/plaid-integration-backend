@@ -19,6 +19,8 @@ use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Models\PlaidRecurringCheck;
+use ClarionApp\PlaidIntegration\Models\PlaidRecurringStream;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
@@ -732,6 +734,272 @@ class ModelBoundaryTest extends TestCase
         $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasOne::class, $balanceRead);
         $this->assertInstanceOf(PlaidBalanceRead::class, $balanceRead->getRelated());
         $this->assertSame('plaid_account_id', $balanceRead->getForeignKeyName());
+    }
+
+    // ---- Spec 143 (data-model; research R5, R6, R10): recurring streams ----
+
+    /** data-model.md: every column of plaid_recurring_streams except id, the timestamps and deleted_at. */
+    private const RECURRING_STREAM_FILLABLE = [
+        'user_id', 'plaid_item_id', 'plaid_account_id', 'plaid_stream_id', 'direction', 'description',
+        'merchant_name', 'frequency', 'category_primary', 'category_detailed',
+        'average_amount', 'average_currency_code', 'average_currency_is_official',
+        'last_amount', 'last_currency_code', 'last_currency_is_official',
+        'first_date', 'last_date', 'predicted_next_date',
+        'plaid_is_active', 'plaid_status', 'ended_at', 'end_reason', 'transaction_ids',
+    ];
+
+    private function textBoundsOf(string $class): array
+    {
+        return (new \ReflectionMethod($class, 'textBounds'))->invoke(new $class());
+    }
+
+    #[Test]
+    public function a_recurring_stream_is_bridged_uuid_keyed_soft_deleted_timestamped_and_names_its_stream(): void
+    {
+        $uses = class_uses_recursive(PlaidRecurringStream::class);
+        foreach ([EloquentMultiChainBridge::class, CutsPlaidText::class, SoftDeletes::class, HasUuids::class] as $trait) {
+            $this->assertContains($trait, $uses, PlaidRecurringStream::class.' uses '.$trait);
+        }
+
+        $stream = new PlaidRecurringStream();
+        $this->assertSame('plaid_recurring_streams', $this->streamOf($stream), 'the bridge stream');
+        $this->assertSame('plaid_recurring_streams', $stream->getTable());
+        $this->assertSame('string', $stream->getKeyType());
+        $this->assertFalse($stream->getIncrementing());
+        $this->assertTrue($stream->usesTimestamps());
+        $this->assertSame([], (new \ReflectionProperty($stream, 'with'))->getValue($stream), 'no $with: a relation never rides along into toArray()');
+        $this->assertSame([], (new \ReflectionProperty($stream, 'appends'))->getValue($stream), 'no $appends');
+    }
+
+    #[Test]
+    public function a_recurring_stream_fills_exactly_the_data_model_columns(): void
+    {
+        $fillable = (new PlaidRecurringStream())->getFillable();
+
+        $expected = self::RECURRING_STREAM_FILLABLE;
+        sort($expected);
+        sort($fillable);
+        $this->assertSame($expected, $fillable);
+        foreach (['id', 'created_at', 'updated_at', 'deleted_at'] as $never) {
+            $this->assertNotContains($never, $fillable, "{$never} is never mass-assigned");
+        }
+    }
+
+    #[Test]
+    public function a_recurring_stream_casts_amounts_as_scale_four_strings_flags_as_booleans_and_leaves_ids_and_dates_raw(): void
+    {
+        $stream = new PlaidRecurringStream();
+        $casts = $stream->getCasts();
+
+        $this->assertSame(PlainDecimalCast::class.':4', $casts['average_amount'] ?? null);
+        $this->assertSame(PlainDecimalCast::class.':4', $casts['last_amount'] ?? null);
+        foreach (['average_currency_is_official', 'last_currency_is_official', 'plaid_is_active'] as $flag) {
+            $this->assertSame('boolean', $casts[$flag] ?? null, $flag);
+        }
+        $this->assertSame('datetime', $casts['ended_at'] ?? null);
+        foreach (['transaction_ids', 'first_date', 'last_date', 'predicted_next_date'] as $raw) {
+            $this->assertArrayNotHasKey($raw, $casts, "{$raw} has no cast");
+        }
+
+        $json = '["txn-a","txn-b"]';
+        $stream->setRawAttributes([
+            'average_amount'      => '1234567890123.45',
+            'transaction_ids'     => $json,
+            'first_date'          => '2026-01-01',
+            'last_date'           => '2026-11-01',
+            'predicted_next_date' => '2026-12-01',
+            'plaid_is_active'     => 1,
+            'ended_at'            => '2026-12-05 08:00:00',
+        ], true);
+
+        $this->assertSame('1234567890123.4500', $stream->average_amount);
+        $this->assertTrue($stream->plaid_is_active);
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $stream->ended_at);
+        $this->assertSame($json, $stream->transaction_ids, 'the raw JSON string');
+        $this->assertSame($json, $stream->toArray()['transaction_ids'], 'the bridge publishes the string (a peer binds each key as a column value)');
+        foreach (['first_date' => '2026-01-01', 'last_date' => '2026-11-01', 'predicted_next_date' => '2026-12-01'] as $column => $date) {
+            $this->assertSame($date, $stream->{$column}, "{$column} reads as a plain Y-m-d string");
+            $this->assertSame($date, $stream->toArray()[$column], "{$column} is published as a plain Y-m-d string");
+        }
+    }
+
+    #[Test]
+    public function a_recurring_stream_cuts_every_string_column_at_the_data_model_length(): void
+    {
+        $this->assertSame([
+            'plaid_stream_id'       => 64,
+            'direction'             => 8,
+            'description'           => 512,
+            'merchant_name'         => 255,
+            'frequency'             => 16,
+            'category_primary'      => 128,
+            'category_detailed'     => 128,
+            'average_currency_code' => 16,
+            'last_currency_code'    => 16,
+            'plaid_status'          => 24,
+            'end_reason'            => 16,
+        ], $this->textBoundsOf(PlaidRecurringStream::class));
+
+        $stream = new PlaidRecurringStream();
+        $stream->description = str_repeat('é', 600);
+        $stream->category_detailed = str_repeat('漢', 200);
+        $this->assertSame(512, mb_strlen((string) $stream->description));
+        $this->assertSame(128, mb_strlen((string) $stream->category_detailed));
+    }
+
+    #[Test]
+    public function member_ids_is_total_and_never_throws(): void
+    {
+        $stream = new PlaidRecurringStream();
+
+        $stream->setRawAttributes(['transaction_ids' => '["txn-a","txn-b"]'], true);
+        $this->assertSame(['txn-a', 'txn-b'], $stream->memberIds(), 'premise: a good list decodes');
+
+        foreach ([
+            'null'            => null,
+            'empty string'    => '',
+            'invalid JSON'    => '["txn-a",',
+            'a JSON object'   => '{"a":"txn-a"}',
+            'a JSON string'   => '"txn-a"',
+            'a JSON number'   => '42',
+            'a JSON literal'  => 'true',
+            'non-string entries only' => '[1,null,{"a":1},["x"],true]',
+        ] as $label => $raw) {
+            $stream->setRawAttributes(['transaction_ids' => $raw], true);
+            $this->assertSame([], $stream->memberIds(), "{$label} decodes to an empty list");
+        }
+    }
+
+    #[Test]
+    public function a_recurring_stream_is_ended_exactly_when_ended_at_is_set_and_caps_its_ids_at_500(): void
+    {
+        $stream = new PlaidRecurringStream();
+        $stream->setRawAttributes(['ended_at' => null], true);
+        $this->assertFalse($stream->isEnded());
+
+        $stream->setRawAttributes(['ended_at' => '2026-12-05 08:00:00'], true);
+        $this->assertTrue($stream->isEnded());
+
+        $this->assertSame(500, PlaidRecurringStream::MAX_TRANSACTION_IDS);
+    }
+
+    #[Test]
+    public function a_recurring_stream_belongs_to_its_item_and_account(): void
+    {
+        $stream = new PlaidRecurringStream();
+
+        $item = $stream->item();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\BelongsTo::class, $item);
+        $this->assertInstanceOf(PlaidItem::class, $item->getRelated());
+        $this->assertSame('plaid_item_id', $item->getForeignKeyName());
+
+        $account = $stream->account();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\BelongsTo::class, $account);
+        $this->assertInstanceOf(PlaidAccount::class, $account->getRelated());
+        $this->assertSame('plaid_account_id', $account->getForeignKeyName());
+    }
+
+    #[Test]
+    public function a_recurring_check_is_uuid_keyed_cuts_its_text_and_is_neither_bridged_nor_soft_deleted(): void
+    {
+        $uses = class_uses_recursive(PlaidRecurringCheck::class);
+
+        $this->assertContains(HasUuids::class, $uses);
+        $this->assertContains(CutsPlaidText::class, $uses);
+        $this->assertNotContains(EloquentMultiChainBridge::class, $uses, 'per-node bookkeeping is never bridged');
+        $this->assertNotContains(SoftDeletes::class, $uses, 'a soft-deleted row would keep its unique key and block every later claim');
+        $this->assertSame('plaid_recurring_checks', (new PlaidRecurringCheck())->getTable());
+    }
+
+    #[Test]
+    public function a_recurring_check_cuts_its_text_casts_its_instants_and_counters(): void
+    {
+        $this->assertSame(
+            ['state' => 16, 'outcome' => 24, 'message' => 255, 'last_error_code' => 64],
+            $this->textBoundsOf(PlaidRecurringCheck::class)
+        );
+
+        $check = new PlaidRecurringCheck();
+        foreach ([['message', 255], ['outcome', 24], ['state', 16], ['last_error_code', 64]] as [$column, $length]) {
+            $check->{$column} = str_repeat('x', $length + 40);
+            $this->assertSame($length, mb_strlen((string) $check->{$column}), "{$column} is cut to {$length}");
+        }
+
+        $casts = $check->getCasts();
+        $this->assertSame('datetime', $casts['requested_at'] ?? null);
+        $this->assertSame('datetime', $casts['received_at'] ?? null);
+        $this->assertSame('integer', $casts['claimed_change_seq'] ?? null);
+        $this->assertSame('integer', $casts['seen_change_seq'] ?? null);
+
+        $check->setRawAttributes(['requested_at' => '2026-12-09 10:00:00', 'received_at' => null, 'claimed_change_seq' => '7', 'seen_change_seq' => '3'], true);
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $check->requested_at);
+        $this->assertNull($check->received_at);
+        $this->assertSame(7, $check->claimed_change_seq);
+        $this->assertSame(3, $check->seen_change_seq);
+
+        foreach (['plaid_item_id', 'user_id', 'state', 'attempt_id', 'requested_at', 'received_at', 'claimed_change_seq', 'seen_change_seq', 'outcome', 'message', 'last_error_code'] as $column) {
+            $this->assertContains($column, $check->getFillable(), "{$column} fillable");
+        }
+    }
+
+    #[Test]
+    public function saving_a_recurring_check_publishes_nothing_on_the_bridge(): void
+    {
+        $user = $this->makeUser();
+        $bridge = $this->enableRecordingBridge();
+
+        $check = new PlaidRecurringCheck();
+        $check->forceFill([
+            'plaid_item_id'      => (string) Str::uuid(),
+            'user_id'            => $user->id,
+            'state'              => 'requesting',
+            'attempt_id'         => (string) Str::uuid(),
+            'requested_at'       => now(),
+            'claimed_change_seq' => 3,
+        ])->save();
+
+        $this->assertNotNull($check->fresh(), 'premise: the row was written');
+        $this->assertSame([], $bridge->streams(), 'check rows publish nothing');
+    }
+
+    #[Test]
+    public function an_item_carries_recurring_received_at_stays_bridged_and_relates_to_its_streams_and_check(): void
+    {
+        $item = new PlaidItem();
+
+        $this->assertContains('recurring_received_at', $item->getFillable());
+        $this->assertSame('datetime', $item->getCasts()['recurring_received_at'] ?? null);
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidItem::class), 'the time replicates with the link');
+
+        $item->setRawAttributes(['recurring_received_at' => '2026-12-09 10:00:00'], true);
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $item->recurring_received_at);
+        $item->setRawAttributes(['recurring_received_at' => null], true);
+        $this->assertNull($item->recurring_received_at);
+
+        $streams = $item->recurringStreams();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasMany::class, $streams);
+        $this->assertInstanceOf(PlaidRecurringStream::class, $streams->getRelated());
+        $this->assertSame('plaid_item_id', $streams->getForeignKeyName());
+
+        $check = $item->recurringCheck();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasOne::class, $check);
+        $this->assertInstanceOf(PlaidRecurringCheck::class, $check->getRelated());
+        $this->assertSame('plaid_item_id', $check->getForeignKeyName());
+    }
+
+    #[Test]
+    public function the_sync_state_carries_a_hidden_integer_change_counter_that_starts_at_zero(): void
+    {
+        $state = new PlaidItemSyncState();
+
+        $this->assertContains('transactions_change_seq', $state->getFillable());
+        $this->assertContains('transactions_change_seq', $state->getHidden(), 'never served, like transactions_changed_at');
+        $this->assertSame('integer', $state->getCasts()['transactions_change_seq'] ?? null);
+        $this->assertSame(0, $state->transactions_change_seq, 'a new instance defaults to 0');
+
+        $state->setRawAttributes(['transactions_change_seq' => '12', 'status' => 'active'], true);
+        $this->assertSame(12, $state->transactions_change_seq);
+        $this->assertArrayNotHasKey('transactions_change_seq', $state->toArray());
     }
 
     private function streamOf(object $model): ?string
