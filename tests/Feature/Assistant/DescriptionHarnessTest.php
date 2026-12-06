@@ -8,7 +8,7 @@ use Tests\TestCase;
 
 /**
  * The generated API description reaches the real generator in both provider
- * boot orders and holds the package's fourteen operations on their fourteen
+ * boot orders and holds the package's sixteen operations on their sixteen
  * method and path pairs. This is the baseline the operation-id and offering
  * tests rely on.
  */
@@ -16,8 +16,8 @@ class DescriptionHarnessTest extends TestCase
 {
     use GeneratesApiDescription;
 
-    /** @var list<string> literal copy of the fourteen method + path pairs */
-    private const FOURTEEN = [
+    /** @var list<string> literal copy of the sixteen method + path pairs */
+    private const SIXTEEN = [
         'GET /clarion-app/plaid-integration/transactions',
         'GET /clarion-app/plaid-integration/items',
         'GET /clarion-app/plaid-integration/items/{id}',
@@ -32,10 +32,12 @@ class DescriptionHarnessTest extends TestCase
         'DELETE /clarion-app/plaid-integration/credentials',
         'POST /clarion-app/plaid-integration/link-token',
         'GET /clarion-app/plaid-integration/logos/{id}',
+        'GET /clarion-app/plaid-integration/recurring',
+        'GET /clarion-app/plaid-integration/recurring/{id}',
     ];
 
     #[DataProvider('bootOrders')]
-    public function test_the_description_holds_exactly_the_fourteen_plaid_operations(string $order): void
+    public function test_the_description_holds_exactly_the_sixteen_plaid_operations(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -44,11 +46,11 @@ class DescriptionHarnessTest extends TestCase
             $this->plaidOperations(),
         );
 
-        $expected = self::FOURTEEN;
+        $expected = self::SIXTEEN;
         sort($expected);
         sort($pairs);
 
-        $this->assertCount(14, $pairs, "[$order] operations found: ".implode(', ', $pairs));
+        $this->assertCount(16, $pairs, "[$order] operations found: ".implode(', ', $pairs));
         $this->assertSame($expected, $pairs, "[$order] method and path pairs differ");
     }
 }

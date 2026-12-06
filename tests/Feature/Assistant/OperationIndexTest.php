@@ -27,9 +27,12 @@ class OperationIndexTest extends TestCase
         'plaidIntegration.links.list',
         'plaidIntegration.links.show',
         'plaidIntegration.links.refresh',
+        'plaidIntegration.recurring.list',
     ];
 
     private const TRANSACTION_PARAMETERS = ['account_id', 'from', 'to', 'min_amount', 'max_amount', 'q'];
+
+    private const RECURRING_PARAMETERS = ['item_id', 'account_id', 'include_ended'];
 
     /** Boot in the given order, build the index with the real job, and return the Plaid rows. */
     private function reindexed(string $order): array
@@ -58,7 +61,7 @@ class OperationIndexTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_four_allowed_operations_are_indexed_with_their_summaries(string $order): void
+    public function the_five_allowed_operations_are_indexed_with_their_summaries(string $order): void
     {
         $rows = $this->reindexed($order);
         $summaries = [];
@@ -84,6 +87,7 @@ class OperationIndexTest extends TestCase
             'plaidIntegration.links.list'        => 'links',
             'plaidIntegration.links.show'        => 'links',
             'plaidIntegration.links.refresh'     => 'links',
+            'plaidIntegration.recurring.list'    => 'recurring',
         ];
         foreach ($expected as $id => $word) {
             $this->assertArrayHasKey($id, $rows, "$id: has no row in operation_search_index");
@@ -114,7 +118,28 @@ class OperationIndexTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function only_the_four_allowed_operations_are_indexed_and_none_mentions_removal_or_keys(string $order): void
+    public function the_recurring_filters_are_in_the_indexed_parameters_and_the_operation_details(string $order): void
+    {
+        $rows = $this->reindexed($order);
+        $id = 'plaidIntegration.recurring.list';
+
+        $this->assertArrayHasKey($id, $rows, "$id: has no row in operation_search_index");
+        $schema = json_decode((string) $rows[$id]->param_schema, true) ?: [];
+        $indexed = array_keys($schema['query'] ?? []);
+
+        $details = ApiManager::getOperationDetails($id);
+        $this->assertNotEmpty((array) $details, "$id: ApiManager has no details");
+        $fromDetails = array_column($details['details']['parameters'] ?? [], 'name');
+
+        foreach (self::RECURRING_PARAMETERS as $name) {
+            $this->assertContains($name, $indexed, "$id: indexed param_schema lacks '$name'");
+            $this->assertContains($name, $fromDetails, "$id: getOperationDetails lacks '$name'");
+        }
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function only_the_five_allowed_operations_are_indexed_and_none_mentions_removal_or_keys(string $order): void
     {
         $rows = $this->reindexed($order);
 

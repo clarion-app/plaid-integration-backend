@@ -5,6 +5,7 @@ namespace ClarionApp\PlaidIntegration;
 use ClarionApp\Backend\ClarionPackageServiceProvider;
 use ClarionApp\PlaidIntegration\Assistant\AssistantOffering;
 use ClarionApp\PlaidIntegration\Console\CheckPlaidHealthCommand;
+use ClarionApp\PlaidIntegration\Console\CheckRecurringStreamsCommand;
 use ClarionApp\PlaidIntegration\Console\SyncPlaidItemsCommand;
 use ClarionApp\PlaidIntegration\Console\TendPlaidLogosCommand;
 use ClarionApp\PlaidIntegration\Logos\HostResolver;
@@ -45,7 +46,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([SyncPlaidItemsCommand::class, CheckPlaidHealthCommand::class, TendPlaidLogosCommand::class]);
+            $this->commands([SyncPlaidItemsCommand::class, CheckPlaidHealthCommand::class, TendPlaidLogosCommand::class, CheckRecurringStreamsCommand::class]);
         }
 
         $this->scheduleSweep();
@@ -106,6 +107,11 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             $schedule->command(TendPlaidLogosCommand::class)
                 ->everyMinute()
                 ->withoutOverlapping((int) config('plaid-integration.logo_tend_mutex_minutes', 5));
+
+            $schedule->command(CheckRecurringStreamsCommand::class)
+                ->everyFiveMinutes()
+                ->withoutOverlapping((int) config('plaid-integration.recurring_mutex_minutes', 10))
+                ->runInBackground();
         });
     }
 

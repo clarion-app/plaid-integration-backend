@@ -8,7 +8,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * The four operations the assistant may use read as plain language, on their
+ * The five operations the assistant may use read as plain language, on their
  * unchanged methods and paths, in the generated description and in both of the
  * lists the assistant is offered from.
  */
@@ -22,6 +22,7 @@ class OfferedSummariesTest extends TestCase
         'plaidIntegration.links.list'        => ['GET', '/clarion-app/plaid-integration/items'],
         'plaidIntegration.links.show'        => ['GET', '/clarion-app/plaid-integration/items/{id}'],
         'plaidIntegration.links.refresh'     => ['POST', '/clarion-app/plaid-integration/items/{id}/refresh'],
+        'plaidIntegration.recurring.list'    => ['GET', '/clarion-app/plaid-integration/recurring'],
     ];
 
     /** Words and patterns no summary may contain (case-insensitive). */
@@ -54,7 +55,7 @@ class OfferedSummariesTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_four_allowed_operations_are_offered_on_their_literal_method_and_path(string $order): void
+    public function the_five_allowed_operations_are_offered_on_their_literal_method_and_path(string $order): void
     {
         $this->useBootOrder($order);
         $described = $this->describedByTriple();
@@ -104,6 +105,19 @@ class OfferedSummariesTest extends TestCase
         $summary = (string) ($this->summariesFrom($this->offered())[$id] ?? '');
 
         foreach (['account', 'date', 'amount', 'channel', 'search'] as $concept) {
+            $this->assertStringContainsStringIgnoringCase($concept, $summary, "$id: summary does not mention '$concept'");
+        }
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function list_recurring_names_what_it_shows_and_what_can_be_narrowed(string $order): void
+    {
+        $this->useBootOrder($order);
+        $id = 'plaidIntegration.recurring.list';
+        $summary = (string) ($this->summariesFrom($this->offered())[$id] ?? '');
+
+        foreach (['recurring', 'repeat', 'amount', 'currency', 'item_id', 'account_id', 'include_ended'] as $concept) {
             $this->assertStringContainsStringIgnoringCase($concept, $summary, "$id: summary does not mention '$concept'");
         }
     }

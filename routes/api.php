@@ -5,6 +5,7 @@ use ClarionApp\PlaidIntegration\Controllers\CredentialController;
 use ClarionApp\PlaidIntegration\Controllers\ItemController;
 use ClarionApp\PlaidIntegration\Controllers\LinkTokenController;
 use ClarionApp\PlaidIntegration\Controllers\LogoController;
+use ClarionApp\PlaidIntegration\Controllers\RecurringController;
 use ClarionApp\PlaidIntegration\Controllers\TransactionController;
 use ClarionApp\PlaidIntegration\Http\Middleware\AnswersJson;
 use Illuminate\Support\Facades\Route;
@@ -32,6 +33,10 @@ Route::group(['middleware'=>['auth:api'], 'prefix'=>$this->routePrefix ], functi
 
     // §Transactions
     Route::get('transactions', [TransactionController::class, 'index']);
+
+    // §Recurring
+    Route::get('recurring', [RecurringController::class, 'index']);
+    Route::get('recurring/{id}', [RecurringController::class, 'show'])->whereUuid('id');
 });
 
 // Logos: its own group so AnswersJson runs before authentication (contracts/api.md §New).

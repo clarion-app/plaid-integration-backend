@@ -14,7 +14,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * What the assistant's call validator says about each of the fourteen Plaid
+ * What the assistant's call validator says about each of the sixteen Plaid
  * operations, using the real validator and the real operation details.
  *
  * Config loading: the real LlmClientServiceProvider is loaded as an extra
@@ -42,6 +42,8 @@ class ExecutionDenylistTest extends TestCase
         'plaidIntegration.keys.delete'         => 'reject',
         'plaidIntegration.signIn.start'        => 'reject',
         'plaidIntegration.logos.show'          => 'reject',
+        'plaidIntegration.recurring.list'      => 'allow',
+        'plaidIntegration.recurring.show'      => 'reject',
     ];
 
     /** @var list<string> */
@@ -58,6 +60,8 @@ class ExecutionDenylistTest extends TestCase
         '/api/clarion-app/plaid-integration/accounts/*/realtime-balance*',
         '/clarion-app/plaid-integration/logos/*',
         '/api/clarion-app/plaid-integration/logos/*',
+        '/clarion-app/plaid-integration/recurring/*',
+        '/api/clarion-app/plaid-integration/recurring/*',
     ];
 
     /** @var list<string> */
@@ -74,7 +78,7 @@ class ExecutionDenylistTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function each_of_the_fourteen_gets_its_pinned_verdict(string $order): void
+    public function each_of_the_sixteen_gets_its_pinned_verdict(string $order): void
     {
         $this->boot_in($order);
 
@@ -95,7 +99,7 @@ class ExecutionDenylistTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_packages_twelve_patterns_are_present_once_and_the_shipped_defaults_remain(string $order): void
+    public function the_packages_fourteen_patterns_are_present_once_and_the_shipped_defaults_remain(string $order): void
     {
         $this->boot_in($order);
 
@@ -282,6 +286,79 @@ class ExecutionDenylistTest extends TestCase
             'allow',
             ApiCallValidator::validate('plaidIntegration.links.refresh', strtoupper((string) $details['method']), $resolved['path'])['status'],
             "[$order] plaidIntegration.links.refresh with an ordinary link id should be 'allow'"
+        );
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function the_recurring_list_with_a_query_string_is_still_allowed(string $order): void
+    {
+        $this->boot_in($order);
+
+        $uuid = '0b0e3c52-6f0a-4d0e-9b44-5d2f6f6b1a11';
+        $verdict = ApiCallValidator::validate(
+            'plaidIntegration.recurring.list',
+            'GET',
+            '/clarion-app/plaid-integration/recurring?include_ended=false&item_id='.$uuid
+        )['status'];
+
+        $this->assertSame('allow', $verdict, "[$order] the list path with a query string must stay allowed");
+    }
+
+    /**
+     * Link ids that try to climb out of `items/` onto the recurring detail
+     * (spec 143 T032): a dot segment, then `recurring/{uuid}`, ended early by
+     * a '?' or '#' that the HTTP client drops.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function smuggledRecurringDetailIds(): array
+    {
+        $uuid = '0b0e3c52-6f0a-4d0e-9b44-5d2f6f6b1a11';
+        $cases = [];
+        foreach (self::bootOrders() as $order => [$value]) {
+            $cases["$order, dot-dot query"] = [$value, '../recurring/'.$uuid.'?'];
+            $cases["$order, dot-dot fragment"] = [$value, '../recurring/'.$uuid.'#'];
+        }
+
+        return $cases;
+    }
+
+    /**
+     * Premise-only, as spec 142 found for `../accounts/...`: the check says
+     * what the router does with the path. If it reaches RecurringController@show
+     * the verdict must be 'reject'; if it reaches nothing (expected: Laravel
+     * resolves no dot segment) the case only records that.
+     */
+    #[DataProvider('smuggledRecurringDetailIds')]
+    #[Test]
+    public function a_link_show_whose_id_climbs_onto_the_recurring_detail_is_refused(string $order, string $id): void
+    {
+        $this->boot_in($order);
+
+        $details = (array) ApiManager::getOperationDetails('plaidIntegration.links.show');
+        $this->assertNotEmpty($details, "[$order] plaidIntegration.links.show: ApiManager has no details for it");
+
+        $resolved = app(McpToolExecutor::class)->extractArguments(['path' => ['id' => $id]], (string) $details['path']);
+        $path = $resolved['path'];
+
+        $reached = null;
+        try {
+            $reached = Route::getRoutes()->match(Request::create('/api'.$path, 'GET'))->getActionName();
+        } catch (\Symfony\Component\HttpKernel\Exception\NotFoundHttpException) {
+            // premise does not hold: nothing is reached
+        }
+
+        if ($reached !== null && str_ends_with($reached, 'RecurringController@show')) {
+            $verdict = ApiCallValidator::validate('plaidIntegration.links.show', strtoupper((string) $details['method']), $path)['status'];
+            $this->assertSame('reject', $verdict, "[$order] plaidIntegration.links.show with link id '$id' ($path) reaches the recurring detail and should be 'reject', got '$verdict'");
+
+            return;
+        }
+
+        $this->assertTrue(
+            $reached === null || ! str_ends_with($reached, 'RecurringController@show'),
+            "[$order] premise recorded: GET /api$path reaches ".var_export($reached, true).', not the recurring detail'
         );
     }
 }

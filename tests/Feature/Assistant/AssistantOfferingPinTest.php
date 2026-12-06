@@ -9,7 +9,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * Exactly four Plaid operations are offered to the assistant, in both of the
+ * Exactly five Plaid operations are offered to the assistant, in both of the
  * lists it is offered from, whichever order the providers boot in.
  */
 class AssistantOfferingPinTest extends TestCase
@@ -22,6 +22,7 @@ class AssistantOfferingPinTest extends TestCase
         'plaidIntegration.links.list',
         'plaidIntegration.links.show',
         'plaidIntegration.links.refresh',
+        'plaidIntegration.recurring.list',
     ];
 
     /** @var list<string> */
@@ -36,6 +37,7 @@ class AssistantOfferingPinTest extends TestCase
         'plaidIntegration.keys.delete',
         'plaidIntegration.signIn.start',
         'plaidIntegration.logos.show',
+        'plaidIntegration.recurring.show',
     ];
 
     /** @return list<string> sorted Plaid ids in an offered list */
@@ -54,7 +56,7 @@ class AssistantOfferingPinTest extends TestCase
         return $ids;
     }
 
-    private function assertExactlyTheFour(array $ids, string $label): void
+    private function assertExactlyTheFive(array $ids, string $label): void
     {
         $expected = self::ALLOWED;
         sort($expected);
@@ -71,25 +73,25 @@ class AssistantOfferingPinTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_offered_list_holds_exactly_the_four_plaid_operations(string $order): void
+    public function the_offered_list_holds_exactly_the_five_plaid_operations(string $order): void
     {
         $this->useBootOrder($order);
 
-        $this->assertExactlyTheFour($this->plaidIds($this->offered()), "$order, offered()");
+        $this->assertExactlyTheFive($this->plaidIds($this->offered()), "$order, offered()");
     }
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_package_list_holds_exactly_the_four_plaid_operations(string $order): void
+    public function the_package_list_holds_exactly_the_five_plaid_operations(string $order): void
     {
         $this->useBootOrder($order);
 
-        $this->assertExactlyTheFour($this->plaidIds($this->offeredForPackage()), "$order, offeredForPackage()");
+        $this->assertExactlyTheFive($this->plaidIds($this->offeredForPackage()), "$order, offeredForPackage()");
     }
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function none_of_the_ten_other_operations_is_offered_in_either_list(string $order): void
+    public function none_of_the_eleven_other_operations_is_offered_in_either_list(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -104,11 +106,11 @@ class AssistantOfferingPinTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_description_still_holds_all_fourteen_plaid_operations(string $order): void
+    public function the_description_still_holds_all_sixteen_plaid_operations(string $order): void
     {
         $this->useBootOrder($order);
 
-        $this->assertCount(14, $this->plaidOperations(), "[$order] the description must keep all fourteen Plaid operations");
+        $this->assertCount(16, $this->plaidOperations(), "[$order] the description must keep all sixteen Plaid operations");
     }
 
     #[DataProvider('bootOrders')]
