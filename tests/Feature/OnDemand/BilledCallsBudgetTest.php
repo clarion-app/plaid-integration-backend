@@ -92,6 +92,8 @@ class BilledCallsBudgetTest extends TestCase
             $this->assertSame(0, $this->runRecurringCheck());
             // Spec 144: the liability command runs on its five-minute schedule too.
             $this->assertSame(0, Artisan::call('plaid:check-liabilities'));
+            // Spec 145: the investments command runs on its five-minute schedule too.
+            $this->assertSame(0, $this->runInvestmentCheck());
         }
         $this->assertSame(0, Artisan::call('plaid:tend-logos'));
         $this->workDueJobs();
@@ -169,6 +171,9 @@ class BilledCallsBudgetTest extends TestCase
         $this->assertContains('/transactions/recurring/get', $simulated, 'premise: the recurring-streams command ran and asked');
         $this->assertContains('/liabilities/get', $simulated, 'premise: the liability command ran and asked');
         $this->assertGreaterThanOrEqual(1, count(array_filter($this->syncCalls, fn ($c2) => $c2['at']->between($this->failFrom, $this->failUntil))), 'premise: a download met the transient failure');
+        // Spec 145: no link consented to investments, so the command asked for nothing.
+        $this->assertSame(0, $this->callsTo('/investments/holdings/get'), 'no /investments/holdings/get in a day');
+        $this->assertSame(0, $this->callsTo('/investments/transactions/get'), 'no /investments/transactions/get in a day');
         $this->assertSame(0, $this->callsTo('/transactions/refresh'), 'no /transactions/refresh in a day');
         $this->assertSame(0, $this->callsTo(self::BALANCE_PATH), 'no /accounts/balance/get in a day');
         $this->assertSame(0, DB::table('plaid_bank_fetches')->count() + DB::table('plaid_balance_reads')->count() + DB::table('plaid_action_memos')->count(), 'nothing of either action was ever written');
