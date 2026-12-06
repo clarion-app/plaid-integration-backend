@@ -85,6 +85,12 @@ class BankFetchRequests
             return ['refusal' => $refusal];
         }
 
+        // Memo before the fetch row (R11); a live memo refuses without a call.
+        $memo = ActionMemos::refusal((string) $item->id, BankFetchState::ACTION, $now);
+        if ($memo !== null) {
+            return ['refusal' => $memo];
+        }
+
         PlaidBankFetch::insertOrIgnore([[
             'id'            => (string) Str::uuid(),
             'plaid_item_id' => $item->id,
@@ -144,6 +150,7 @@ class BankFetchRequests
         }
 
         if ($failure === null) {
+            ActionMemos::forget((string) $item->id, BankFetchState::ACTION);
             $ladder = BankFetchState::ladder();
             $fetch->forceFill([
                 'state'         => BankFetchState::STATE_FOLLOWING_UP,
@@ -155,12 +162,22 @@ class BankFetchRequests
             return self::ACCEPTED;
         }
 
-        // Until the not-available memo and link-error branches exist, every
-        // Plaid error is a failed fetch with its catalogue sentence.
         $class = OnDemandCatalog::classify($failure, OnDemandCatalog::ACTION_BANK_FETCH);
+        $outcome = BankFetchState::OUTCOME_FAILED;
+        if ($class['kind'] === OnDemandCatalog::KIND_UNAVAILABLE) {
+            // Memo only; the link is not touched (FR-020).
+            ActionMemos::remember($item, (string) $item->user_id, BankFetchState::ACTION, $class, $failure->errorCode, $now);
+            $outcome = BankFetchState::OUTCOME_UNAVAILABLE;
+        } elseif ($class['kind'] === OnDemandCatalog::KIND_LINK) {
+            // Exactly what a download records (FR-023).
+            (new LinkErrorRecorder())->apply($state, $failure, $class['outcome']);
+            $state->save();
+            $outcome = BankFetchState::OUTCOME_LINK_ERROR;
+        }
+
         $fetch->forceFill([
             'state'           => BankFetchState::STATE_ENDED,
-            'outcome'         => BankFetchState::OUTCOME_FAILED,
+            'outcome'         => $outcome,
             'message'         => $class['message'],
             'last_error_code' => $failure->errorCode,
             'ended_at'        => $now,

@@ -71,11 +71,24 @@ class RealtimeBalanceWriter
         }
 
         if ($failure !== null) {
-            // Until the not-available memo and link-error branches exist,
-            // every Plaid error is a failed reading with its catalogue sentence.
             $class = OnDemandCatalog::classify($failure, OnDemandCatalog::ACTION_REALTIME_BALANCE);
+            $code = $failure->errorCode;
+            switch ($class['kind']) {
+                case OnDemandCatalog::KIND_UNAVAILABLE:
+                    ActionMemos::remember($itemId, (string) $reading->user_id, BalanceReadState::ACTION, $class, $code, $now);
 
-            return $this->end($reading, BalanceReadState::OUTCOME_FAILED, $class['message'], $now, $failure->errorCode);
+                    return $this->end($reading, BalanceReadState::OUTCOME_UNAVAILABLE, $class['message'], $now, $code);
+                case OnDemandCatalog::KIND_LINK:
+                    // Exactly what a download records (FR-023).
+                    (new LinkErrorRecorder())->apply($state, $failure, $class['outcome']);
+                    $state->save();
+
+                    return $this->end($reading, BalanceReadState::OUTCOME_LINK_ERROR, $class['message'], $now, $code);
+                case OnDemandCatalog::KIND_ACCOUNT_MISSING:
+                    return $this->end($reading, BalanceReadState::OUTCOME_ACCOUNT_MISSING, $class['message'], $now, $code);
+                default: // keys, temporary
+                    return $this->end($reading, BalanceReadState::OUTCOME_FAILED, $class['message'], $now, $code);
+            }
         }
 
         if ($answer === null) {
@@ -92,6 +105,7 @@ class RealtimeBalanceWriter
         $account->balance_realtime_at = $now;
         $account->balance_updated_at = $now;
         $account->save();
+        ActionMemos::forget($itemId, BalanceReadState::ACTION);
 
         return $this->end($reading, BalanceReadState::OUTCOME_OK, null, $now);
     }

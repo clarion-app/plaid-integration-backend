@@ -55,6 +55,12 @@ class RealtimeBalanceRequests
             return ['refusal' => $refusal];
         }
 
+        // Memo before the reading row (R11); a live memo refuses without a call.
+        $memo = ActionMemos::refusal((string) $item->id, BalanceReadState::ACTION, $now);
+        if ($memo !== null) {
+            return ['refusal' => $memo];
+        }
+
         PlaidBalanceRead::insertOrIgnore([[
             'id'               => (string) Str::uuid(),
             'plaid_account_id' => $account->id,
