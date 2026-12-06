@@ -259,6 +259,105 @@ class BankFetchFollowUpTest extends TestCase
         $this->assertSame(1, $this->callsTo('/transactions/refresh'));
     }
 
+    /**
+     * Reconciliation (spec 142 T094): stored timestamps keep whole seconds, so a
+     * download that started earlier in the same second as acceptance is stored
+     * with the same second as accepted_at. It still started before Plaid
+     * accepted the fetch (FR-003, R4 rule 2), so it must not end the fetch found.
+     */
+    #[Test]
+    public function a_download_that_started_earlier_in_the_same_second_as_acceptance_does_not_count(): void
+    {
+        $this->setUpFetchLink();
+        $this->scriptQuietDownloads();
+        $this->plaid->route('/transactions/refresh', PlaidResponses::transactionsRefresh());
+
+        $nested = null;
+        $this->plaid->route('/transactions/sync', function () use (&$nested) {
+            // The download started at a whole second; the owner's fetch is
+            // accepted 600 ms later, inside the same second.
+            $this->travel(600)->milliseconds();
+            $nested = $this->postFetch();
+            $this->acceptedAt = Carbon::now();
+
+            return PlaidResponses::syncPage(added: [PlaidResponses::transaction('tx-3', 'acc-1', name: 'Fixture Same Second')], nextCursor: 'cursor-same-second');
+        });
+        $this->requestSync($this->itemId);
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+
+        $this->assertNotNull($nested, 'premise: the callback sent the request');
+        $this->assertSame(202, $nested->status(), 'premise: Plaid accepted the fetch while the download ran');
+        $this->assertContains('Fixture Same Second', $this->transactionNames(), 'premise: the running download changed a row');
+        $this->assertSame(
+            $this->acceptedAt->copy()->startOfSecond()->toIso8601ZuluString(),
+            Carbon::parse($this->syncState()->getRawOriginal('transactions_changed_at'))->toIso8601ZuluString(),
+            'premise: the download is dated with the same stored second as the acceptance'
+        );
+
+        $this->sweepAt(0.5);
+
+        $this->assertSame('following_up', $this->fetchRow()->state, 'a download that started before acceptance never ends the fetch found, even within the same second');
+        $this->assertNull($this->fetchRow()->outcome);
+    }
+
+    /**
+     * Reconciliation (spec 142 T094): SyncPlaidItemJob is ShouldBeUnique. When
+     * its cache-held unique lock is still held as a check is requested (a
+     * download that has stamped its finish but whose worker has not yet
+     * released the lock, or a lock left by a rolled-back dispatch), the
+     * dispatcher stamps the request and Laravel silently drops the job. The
+     * fetch must still end within its window, with no billed call and no
+     * download, and never show in progress past accepted_at + 20 minutes.
+     */
+    #[Test]
+    public function a_check_whose_job_is_swallowed_by_a_held_unique_lock_still_ends_the_fetch_within_its_window(): void
+    {
+        $this->setUpFetchLink();
+        $this->scriptQuietDownloads();
+        $this->acceptFetch();
+        $syncsBefore = $this->callsTo('/transactions/sync');
+
+        $held = \Illuminate\Support\Facades\Cache::lock(
+            \Illuminate\Bus\UniqueLock::getKey(new SyncPlaidItemJob($this->itemId)),
+            (int) config('plaid-integration.lock_seconds')
+        );
+        $this->assertTrue($held->get(), 'premise: the unique lock is taken');
+
+        try {
+            $this->assertSame(0, $this->sweepAt(1), 'the first check is requested but its job is dropped');
+            $this->assertNotNull($this->fetchRow()->check_requested_at, 'premise: the check was counted');
+            $this->assertSame(1, (int) $this->fetchRow()->checks_used);
+
+            for ($minute = 2; $minute <= 25; $minute++) {
+                $this->sweepAt($minute);
+                $view = $this->bankFetchJson();
+                if ($view['state'] === 'in_progress') {
+                    $this->assertLessThanOrEqual(
+                        $this->acceptedAt->copy()->addMinutes(20)->getTimestamp(),
+                        Carbon::parse($view['in_progress_until'])->getTimestamp(),
+                        "minute {$minute}: never in progress past the window and its margin"
+                    );
+                    $this->assertLessThan(20, $minute, "minute {$minute}: no longer in progress after the window and its margin");
+                }
+            }
+        } finally {
+            $held->forceRelease();
+        }
+
+        $row = $this->fetchRow();
+        $this->assertSame('ended', $row->state);
+        $this->assertSame('no_result', $row->outcome, 'ends without a confirmed result');
+        $this->assertSame(
+            $this->acceptedAt->copy()->addMinutes(20)->toIso8601ZuluString(),
+            Carbon::parse($row->ended_at)->toIso8601ZuluString(),
+            'stored by the first sweep at the deadline'
+        );
+        $this->assertSame(0, $this->queuedDownloads(), 'nothing was queued');
+        $this->assertSame($syncsBefore, $this->callsTo('/transactions/sync'), 'no download ran');
+        $this->assertSame(1, $this->callsTo('/transactions/refresh'), 'one billed call, never repeated');
+    }
+
     #[Test]
     public function a_running_download_that_started_before_acceptance_satisfies_the_check_timing_but_not_found(): void
     {

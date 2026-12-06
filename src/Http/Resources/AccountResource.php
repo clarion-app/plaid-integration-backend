@@ -3,6 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Http\Resources;
 
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Sync\BalanceReadState;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -52,15 +53,17 @@ class AccountResource extends JsonResource
      */
     public static function fresh(PlaidAccount $account): PlaidAccount
     {
+        // The link is loaded even when a finished removal soft-deleted it, so
+        // a reading that ends after the removal is still shown (stopped).
         return PlaidAccount::withTrashed()
-            ->with(['item.syncState', 'item.actionMemos', 'balanceRead'])
+            ->with(['item' => fn ($query) => $query->withTrashed(), 'item.syncState', 'item.actionMemos', 'balanceRead'])
             ->find($account->id) ?? $account;
     }
 
     /** @return array<string, mixed> */
     private function realtimeBalance(PlaidAccount $account): array
     {
-        $item = $account->item;
+        $item = $account->item ?? PlaidItem::withTrashed()->findOrFail($account->plaid_item_id);
         $reading = $account->relationLoaded('balanceRead') ? $account->balanceRead : $account->balanceRead()->first();
         $memos = $item->relationLoaded('actionMemos') ? $item->actionMemos : $item->actionMemos()->get();
 

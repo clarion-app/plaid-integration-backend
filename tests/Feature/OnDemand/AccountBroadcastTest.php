@@ -3,11 +3,13 @@
 namespace Tests\Feature\OnDemand;
 
 use ClarionApp\PlaidIntegration\Events\PlaidAccountChanged;
+use ClarionApp\PlaidIntegration\Events\PlaidItemStatusChanged;
 use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\FetchesFromBank;
 use Tests\Feature\Concerns\LinksInstitutions;
 use Tests\Feature\Concerns\ReadsRealtimeBalance;
+use Tests\Support\Fixtures\PlaidResponses;
 use Tests\TestCase;
 
 /**
@@ -59,6 +61,55 @@ class AccountBroadcastTest extends TestCase
         }
         $this->assertStringNotContainsString(self::DOWN, json_encode($logged), 'not the exception message');
         $this->assertStringNotContainsString(self::SENTINEL_ACCESS_TOKEN, json_encode($logged));
+    }
+
+    /**
+     * Reconciliation (spec 142 T094; research R5 step 4, API §Broadcasts): a
+     * reading whose answer needs the owner changes the LINK's state, so open
+     * screens must hear about the link through PlaidItemStatusChanged, as they
+     * do when a download or a fetch meets the same answer.
+     */
+    #[Test]
+    public function a_reading_that_leaves_the_link_needing_the_owner_announces_the_link(): void
+    {
+        $this->setUpBalanceLink();
+        $recorder = $this->recordBroadcasts();
+        $this->plaid->route(self::BALANCE_PATH, PlaidResponses::error('ITEM_ERROR', 'ITEM_LOGIN_REQUIRED'));
+        $this->requestReading('acc-2');
+        $this->travel(5)->seconds();
+        $before = count($recorder->payloadsFor(PlaidItemStatusChanged::class));
+
+        $this->runReadingJob();
+
+        $this->assertSame('link_error', $this->readingRow()->outcome, 'premise: the reading met a link error');
+        $this->assertSame('needs_attention', $this->itemJson()['status'], 'premise: the link needs the owner');
+        $after = array_slice($recorder->payloadsFor(PlaidItemStatusChanged::class), $before);
+        $this->assertNotSame([], $after, 'the link\'s new state is broadcast');
+        $last = end($after);
+        $this->assertSame($this->itemId, $last['id']);
+        $this->assertSame('needs_attention', $last['status']);
+        $this->assertSame('ITEM_LOGIN_REQUIRED', $last['attention_reason']);
+        foreach ($recorder->broadcasts as $event) {
+            if ($event['event'] === PlaidItemStatusChanged::class) {
+                $this->assertSame(['private-User.'.$this->user->id], $event['channels']);
+            }
+        }
+    }
+
+    #[Test]
+    public function a_reading_that_succeeds_or_fails_without_touching_the_link_does_not_announce_the_link(): void
+    {
+        $this->setUpBalanceLink();
+        $recorder = $this->recordBroadcasts();
+        $this->plaid->route(self::BALANCE_PATH, PlaidResponses::error('INSTITUTION_ERROR', 'INSTITUTION_NOT_RESPONDING'));
+        $this->requestReading('acc-2');
+        $this->travel(5)->seconds();
+        $before = count($recorder->payloadsFor(PlaidItemStatusChanged::class));
+
+        $this->runReadingJob();
+
+        $this->assertSame('failed', $this->readingRow()->outcome, 'premise: a temporary failure');
+        $this->assertSame($before, count($recorder->payloadsFor(PlaidItemStatusChanged::class)), 'the link did not change, so it is not announced');
     }
 
     #[Test]

@@ -200,6 +200,57 @@ class OnDemandRemovalTest extends TestCase
         $this->assertNoBalanceInAccountBroadcasts($recorder);
     }
 
+    /**
+     * Reconciliation (spec 142 T094): with readings on their own queue
+     * (PLAID_BALANCE_QUEUE, quickstart P8) the removal can finish before the
+     * queued reading runs. The link is then soft-deleted with its accounts. The
+     * reading still ends `stopped` with no call, its end is still announced
+     * (the Account resource must not need a live link), nothing is logged as a
+     * failed broadcast, and asking again is refused as account_unavailable.
+     */
+    #[Test]
+    public function a_reading_that_runs_after_the_removal_finished_ends_stopped_and_is_still_announced(): void
+    {
+        config(['plaid-integration.balance_queue' => 'plaid-balance']);
+        $this->setUpBalanceLink();
+        $recorder = $this->recordBroadcasts();
+        $logged = [];
+        \Illuminate\Support\Facades\Log::listen(function ($message) use (&$logged) {
+            $logged[] = $message->message;
+        });
+        $this->scriptReading('acc-2', 400.5, 599.5);
+        $this->requestReading('acc-2');
+
+        $this->deleteLink(keepData: false)->assertStatus(202);
+        $this->runRemoval();
+        $this->assertNotNull(DB::table('plaid_items')->where('id', $this->itemId)->value('deleted_at'), 'premise: the removal finished first');
+        $eventsBefore = count($this->accountEvents($recorder));
+
+        $this->travel(5)->seconds();
+        \Illuminate\Support\Facades\Artisan::call('queue:work', [
+            'connection' => 'database', '--once' => true, '--sleep' => 0, '--queue' => 'plaid-balance',
+        ]);
+        $this->assertNoFailedJobs();
+
+        $this->assertSame(0, DB::table('jobs')->count(), 'premise: the reading job ran');
+        $this->assertSame(0, $this->balanceCalls(), 'no call for a removed link');
+        $this->assertSame('stopped', $this->readingRow()->outcome);
+        $this->assertSame([], array_values(array_filter($logged, fn ($m) => str_contains((string) $m, 'broadcast failed'))), 'no broadcast failed');
+        $ended = array_slice($this->accountEvents($recorder), $eventsBefore);
+        $this->assertNotSame([], $ended, 'the stopped reading is announced');
+        $last = end($ended);
+        $this->assertSame($this->accountId('acc-2'), $last['id']);
+        $this->assertSame('ended', $last['realtime_balance']['state']);
+        $this->assertSame('stopped', $last['realtime_balance']['outcome']);
+        $this->assertFalse($last['realtime_balance']['offered']);
+        $this->assertSame('cached', $last['balance_source']);
+
+        $this->travel(10)->minutes();
+        $this->postBalance('acc-2')->assertStatus(409)->assertJsonPath('error', 'account_unavailable');
+        $this->assertSame(0, DB::table('jobs')->count(), 'nothing queued');
+        $this->assertSame(0, $this->balanceCalls());
+    }
+
     /** No PlaidAccountChanged after the removal carries a reading or its figures. */
     private function assertNoBalanceInAccountBroadcasts(\Tests\Support\RecordingBroadcaster $recorder): void
     {

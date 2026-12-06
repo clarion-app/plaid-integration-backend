@@ -24,7 +24,8 @@ use Throwable;
  * the fetch row (R11). The first rule that ends the fetch applies:
  *
  *  1. the link is no longer eligible: stopped;
- *  2. a download that started at or after acceptance changed a row: found;
+ *  2. a download that started after acceptance (in a later second) changed a
+ *     row: found;
  *  3. an outstanding check whose download has finished: nothing_new after the
  *     last check, otherwise the next check is timed from acceptance (and may
  *     be requested in this same run, rule 4);
@@ -83,8 +84,12 @@ class BankFetchFollowUp
             return $this->end($fetch, BankFetchState::OUTCOME_STOPPED, $now);
         }
 
-        // Rule 2: only a download that started at or after acceptance counts.
-        if ($sync->transactions_changed_at !== null && $sync->transactions_changed_at->greaterThanOrEqualTo($fetch->accepted_at)) {
+        // Rule 2: only a download that started after acceptance counts. Both
+        // stamps keep whole seconds, so a download that started earlier in the
+        // same second as acceptance carries the same stored second; it started
+        // before Plaid accepted the fetch, so only a later second counts. A
+        // check is never requested within a minute of acceptance.
+        if ($sync->transactions_changed_at !== null && $sync->transactions_changed_at->getTimestamp() > $fetch->accepted_at->getTimestamp()) {
             return $this->end($fetch, BankFetchState::OUTCOME_FOUND, $now);
         }
 

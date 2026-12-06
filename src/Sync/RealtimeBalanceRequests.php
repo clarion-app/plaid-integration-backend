@@ -44,7 +44,9 @@ class RealtimeBalanceRequests
     private function claim(PlaidAccount $account, Carbon $now): array
     {
         $state = PlaidItemSyncState::where('plaid_item_id', $account->plaid_item_id)->lockForUpdate()->first();
-        $item = PlaidItem::findOrFail($account->plaid_item_id);
+        // A finished removal soft-deletes the link with its accounts: the
+        // account is then refused as unavailable, not answered 404.
+        $item = PlaidItem::withTrashed()->findOrFail($account->plaid_item_id);
         $fresh = PlaidAccount::withTrashed()->find($account->id);
         $hasSecret = PlaidItemSecret::where('plaid_item_id', $item->id)->exists();
 

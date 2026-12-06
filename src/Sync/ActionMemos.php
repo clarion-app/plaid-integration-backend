@@ -6,6 +6,7 @@ use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
 use ClarionApp\PlaidIntegration\Models\PlaidActionMemo;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 
 /**
  * The "not available" memo of an on-demand action (spec 142 R8): one row per
@@ -26,19 +27,34 @@ final class ActionMemos
         return ['error' => 'unavailable', 'message' => $memo->message, 'retry_at' => ItemResource::iso($memo->retry_at)];
     }
 
+    /**
+     * Upsert the memo. The row is inserted first (INSERT IGNORE on the unique
+     * (plaid_item_id, action)) and only then locked: locking a memo that does
+     * not exist yet takes a gap lock in the index, and two links recording a
+     * memo into the same gap would then deadlock on their inserts on InnoDB.
+     */
     public static function remember(PlaidItem|string $item, string $userId, string $action, array $class, ?string $code, Carbon $now): void
     {
         $itemId = $item instanceof PlaidItem ? $item->id : $item;
-        $memo = PlaidActionMemo::where('plaid_item_id', $itemId)->where('action', $action)->lockForUpdate()->first()
-            ?? new PlaidActionMemo(['plaid_item_id' => $itemId, 'action' => $action]);
-        $memo->forceFill([
+        $values = [
             'user_id'         => $userId,
             'kind'            => $class['reason'],
-            'message'         => $class['message'],
+            'message'         => mb_substr((string) $class['message'], 0, 255),
             'answered_at'     => $now,
             'retry_at'        => $now->copy()->addHours((int) config('plaid-integration.on_demand_unavailable_hours', 24)),
-            'last_error_code' => $code,
-        ])->save();
+            'last_error_code' => $code === null ? null : mb_substr($code, 0, 64),
+        ];
+
+        PlaidActionMemo::insertOrIgnore([[
+            'id'            => (string) Str::uuid(),
+            'plaid_item_id' => $itemId,
+            'action'        => $action,
+            'created_at'    => $now,
+            'updated_at'    => $now,
+        ] + $values]);
+
+        $memo = PlaidActionMemo::where('plaid_item_id', $itemId)->where('action', $action)->lockForUpdate()->firstOrFail();
+        $memo->forceFill($values)->save();
     }
 
     public static function forget(string $itemId, string $action): void

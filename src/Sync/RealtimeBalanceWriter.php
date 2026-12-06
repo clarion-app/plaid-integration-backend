@@ -4,6 +4,7 @@ namespace ClarionApp\PlaidIntegration\Sync;
 
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidBalanceRead;
+use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
@@ -44,6 +45,15 @@ class RealtimeBalanceWriter
             $account = PlaidAccount::withTrashed()->find($accountId);
             if ($account !== null) {
                 AccountBroadcast::send($account);
+            }
+        }
+
+        // A link error changed the link itself (R5 step 4, API §Broadcasts):
+        // open screens hear it as they do from a download or a fetch.
+        if ($result === BalanceReadState::OUTCOME_LINK_ERROR) {
+            $item = PlaidItem::find($itemId);
+            if ($item !== null) {
+                ItemStatusBroadcast::send($item);
             }
         }
 
