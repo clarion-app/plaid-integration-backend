@@ -162,6 +162,39 @@ trait ChecksInvestments
     }
 
     /**
+     * Plaid's side of the paging, from the scripted transport: answer every
+     * /investments/transactions/get with the entries $entries() returns at
+     * that moment, those whose date is inside the request's start_date and
+     * end_date (an unreadable date is always inside), sliced by `options.offset`
+     * and `options.count`, with the matching total. $securities returns the
+     * answer's `securities` list; $onRequest sees each request body first.
+     *
+     * @param \Closure(): list<array> $entries investmentTransaction() results
+     */
+    protected function answerInvestmentEntries(ScriptedPlaidTransport $plaid, \Closure $entries, ?\Closure $securities = null, ?\Closure $onRequest = null): void
+    {
+        $this->answerInvestmentTransactions($plaid, function (array $body) use ($entries, $securities, $onRequest) {
+            if ($onRequest !== null) {
+                $onRequest($body);
+            }
+            $matching = array_values(array_filter(
+                $entries(),
+                fn (array $e) => !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $e['date'])
+                    || ((string) $e['date'] >= (string) $body['start_date'] && (string) $e['date'] <= (string) $body['end_date'])
+            ));
+            $offset = (int) ($body['options']['offset'] ?? 0);
+            $count = (int) ($body['options']['count'] ?? 100);
+
+            return PlaidResponses::investmentTransactions(
+                array_slice($matching, $offset, $count),
+                count($matching),
+                array_slice($this->holdingsAccounts(), 0, 2),
+                $securities !== null ? $securities() : [PlaidResponses::investmentSecurity('sec-fund'), PlaidResponses::investmentSecurity('sec-cash', ['name' => 'U S Dollar', 'ticker_symbol' => 'CUR:USD', 'type' => 'cash'])],
+            );
+        });
+    }
+
+    /**
      * The bodies of the investment requests sent so far, in order, from the
      * transport or from the stand-in's log. A path narrows them to one call.
      *
