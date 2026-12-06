@@ -7,6 +7,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Models\PlaidRecurringStream;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
@@ -50,7 +51,7 @@ use Throwable;
  * Finish (one transaction, under lockForUpdate on the sync-state row): the
  * secret is force-deleted, disconnected_at is set (bridged), and the stored
  * status becomes `disconnected`. With keep_data = false the link, its
- * accounts and its transactions are then soft-deleted through the models, so
+ * accounts, its transactions and its recurring streams are then soft-deleted through the models, so
  * the bridge publishes each delete.
  */
 class RemovePlaidItemJob implements ShouldQueue, ShouldBeUnique
@@ -209,6 +210,9 @@ class RemovePlaidItemJob implements ShouldQueue, ShouldBeUnique
                 }
                 foreach (PlaidAccount::where('plaid_item_id', $item->id)->get() as $account) {
                     $account->delete();
+                }
+                foreach (PlaidRecurringStream::where('plaid_item_id', $item->id)->get() as $stream) {
+                    $stream->delete();
                 }
                 $item->delete();
             }
