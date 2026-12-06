@@ -58,6 +58,7 @@ class InvestmentPrivacyTest extends TestCase
                 [PlaidResponses::investmentSecurity('sec-shared', ['name' => $this->names[$key], 'ticker_symbol' => 'SHRD'])],
             );
         });
+        $this->answerInvestmentEntries($this->plaid, fn () => []);
         $this->runInvestmentCheck();
         $this->assertCount(2, $this->investmentRequests($this->plaid, self::HOLDINGS_PATH), 'premise: both links were asked');
     }

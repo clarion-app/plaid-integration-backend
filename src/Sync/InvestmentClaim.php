@@ -16,7 +16,7 @@ use LogicException;
 final class InvestmentClaim
 {
     /**
-     * @param array{start: ?string, end: ?string, offset: int} $window the transactions window; empty until the transactions read exists
+     * @param array{start: ?string, end: ?string, offset: int} $window the transactions window
      */
     public function __construct(
         public readonly string $attemptId,

@@ -233,7 +233,8 @@ class InvestmentCallsBudgetTest extends TestCase
     #[Test]
     public function a_run_asks_at_most_the_configured_number_of_links_and_the_others_wait_for_the_next_run(): void
     {
-        config(['plaid-integration.investments_calls_per_run' => 2]);
+        // A link costs one holdings call and one transactions page (nothing to read): four calls are two links.
+        config(['plaid-integration.investments_calls_per_run' => 4]);
         $ids = [];
         foreach (['r1', 'r2', 'r3'] as $key) {
             $ids[] = $this->linkInvestmentsLink($this->user, $this->plaid, $key);
@@ -241,13 +242,18 @@ class InvestmentCallsBudgetTest extends TestCase
         }
         $this->recordInvestmentConsent($ids);
         $this->answerBrokerageOfEachLink($this->plaid);
+        $this->answerInvestmentEntries($this->plaid, fn () => []);
 
         $this->runInvestmentCheck();
         $this->assertSame([$this->accessTokenFor('r1'), $this->accessTokenFor('r2')], $this->investmentRequestTokens($this->plaid), 'two requests in one run, oldest link first');
 
         $this->runInvestmentCheck();
         $this->assertSame([$this->accessTokenFor('r1'), $this->accessTokenFor('r2'), $this->accessTokenFor('r3')], $this->investmentRequestTokens($this->plaid), 'the third on the next run; the two are not asked again');
-        $this->assertSame([], $this->investmentRequests($this->plaid, self::INVESTMENT_TRANSACTIONS_PATH));
+        $this->assertSame(
+            [$this->accessTokenFor('r1'), $this->accessTokenFor('r2'), $this->accessTokenFor('r3')],
+            $this->investmentRequestTokens($this->plaid, self::INVESTMENT_TRANSACTIONS_PATH),
+            'one transactions page for each link asked, none for a link that was not',
+        );
     }
 
     #[Test]

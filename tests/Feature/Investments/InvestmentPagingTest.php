@@ -346,10 +346,19 @@ class InvestmentPagingTest extends TestCase
         $this->assertSame(1, (int) $row['incomplete_reads']);
         $this->assertNotEmpty($this->storedIds(), 'the rows of both pages were written');
 
+        // The stand-in repeats the first entry of every page the first time that
+        // page is served, and page three was not served by the first check: the
+        // second check meets a repeat there, ends shifted again, and the third
+        // is clean.
+        $this->later(61);
+        $this->runInvestmentCheck();
+        $this->assertSame([0, 500, 0, 500, 1000], $this->offsets(), 'the second check met the repeat on page three');
+        $this->assertSame(2, (int) $this->checkRow($itemId)['incomplete_reads']);
+
         $this->later(61);
         $this->runInvestmentCheck();
 
-        $this->assertStored($this->ids(1, 1234), 'the next check completed with every id once');
+        $this->assertStored($this->ids(1, 1234), 'the next clean check completed with every id once');
         $this->assertSame(self::TODAY, $this->dateOf($this->checkRow($itemId)['complete_through']));
     }
 

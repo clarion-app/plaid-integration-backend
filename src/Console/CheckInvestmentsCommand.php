@@ -4,6 +4,7 @@ namespace ClarionApp\PlaidIntegration\Console;
 
 use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentCheck;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
@@ -18,14 +19,16 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Asks Plaid for each eligible link's investment holdings, a few at a time.
+ * Asks Plaid for each eligible link's investment holdings and investment
+ * transactions, a few links at a time.
  *
  * A candidate is claimed first, in a short transaction that also moves its
  * interval gate and its daily window forward, then Plaid is called OUTSIDE
  * any transaction, then the answer is recorded in a second one. Two
  * overlapping runs therefore never call twice for one link, and a failing
  * link is retried at the normal cadence, never in a storm. This command is
- * the only caller of PlaidClient::getInvestmentHoldings(). It queues nothing
+ * the only caller of PlaidClient::getInvestmentHoldings() and
+ * getInvestmentTransactions(). It queues nothing
  * and never calls SyncDispatcher: downloads, Refresh, liability checks and
  * the screens never cause an investment request.
  *
@@ -70,7 +73,7 @@ class CheckInvestmentsCommand extends Command
                 if ($claim === null) {
                     continue;
                 }
-                $this->requestAndRecord($factory, $writer, $id, $claim);
+                $this->requestAndRecord($factory, $writer, $id, $claim, $cap);
             } catch (Throwable $e) {
                 Log::warning('plaid-integration: investment check of item '.$id.' failed: '.get_class($e));
             }
@@ -92,6 +95,7 @@ class CheckInvestmentsCommand extends Command
         $gate = $at->copy()->subSeconds(InvestmentCheckClaims::intervalSeconds());
         $daily = $at->copy()->subSeconds(InvestmentCheckClaims::dailySeconds());
         $dead = $at->copy()->subSeconds(InvestmentCheckClaims::inProgressBound());
+        $retry = InvestmentCheckClaims::RETRY_OUTCOMES;
 
         return DB::table('plaid_items as i')
             ->join('plaid_item_sync_states as s', 's.plaid_item_id', '=', 'i.id')
@@ -127,14 +131,22 @@ class CheckInvestmentsCommand extends Command
                 ->orWhere('m.retry_at', '<=', $at)
                 ->orWhere(fn ($b) => $b->whereNotNull('g.confirmed_at')
                     ->whereColumn('m.answered_at', '<', 'g.confirmed_at')))
-            // Not busy: no check in progress, or one that has not moved within its bound.
+            // Not busy: no check in progress, or one that has not moved within its
+            // bound, measured from its last progress as the claim does.
             ->where(fn ($q) => $q->whereNull('c.id')
                 ->orWhere('c.state', '<>', 'requesting')
-                ->orWhere(fn ($b) => $b->whereNull('c.progress_at')->orWhere('c.progress_at', '<=', $dead)))
+                ->orWhere(fn ($b) => $b->whereNull('c.progress_at')->whereNull('c.requested_at'))
+                ->orWhereRaw('COALESCE(c.progress_at, c.requested_at) <= ?', [$dead]))
             // The interval gate: never requested, or more than the interval ago.
             ->where(fn ($q) => $q->whereNull('c.requested_at')->orWhere('c.requested_at', '<', $gate))
-            // Owed: never completed (a), or the routine check after the daily period (d).
-            ->where(fn ($q) => $q->whereNull('c.completed_at')->orWhere('c.completed_at', '<=', $daily))
+            // Owed: never completed (a), a read that failed or left a window to resume (c),
+            // or the routine check after the daily period (d). An accepted incomplete read
+            // with nothing left to resume owes no retry.
+            ->where(fn ($q) => $q->whereNull('c.completed_at')
+                ->orWhere('c.completed_at', '<=', $daily)
+                ->orWhere(fn ($b) => $b
+                    ->where(fn ($open) => $open->whereNull('c.gap_noted_at')->orWhereNotNull('c.window_start'))
+                    ->where(fn ($owes) => $owes->whereIn('c.outcome', $retry)->orWhereNotNull('c.window_start'))))
             ->orderByRaw('CASE WHEN c.requested_at IS NULL THEN 0 ELSE 1 END')
             ->orderBy('c.requested_at')
             ->orderBy('i.created_at')
@@ -144,8 +156,12 @@ class CheckInvestmentsCommand extends Command
             ->all();
     }
 
-    /** The Plaid call, counted and outside any transaction, then the record. */
-    private function requestAndRecord(PlaidClientFactory $factory, InvestmentWriter $writer, string $itemId, InvestmentClaim $claim): void
+    /**
+     * The holdings call, counted and outside any transaction, then its
+     * record; unless that ends the check, the pages of the transactions
+     * window, one call and one record each, then the finish.
+     */
+    private function requestAndRecord(PlaidClientFactory $factory, InvestmentWriter $writer, string $itemId, InvestmentClaim $claim, int $cap): void
     {
         $answer = null;
         $error = null;
@@ -161,7 +177,59 @@ class CheckInvestmentsCommand extends Command
             Log::warning('plaid-integration: investment check of item '.$itemId.' failed: '.get_class($e));
         }
 
-        $writer->recordHoldings($itemId, $claim->attemptId, $answer, $error, Carbon::now());
+        $holdings = $writer->recordHoldings($itemId, $claim->attemptId, $answer, $error, Carbon::now());
+        if (!$holdings->proceed) {
+            return;
+        }
+
+        $this->readPages($factory, $writer, $itemId, $claim, $cap);
+    }
+
+    /** The page loop: ends complete, accepted, shifted, failed, stopped or capped. */
+    private function readPages(PlaidClientFactory $factory, InvestmentWriter $writer, string $itemId, InvestmentClaim $claim, int $cap): void
+    {
+        $maxPages = max(1, (int) config('plaid-integration.investments_pages_per_check', 20));
+        $start = (string) $claim->window['start'];
+        $end = (string) $claim->window['end'];
+        $offset = (int) $claim->window['offset'];
+        $read = [];
+        $pages = 0;
+
+        while (true) {
+            if ($pages >= $maxPages || $this->calls >= $cap || Carbon::now()->gte($this->deadline)) {
+                $writer->finishRead($itemId, $claim->attemptId, 'capped', Carbon::now());
+
+                return;
+            }
+
+            $answer = null;
+            $error = null;
+            $this->calls++;
+            $pages++;
+            try {
+                $answer = $factory->forInvestmentTransactions($claim->credential)
+                    ->getInvestmentTransactions($claim->accessToken(), $start, $end, $offset);
+            } catch (PlaidError $e) {
+                $error = $e;
+                Log::warning('plaid-integration: investment check of item '.$itemId.' failed: '.$e->errorCode);
+            } catch (Throwable $e) {
+                $error = new PlaidError(errorCode: PlaidError::CODE_UNKNOWN);
+                Log::warning('plaid-integration: investment check of item '.$itemId.' failed: '.get_class($e));
+            }
+
+            $result = $writer->recordPage($itemId, $claim->attemptId, $pages === 1, $read, $answer, $error, Carbon::now());
+            if ($result->stop) {
+                return;
+            }
+            if ($result->finish !== null) {
+                $writer->finishRead($itemId, $claim->attemptId, $result->finish, Carbon::now());
+
+                return;
+            }
+
+            array_push($read, ...$result->ids);
+            $offset = (int) PlaidInvestmentCheck::where('plaid_item_id', $itemId)->value('next_offset');
+        }
     }
 
     private function credential(string $userId): ?PlaidCredential

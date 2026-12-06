@@ -83,6 +83,7 @@ class InvestmentCoverageTest extends TestCase
     {
         $this->server = $this->startPlaidStandIn();
         $this->server->scriptFor(self::HOLDINGS_PATH, ['mode' => 'investment_holdings', 'other_type_holdings' => true]);
+        $this->server->scriptFor(self::INVESTMENT_TRANSACTIONS_PATH, ['mode' => 'investment_transactions', 'total' => 0]);
         // The downloads that run while the stand-in is bound keep the history complete and list the open accounts only.
         $this->server->scriptFor('/transactions/sync', ['mode' => 'ok_json', 'body' => PlaidResponses::syncPage(nextCursor: 'cursor-cov-2', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')['body']]);
         $this->server->scriptFor('/accounts/get', ['mode' => 'ok_json', 'body' => PlaidResponses::accountsGet($this->accountList(false))['body']]);
@@ -105,7 +106,9 @@ class InvestmentCoverageTest extends TestCase
 
         $requests = $this->investmentRequests($this->server, self::HOLDINGS_PATH);
         $this->assertCount(1, $requests, 'premise: one request');
-        $answer = json_decode((string) $this->server->lastResponseBody(), true);
+        $holdingsAnswers = array_values(array_filter($this->server->requests(), fn (array $r) => $r['path'] === self::HOLDINGS_PATH));
+        $this->assertNotEmpty($holdingsAnswers, 'premise: the stand-in answered the holdings request');
+        $answer = json_decode((string) end($holdingsAnswers)['response'], true);
         $this->assertContains('acc-checking', array_column($answer['accounts'], 'account_id'), 'premise: Plaid\'s answer names the checking account');
         $this->assertContains('acc-closed', array_column($answer['accounts'], 'account_id'), 'premise: and the closed one');
         $this->assertContains('acc-closed', array_column($answer['holdings'], 'account_id'), 'premise: with holdings for it');

@@ -60,6 +60,7 @@ class InvestmentJourneyTest extends TestCase
         $itemId = $this->linkWithInvestmentAccounts($this->owner, $this->plaid);
         $this->grantInvestmentsByHealthCheck($this->plaid);
         $this->answerHoldings($this->plaid, $this->fullHoldingsAnswer());
+        $this->answerInvestmentEntries($this->plaid, fn () => []);
 
         return $itemId;
     }
@@ -75,6 +76,7 @@ class InvestmentJourneyTest extends TestCase
         $itemId = $this->linkWithInvestmentAccounts($this->owner, $this->plaid, historyComplete: false);
         $this->grantInvestmentsByHealthCheck($this->plaid);
         $this->answerHoldings($this->plaid, $this->fullHoldingsAnswer());
+        $this->answerInvestmentEntries($this->plaid, fn () => []);
         $this->assertSame('investments,transactions', DB::table('plaid_items')->where('id', $itemId)->value('consented_products'), 'premise: the record names the product');
 
         $this->runInvestmentCheck();
@@ -88,7 +90,7 @@ class InvestmentJourneyTest extends TestCase
         $this->runInvestmentCheck();
 
         $this->assertCount(1, $this->holdingsRequests(), 'exactly one holdings request once the history completed');
-        $this->assertSame([], $this->investmentRequests($this->plaid, self::INVESTMENT_TRANSACTIONS_PATH), 'and no investment transactions request in this phase');
+        $this->assertCount(1, $this->investmentRequests($this->plaid, self::INVESTMENT_TRANSACTIONS_PATH), 'and one page of investment transactions, the window being empty');
         $this->assertSame([], $this->plaid->unscriptedCalls());
     }
 
@@ -107,7 +109,7 @@ class InvestmentJourneyTest extends TestCase
         foreach ($snapshot['receipts'] as $receipt) {
             $this->assertNotNull($receipt['holdings_received_at'], 'every receipt carries the time the holdings were read');
             $this->assertSame(Carbon::now()->toDateTimeString(), Carbon::parse($receipt['holdings_received_at'])->toDateTimeString());
-            $this->assertNull($receipt['transactions_received_at'], 'and no transaction time yet');
+            $this->assertSame(Carbon::now()->toDateTimeString(), Carbon::parse((string) $receipt['transactions_received_at'])->toDateTimeString(), 'and, the empty window having been read completely, the transaction time');
         }
 
         $columns = Schema::getColumnListing('plaid_investment_accounts');
@@ -147,7 +149,7 @@ class InvestmentJourneyTest extends TestCase
         $this->assertNull($brokerage['available_balance']);
         $this->assertSame(['USD', true], [$brokerage['currency_code'], $brokerage['currency_is_official']]);
         $this->assertSame($now, $brokerage['holdings_received_at'], 'the receipt time');
-        $this->assertNull($brokerage['transactions_received_at']);
+        $this->assertSame($now, $brokerage['transactions_received_at'], 'the empty window was read completely');
         $this->assertFalse($brokerage['holdings_truncated']);
         $this->assertFalse($brokerage['link_removed']);
 
@@ -225,7 +227,7 @@ class InvestmentJourneyTest extends TestCase
         $this->assertSame('current', $block['state'], 'after the check the link is current');
         $this->assertSame($now, $block['holdings_received_at']);
         $this->assertSame($now, $block['checked_at']);
-        $this->assertNull($block['transactions_received_at']);
+        $this->assertSame($now, $block['transactions_received_at'], 'the empty window was read completely');
         $this->assertNull($block['failed_part']);
 
         $this->assertArrayHasKey('item_id', $entry);

@@ -103,6 +103,8 @@ class InvestmentCrossLinkLockTest extends RealDatabaseTestCase
         $plaid = ScriptedPlaidTransport::make();
         $plaid->bind($this->app);
         $plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
+        // Nothing to read in the transactions window: each check ends after one empty page.
+        $plaid->routeAlways('/investments/transactions/get', fn () => PlaidResponses::investmentTransactions([], 0, [], []));
         $plaid->routeAlways('/investments/holdings/get', function (RequestInterface $request) use ($dir, $log, $shared) {
             $key = $this->keyOfRequest($request);
             self::logLine($log, 'holdings|'.$key);

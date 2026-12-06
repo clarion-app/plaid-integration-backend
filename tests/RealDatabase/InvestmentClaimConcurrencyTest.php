@@ -129,6 +129,8 @@ class InvestmentClaimConcurrencyTest extends RealDatabaseTestCase
                 PlaidResponses::account('acc-'.$key.'-checking', name: 'Fixture checking', mask: '0000'),
             ], 'item-'.$key);
         });
+        // Nothing to read in the transactions window: each check ends after one empty page.
+        $plaid->routeAlways('/investments/transactions/get', fn () => PlaidResponses::investmentTransactions([], 0, [], []));
         $plaid->routeAlways('/investments/holdings/get', function (RequestInterface $request) use ($keyOf, $log) {
             $key = $keyOf($request);
             self::logLine($log, 'holdings|'.$key);

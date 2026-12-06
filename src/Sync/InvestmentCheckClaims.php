@@ -35,6 +35,9 @@ final class InvestmentCheckClaims
 
     private const PRODUCT = 'investments';
 
+    /** Outcomes that owe another check on the next allowed claim. */
+    public const RETRY_OUTCOMES = ['failed', 'partial', 'not_ready'];
+
     /**
      * @param (Closure(string): ?PlaidCredential)|null $credentialFor the owner's keys; the command passes its per-run cache
      */
@@ -114,12 +117,19 @@ final class InvestmentCheckClaims
                 return null;
             }
 
-            // 6. Owed: a never completed, or d the routine check after the daily period.
+            // 6. Owed: a never completed, c a read that failed, stopped part-way or
+            // left a stored window (unless an incomplete read was accepted and
+            // nothing is left to resume), or d the routine check after the daily period.
+            $accepted = $check->gap_noted_at !== null && $check->window_start === null;
             $owed = $check->completed_at === null
-                || $now->getTimestamp() >= $check->completed_at->getTimestamp() + self::dailySeconds();
+                || $now->getTimestamp() >= $check->completed_at->getTimestamp() + self::dailySeconds()
+                || (!$accepted && (in_array($check->outcome, self::RETRY_OUTCOMES, true) || $check->window_start !== null));
             if (!$owed) {
                 return null;
             }
+
+            // 7. The transactions window: the stored resume point, else a new one.
+            $window = $this->window($check, $now);
 
             // 8. Claim. The previous outcome and message stay until the record step.
             $kept = array_slice($recent, -(self::maxPerDay() - 1));
@@ -131,10 +141,68 @@ final class InvestmentCheckClaims
                 'requested_at'    => $now,
                 'progress_at'     => $now,
                 'recent_requests' => implode(',', $kept),
+                'window_start'    => $window['start'],
+                'window_end'      => $window['end'],
+                'window_full'     => $window['full'],
+                'next_offset'     => $window['offset'],
+                'window_total'    => $window['total'],
+                'seen_count'      => $window['seen'],
             ])->save();
 
-            return new InvestmentClaim($attemptId, $item, $credential, (string) $secret->access_token);
+            return new InvestmentClaim(
+                $attemptId,
+                $item,
+                $credential,
+                (string) $secret->access_token,
+                ['start' => $window['start'], 'end' => $window['end'], 'offset' => $window['offset']],
+            );
         });
+    }
+
+    /**
+     * The window the claim stores: the stored resume point as it is, else a
+     * new one that ends today (UTC) and starts at the full history, or, once
+     * the history is settled and was read in full within the month, a
+     * little before what was read through last time.
+     *
+     * @return array{start: string, end: string, full: bool, offset: int, total: ?int, seen: int}
+     */
+    public function window(PlaidInvestmentCheck $check, Carbon $now): array
+    {
+        if ($check->window_start !== null && $check->window_end !== null) {
+            return [
+                'start'  => $check->window_start->toDateString(),
+                'end'    => $check->window_end->toDateString(),
+                'full'   => (bool) $check->window_full,
+                'offset' => (int) $check->next_offset,
+                'total'  => $check->window_total,
+                'seen'   => (int) $check->seen_count,
+            ];
+        }
+
+        $today = $now->copy()->setTimezone('UTC')->startOfDay();
+        $months = min(24, max(1, (int) config('plaid-integration.investments_history_months', 24)));
+        $full = $today->copy()->subMonthsNoOverflow($months)->toDateString();
+        $monthly = $check->last_full_read_at === null
+            || $now->getTimestamp() > $check->last_full_read_at->getTimestamp()
+                + (int) config('plaid-integration.investments_full_read_days', 30) * 86400;
+
+        $start = $full;
+        if ($check->complete_through !== null && $check->history_settled_at !== null && !$monthly) {
+            $narrow = $check->complete_through->copy()
+                ->subDays((int) config('plaid-integration.investments_read_overlap_days', 30))
+                ->toDateString();
+            $start = max($narrow, $full);
+        }
+
+        return [
+            'start'  => $start,
+            'end'    => $today->toDateString(),
+            'full'   => $start === $full,
+            'offset' => 0,
+            'total'  => null,
+            'seen'   => 0,
+        ];
     }
 
     /** @return list<int> epoch seconds, oldest first */

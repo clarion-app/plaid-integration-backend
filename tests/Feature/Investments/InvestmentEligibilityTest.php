@@ -118,6 +118,7 @@ class InvestmentEligibilityTest extends TestCase
         $this->assertSame('investments,transactions', DB::table('plaid_items')->where('id', $ids['active'])->value('consented_products'), 'premise: the record names the product');
 
         $this->answerBrokerageOfEachLink($plaid);
+        $this->answerInvestmentEntries($plaid, fn () => []);
         $this->runInvestmentCheck();
 
         $asked = $this->investmentRequestTokens($plaid);
@@ -125,10 +126,13 @@ class InvestmentEligibilityTest extends TestCase
         $expected = array_map(fn (string $k) => $this->accessTokenFor($k), ['active', 'failed', 'doneHistory']);
         sort($expected);
         $this->assertSame($expected, $asked, 'active, failed and syncing-with-history-complete links are asked once each; nothing else is');
-        $this->assertSame([], $this->investmentRequests($plaid, self::INVESTMENT_TRANSACTIONS_PATH));
+        $pages = $this->investmentRequestTokens($plaid, self::INVESTMENT_TRANSACTIONS_PATH);
+        sort($pages);
+        $this->assertSame($expected, $pages, 'and each of them is asked for one page of transactions; no other link is');
 
         $this->runInvestmentCheck();
         $this->assertCount(3, $this->investmentRequests($plaid, self::HOLDINGS_PATH), 'a second run asks nothing more: the candidate query and the claim agree');
+        $this->assertCount(3, $this->investmentRequests($plaid, self::INVESTMENT_TRANSACTIONS_PATH), 'neither for transactions');
         $this->assertSame([], $plaid->unscriptedCalls());
     }
 

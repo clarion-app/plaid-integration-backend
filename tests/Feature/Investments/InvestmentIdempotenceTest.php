@@ -3,6 +3,7 @@
 namespace Tests\Feature\Investments;
 
 use ClarionApp\Backend\Models\User;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentTransaction;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -148,9 +149,9 @@ class InvestmentIdempotenceTest extends TestCase
         $this->linkWithFiveEntries();
         $this->runInvestmentCheck();
         $before = $this->row('plaid_investment_transactions', 'plaid_investment_transaction_id', 'itx-a');
-        $this->assertSame('252.500000', $before['amount']);
-        $this->assertSame('0.500000', $before['fees']);
-        $this->assertSame('101.0000000000', $before['price']);
+        $model = PlaidInvestmentTransaction::find($before['id']);
+        $this->assertNotNull($model, 'premise: the row reads back through its model');
+        $this->assertSame(['252.500000', '0.500000', '101.0000000000'], [$model->amount, $model->fees, $model->price]);
         $others = DB::table('plaid_investment_transactions')->where('plaid_investment_transaction_id', '<>', 'itx-a')->orderBy('id')->pluck('updated_at', 'id')->all();
         $this->assertCount(4, $others, 'premise: four other rows');
         $this->bridge->reset();
@@ -162,8 +163,10 @@ class InvestmentIdempotenceTest extends TestCase
         $after = $this->row('plaid_investment_transactions', 'plaid_investment_transaction_id', 'itx-a');
         $this->assertSame($before['id'], $after['id'], 'the same row, in place');
         $this->assertSame(DeterministicId::investmentTransaction((string) $this->owner->id, 'itx-a'), $after['id']);
-        $this->assertSame('300.250000', $after['amount'], 'the changed amount');
-        $this->assertSame('1.500000', $after['fees'], 'the changed fee');
+        $changed = PlaidInvestmentTransaction::find($after['id']);
+        $this->assertNotNull($changed, 'premise: the row reads back through its model');
+        $this->assertSame('300.250000', $changed->amount, 'the changed amount');
+        $this->assertSame('1.500000', $changed->fees, 'the changed fee');
         $this->assertArrayHasKey('price', $after);
         $this->assertNull($after['price'], 'a value Plaid no longer gives is null');
         $this->assertCount(5, DB::table('plaid_investment_transactions')->get(), 'no new row');

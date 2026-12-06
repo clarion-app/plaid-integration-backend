@@ -5,12 +5,14 @@ namespace ClarionApp\PlaidIntegration\Controllers;
 use ClarionApp\PlaidIntegration\Http\Requests\InvestmentIndexRequest;
 use ClarionApp\PlaidIntegration\Http\Requests\InvestmentTransactionsRequest;
 use ClarionApp\PlaidIntegration\Http\Resources\InvestmentAccountResource;
+use ClarionApp\PlaidIntegration\Http\Resources\InvestmentTransactionResource;
 use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
 use ClarionApp\PlaidIntegration\Models\PlaidInvestmentAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidInvestmentReceipt;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentTransaction;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidSecurity;
 use ClarionApp\PlaidIntegration\Sync\InvestmentStatus;
@@ -62,9 +64,27 @@ class InvestmentController
             return $this->notFound();
         }
 
+        $page = $request->page();
+        $perPage = $request->perPage();
+        $from = $request->filled('from') ? (string) $request->query('from') : null;
+        $to = $request->filled('to') ? (string) $request->query('to') : null;
+
+        $query = PlaidInvestmentTransaction::where('user_id', $userId)
+            ->where('plaid_account_id', $accountId)
+            ->when($from !== null, fn ($q) => $q->where('date', '>=', $from))
+            ->when($to !== null, fn ($q) => $q->where('date', '<=', $to));
+
+        $total = (clone $query)->count();
+        $rows = $query->orderByDesc('date')->orderBy('id')->forPage($page, $perPage)->get();
+
+        $securityIds = $rows->pluck('security_id')->filter()->unique()->values()->all();
+        $securities = $securityIds === []
+            ? collect()
+            : PlaidSecurity::where('user_id', $userId)->whereIn('id', $securityIds)->get()->keyBy('id');
+
         return response()->json([
-            'data' => [],
-            'meta' => ['page' => $request->page(), 'per_page' => $request->perPage(), 'total' => 0],
+            'data' => $rows->map(fn (PlaidInvestmentTransaction $row) => (new InvestmentTransactionResource(['row' => $row, 'securities' => $securities]))->resolve($request))->all(),
+            'meta' => ['page' => $page, 'per_page' => $perPage, 'total' => $total],
         ]);
     }
 
