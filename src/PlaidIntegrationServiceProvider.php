@@ -40,6 +40,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->assertOnDemandSettings();
         $this->assertRecurringSettings();
         $this->assertLiabilitySettings();
+        $this->assertInvestmentSettings();
 
         $this->publishes([
             __DIR__.'/../config/plaid-integration.php' => config_path('plaid-integration.php'),
@@ -295,6 +296,50 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             $window < 1 || $window > 240 => ['consent_step_window_minutes', 'from 1 to 240'],
             (int) config('plaid-integration.consent_confirm_busy_seconds', 30) < $busyFloor => ['consent_confirm_busy_seconds', 'at least health_http_timeout_seconds + health_http_connect_timeout_seconds + 5'],
             !is_bool(config('plaid-integration.liabilities_on_new_links')) => ['liabilities_on_new_links', 'true or false'],
+            default => null,
+        };
+
+        if ($problem !== null) {
+            throw new RuntimeException(sprintf('plaid-integration.%s must be %s.', $problem[0], $problem[1]));
+        }
+    }
+
+    /**
+     * The investment settings keep the request rate inside the hourly and
+     * daily ceilings, the unavailable memos at their minimum periods, the
+     * history reads inside what Plaid keeps and the run inside its mutex; a
+     * value outside them would quietly break the cost ceiling.
+     */
+    private function assertInvestmentSettings(): void
+    {
+        $holdingsTimeout = (int) config('plaid-integration.investments_holdings_timeout_seconds', 30);
+        $transactionsTimeout = (int) config('plaid-integration.investments_transactions_timeout_seconds', 150);
+        $connect = (int) config('plaid-integration.investments_http_connect_timeout_seconds', 10);
+        $perDay = (int) config('plaid-integration.investments_max_requests_per_day', 4);
+        $months = (int) config('plaid-integration.investments_history_months', 24);
+        $pageSize = (int) config('plaid-integration.investments_page_size', 500);
+        $runSeconds = (int) config('plaid-integration.investments_run_seconds', 240);
+        $mutexFloor = (int) ceil(($runSeconds + $transactionsTimeout + $connect) / 60);
+
+        $problem = match (true) {
+            (int) config('plaid-integration.investments_check_hours', 24) < 24 => ['investments_check_hours', 'at least 24'],
+            (int) config('plaid-integration.investments_min_interval_minutes', 60) < 60 => ['investments_min_interval_minutes', 'at least 60'],
+            $perDay < 1 || $perDay > 4 => ['investments_max_requests_per_day', 'from 1 to 4'],
+            (int) config('plaid-integration.investments_plan_unavailable_hours', 24) < 24 => ['investments_plan_unavailable_hours', 'at least 24'],
+            (int) config('plaid-integration.investments_institution_unavailable_days', 7) < 7 => ['investments_institution_unavailable_days', 'at least 7'],
+            $months < 1 || $months > 24 => ['investments_history_months', 'from 1 to 24'],
+            (int) config('plaid-integration.investments_read_overlap_days', 30) < 7 => ['investments_read_overlap_days', 'at least 7'],
+            (int) config('plaid-integration.investments_history_settle_days', 7) < 1 => ['investments_history_settle_days', 'at least 1'],
+            (int) config('plaid-integration.investments_full_read_days', 30) < 30 => ['investments_full_read_days', 'at least 30'],
+            $pageSize < 1 || $pageSize > 500 => ['investments_page_size', 'from 1 to 500'],
+            (int) config('plaid-integration.investments_pages_per_check', 20) < 1 => ['investments_pages_per_check', 'at least 1'],
+            (int) config('plaid-integration.investments_calls_per_run', 30) < 2 => ['investments_calls_per_run', 'at least 2'],
+            $runSeconds < 1 || $runSeconds > 280 => ['investments_run_seconds', 'from 1 to 280'],
+            $holdingsTimeout < 1 || $holdingsTimeout > 60 => ['investments_holdings_timeout_seconds', 'from 1 to 60'],
+            $transactionsTimeout < 30 || $transactionsTimeout > 300 => ['investments_transactions_timeout_seconds', 'from 30 to 300'],
+            $connect < 1 || $connect > min($holdingsTimeout, $transactionsTimeout) => ['investments_http_connect_timeout_seconds', 'from 1 to the smaller of the two investments timeouts'],
+            (int) config('plaid-integration.investments_mutex_minutes', 10) < max(1, $mutexFloor) => ['investments_mutex_minutes', "at least {$mutexFloor} (the run, the transactions timeout and the connect timeout)"],
+            !is_bool(config('plaid-integration.investments_on_new_links')) => ['investments_on_new_links', 'true or false'],
             default => null,
         };
 

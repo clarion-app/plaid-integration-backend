@@ -177,4 +177,38 @@ return [
     // Whether a new link also asks Plaid for liability details as an optional
     // product. A PHP boolean; false leaves the consent step as the only way.
     'liabilities_on_new_links' => true,
+
+    // Investments (spec 145): hours after a success at which a link is asked
+    // again (never under 24), least minutes between two requests (never under
+    // 60), most requests in 24 hours (1-4), hours a "plan unavailable" or
+    // "consent needed" answer is remembered (never under 24), days an
+    // "institution unavailable" answer is remembered (never under 7), how much
+    // transaction history a first read asks for (1-24 months), the days a
+    // later read starts before the last complete one (at least 7), the days
+    // after the first complete read before history counts as settled, the days
+    // between two full re-reads (never under 30), the transactions per page
+    // (1-500), most pages per check, most Plaid calls and seconds of wall time
+    // per plaid:check-investments run, the command's mutex expiry in minutes,
+    // and the HTTP timeouts of its two calls.
+    'investments_check_hours' => 24,
+    'investments_min_interval_minutes' => 60,
+    'investments_max_requests_per_day' => 4,
+    'investments_plan_unavailable_hours' => 24,
+    'investments_institution_unavailable_days' => 7,
+    'investments_history_months' => 24,
+    'investments_read_overlap_days' => 30,
+    'investments_history_settle_days' => 7,
+    'investments_full_read_days' => 30,
+    'investments_page_size' => 500,
+    'investments_pages_per_check' => 20,
+    'investments_calls_per_run' => 30,
+    'investments_run_seconds' => 240,
+    'investments_mutex_minutes' => 10,
+    'investments_holdings_timeout_seconds' => 30,
+    'investments_transactions_timeout_seconds' => 150,
+    'investments_http_connect_timeout_seconds' => 10,
+
+    // Whether a new link also asks Plaid for investments as an optional
+    // product. A PHP boolean; false leaves the consent step as the only way.
+    'investments_on_new_links' => true,
 ];

@@ -194,6 +194,36 @@ class PlaidClient
         return $this->post('/liabilities/get', ['access_token' => $accessToken], \ClarionApp\PlaidIntegration\Sync\LiabilityAnswer::EXACT_KEYS);
     }
 
+    /**
+     * /investments/holdings/get: every holding, security and investment
+     * account of the link. A billed call. account_ids is deliberately not
+     * sent (research R1): an account closed since the last download would
+     * turn the whole answer into an error. Every number in
+     * InvestmentAnswer::EXACT_KEYS arrives as the exact string Plaid sent.
+     */
+    public function getInvestmentHoldings(string $accessToken): array
+    {
+        return $this->post('/investments/holdings/get', ['access_token' => $accessToken], \ClarionApp\PlaidIntegration\Sync\InvestmentAnswer::EXACT_KEYS);
+    }
+
+    /**
+     * /investments/transactions/get: one page of the link's investment
+     * transactions between two dates. async_update and account_ids are
+     * deliberately not sent (research R1). The page size is read from config.
+     */
+    public function getInvestmentTransactions(string $accessToken, string $startDate, string $endDate, int $offset): array
+    {
+        return $this->post('/investments/transactions/get', [
+            'access_token' => $accessToken,
+            'start_date'   => $startDate,
+            'end_date'     => $endDate,
+            'options'      => [
+                'count'  => (int) config('plaid-integration.investments_page_size', 500),
+                'offset' => $offset,
+            ],
+        ], \ClarionApp\PlaidIntegration\Sync\InvestmentAnswer::EXACT_KEYS);
+    }
+
     private static function moneyOrNull(mixed $value): ?string
     {
         return is_string($value) || is_int($value) ? (string) $value : null;

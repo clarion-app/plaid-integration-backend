@@ -28,7 +28,8 @@ final class ConsentAvailability
      * @param ?PlaidActionMemo $memo             the link's memo for the product's action
      * @param ?Carbon          $grantedAt        `confirmed_at` of the link's latest granted step for the product
      * @param bool             $keysRefusalLive  a live refusal of the product for the owner's keys
-     * @param ?bool            $institutionOffers the institution's `supports_liabilities` (null: not known)
+     * @param bool             $hasProductAccounts the link has an account the product reports on (ProductAccounts::hasAny())
+     * @param ?bool            $institutionOffers the institution's flag for the product (ProductAccounts::institutionOffers(); null: not known)
      */
     public static function refusal(
         PlaidItem $item,
@@ -36,7 +37,7 @@ final class ConsentAvailability
         string $product,
         bool $keysChanged,
         bool $hasSecret,
-        bool $hasLiabilityAccounts,
+        bool $hasProductAccounts,
         ?PlaidActionMemo $memo,
         ?Carbon $grantedAt,
         bool $keysRefusalLive,
@@ -87,7 +88,7 @@ final class ConsentAvailability
         }
 
         // Row 7.
-        if (!$hasLiabilityAccounts) {
+        if (!$hasProductAccounts) {
             return self::NO_ACCOUNTS;
         }
 

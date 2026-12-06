@@ -21,6 +21,10 @@ final class DeterministicId
     public const INSTITUTION_LOGO_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-141000000001';
     public const RECURRING_STREAM_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-143000000001';
     public const LIABILITY_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-144000000001';
+    public const SECURITY_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-145000000001';
+    public const INVESTMENT_ACCOUNT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-145000000002';
+    public const INVESTMENT_TRANSACTION_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-145000000003';
+    public const INVESTMENT_RECEIPT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-145000000004';
 
     public static function transaction(string $userId, string $plaidTransactionId): string
     {
@@ -50,5 +54,25 @@ final class DeterministicId
     public static function liability(string $userId, string $plaidAccountId): string
     {
         return Uuid::uuid5(self::LIABILITY_NAMESPACE, $userId.':'.$plaidAccountId)->toString();
+    }
+
+    public static function security(string $userId, string $plaidSecurityId): string
+    {
+        return Uuid::uuid5(self::SECURITY_NAMESPACE, $userId.':'.$plaidSecurityId)->toString();
+    }
+
+    public static function investmentAccount(string $userId, string $plaidAccountId): string
+    {
+        return Uuid::uuid5(self::INVESTMENT_ACCOUNT_NAMESPACE, $userId.':'.$plaidAccountId)->toString();
+    }
+
+    public static function investmentTransaction(string $userId, string $plaidInvestmentTransactionId): string
+    {
+        return Uuid::uuid5(self::INVESTMENT_TRANSACTION_NAMESPACE, $userId.':'.$plaidInvestmentTransactionId)->toString();
+    }
+
+    public static function investmentReceipt(string $userId, string $plaidAccountId): string
+    {
+        return Uuid::uuid5(self::INVESTMENT_RECEIPT_NAMESPACE, $userId.':'.$plaidAccountId)->toString();
     }
 }

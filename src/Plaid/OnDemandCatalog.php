@@ -24,6 +24,15 @@ class OnDemandCatalog
 
     public const ACTION_LIABILITIES = 'liabilities';
 
+    /** The investments product: the memo's action, the consent step's product and the consent start's classification. */
+    public const ACTION_INVESTMENTS = 'investments';
+
+    /** One request of an investments check: the holdings call. */
+    public const ACTION_INVESTMENT_HOLDINGS = 'investment_holdings';
+
+    /** One request of an investments check: a page of investment transactions. */
+    public const ACTION_INVESTMENT_TRANSACTIONS = 'investment_transactions';
+
     public const KIND_NOT_READY = 'not_ready';
 
     public const KIND_UNAVAILABLE = 'unavailable';
@@ -36,7 +45,7 @@ class OnDemandCatalog
 
     public const KIND_TEMPORARY = 'temporary';
 
-    /** Liabilities only: the link has no card or loan account Plaid can report on. */
+    /** Liabilities and the investments parts: the link has no account Plaid can report on. */
     public const KIND_NO_ACCOUNTS = 'no_accounts';
 
     public const REASON_PLAN = 'plan';
@@ -49,6 +58,7 @@ class OnDemandCatalog
     /** Keyed by action, so a later product's consent sentence is one more entry. */
     public const CONSENT_MESSAGES = [
         self::ACTION_LIABILITIES => 'This link has not granted liability details. Use Add liability details to grant them.',
+        self::ACTION_INVESTMENTS => 'This link has not granted investment details. Use Add investment details to grant them.',
     ];
 
     public const PLAN_MESSAGES = [
@@ -56,6 +66,9 @@ class OnDemandCatalog
         self::ACTION_REALTIME_BALANCE => 'Your Plaid account does not include real-time balance. Ask Plaid to enable it, or use the cached balance.',
         self::ACTION_RECURRING_STREAMS => 'Your Plaid account does not include recurring transactions. Ask Plaid to enable it.',
         self::ACTION_LIABILITIES      => 'Your Plaid account does not include liability details. Ask Plaid to enable it.',
+        self::ACTION_INVESTMENTS => 'Your Plaid account does not include investment details. Ask Plaid to enable it.',
+        self::ACTION_INVESTMENT_HOLDINGS => 'Your Plaid account does not include investment details. Ask Plaid to enable it.',
+        self::ACTION_INVESTMENT_TRANSACTIONS => 'Your Plaid account does not include investment details. Ask Plaid to enable it.',
     ];
 
     public const INSTITUTION_UNSUPPORTED_MESSAGES = [
@@ -63,6 +76,9 @@ class OnDemandCatalog
         self::ACTION_REALTIME_BALANCE => 'This institution does not support real-time balance. The cached balance is shown.',
         self::ACTION_RECURRING_STREAMS => 'This institution does not support recurring transactions.',
         self::ACTION_LIABILITIES      => 'This institution does not offer liability details.',
+        self::ACTION_INVESTMENTS => 'This institution does not offer investment details.',
+        self::ACTION_INVESTMENT_HOLDINGS => 'This institution does not offer investment details.',
+        self::ACTION_INVESTMENT_TRANSACTIONS => 'This institution does not offer investment details.',
     ];
 
     public const ACCOUNT_MISSING_MESSAGE = 'This account is no longer shared by the link, so its balance could not be read.';
@@ -72,6 +88,9 @@ class OnDemandCatalog
         self::ACTION_REALTIME_BALANCE => 'Plaid did not accept your Plaid keys, so the real-time balance reading did not complete. Check your keys in Plaid settings.',
         self::ACTION_RECURRING_STREAMS => 'Plaid did not accept your Plaid keys, so recurring payments could not be updated. Check your keys in Plaid settings.',
         self::ACTION_LIABILITIES      => 'Plaid did not accept your Plaid keys, so liability details could not be updated. Check your keys in Plaid settings.',
+        self::ACTION_INVESTMENTS => 'Plaid did not accept your Plaid keys, so investment details could not be updated. Check your keys in Plaid settings.',
+        self::ACTION_INVESTMENT_HOLDINGS => 'Plaid did not accept your Plaid keys, so holdings could not be updated. Check your keys in Plaid settings.',
+        self::ACTION_INVESTMENT_TRANSACTIONS => 'Plaid did not accept your Plaid keys, so investment transactions could not be updated. Check your keys in Plaid settings.',
     ];
 
     public const RATE_LIMIT_MESSAGES = [
@@ -79,6 +98,9 @@ class OnDemandCatalog
         self::ACTION_REALTIME_BALANCE => 'Plaid asked Clarion to slow down, so the real-time balance reading did not complete. You can try again later.',
         self::ACTION_RECURRING_STREAMS => 'Plaid asked Clarion to slow down, so recurring payments could not be updated. Clarion will try again later.',
         self::ACTION_LIABILITIES      => 'Plaid asked Clarion to slow down, so liability details could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENTS => 'Plaid asked Clarion to slow down, so investment details could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENT_HOLDINGS => 'Plaid asked Clarion to slow down, so holdings could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENT_TRANSACTIONS => 'Plaid asked Clarion to slow down, so investment transactions could not be updated. Clarion will try again later.',
     ];
 
     public const INSTITUTION_MESSAGES = [
@@ -86,6 +108,9 @@ class OnDemandCatalog
         self::ACTION_REALTIME_BALANCE => 'Your institution did not respond, so the real-time balance reading did not complete. You can try again later.',
         self::ACTION_RECURRING_STREAMS => 'Your institution did not respond, so recurring payments could not be updated. Clarion will try again later.',
         self::ACTION_LIABILITIES      => 'Your institution did not respond, so liability details could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENTS => 'Your institution did not respond, so investment details could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENT_HOLDINGS => 'Your institution did not respond, so holdings could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENT_TRANSACTIONS => 'Your institution did not respond, so investment transactions could not be updated. Clarion will try again later.',
     ];
 
     public const UNREACHABLE_MESSAGES = [
@@ -93,6 +118,9 @@ class OnDemandCatalog
         self::ACTION_REALTIME_BALANCE => 'Clarion could not reach Plaid, so the real-time balance reading did not complete. You can try again later.',
         self::ACTION_RECURRING_STREAMS => 'Clarion could not reach Plaid, so recurring payments could not be updated. Clarion will try again later.',
         self::ACTION_LIABILITIES      => 'Clarion could not reach Plaid, so liability details could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENTS => 'Clarion could not reach Plaid, so investment details could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENT_HOLDINGS => 'Clarion could not reach Plaid, so holdings could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENT_TRANSACTIONS => 'Clarion could not reach Plaid, so investment transactions could not be updated. Clarion will try again later.',
     ];
 
     public const PLAIN_MESSAGES = [
@@ -100,10 +128,20 @@ class OnDemandCatalog
         self::ACTION_REALTIME_BALANCE => 'The real-time balance reading did not complete. You can try again later.',
         self::ACTION_RECURRING_STREAMS => 'Recurring payments could not be updated. Clarion will try again later.',
         self::ACTION_LIABILITIES      => 'Liability details could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENTS => 'Investment details could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENT_HOLDINGS => 'Holdings could not be updated. Clarion will try again later.',
+        self::ACTION_INVESTMENT_TRANSACTIONS => 'Investment transactions could not be updated. Clarion will try again later.',
     ];
 
     /** Recurring streams not ready yet (R7 rule 0); also the "waiting" sentence of the screen. */
     public const NOT_YET_MESSAGE = "Recurring payments are not available yet. They will appear after this link's transactions have downloaded.";
+
+    /** Plaid is still extracting the first data: the sentence, by the action that asked. */
+    public const NOT_READY_MESSAGES = [
+        self::ACTION_RECURRING_STREAMS      => self::NOT_YET_MESSAGE,
+        self::ACTION_INVESTMENT_HOLDINGS    => "Plaid is still preparing this link's investment history. Clarion will check again later.",
+        self::ACTION_INVESTMENT_TRANSACTIONS => "Plaid is still preparing this link's investment history. Clarion will check again later.",
+    ];
 
     /** A reading that ended past its progress limit (API 409/expired sentence). */
     public const EXPIRED_MESSAGE = 'The real-time balance did not complete. You can ask again.';
@@ -133,17 +171,34 @@ class OnDemandCatalog
         'PLANNED_MAINTENANCE',
     ];
 
+    /** The product an action belongs to: both investments parts are `investments`, every other action is its own. */
+    public static function productOf(string $action): string
+    {
+        return in_array($action, [self::ACTION_INVESTMENT_HOLDINGS, self::ACTION_INVESTMENT_TRANSACTIONS], true)
+            ? self::ACTION_INVESTMENTS
+            : $action;
+    }
+
+    /**
+     * How long an "unavailable" answer for a product is remembered, in hours,
+     * by reason. Read from the product's own config keys, never a literal.
+     */
+    public static function productMemoHours(string $product, string $reason): int
+    {
+        if ($reason === self::REASON_INSTITUTION) {
+            return (int) config("plaid-integration.{$product}_institution_unavailable_days", 7) * 24;
+        }
+
+        return (int) config("plaid-integration.{$product}_plan_unavailable_hours", 24);
+    }
+
     /**
      * How long an "unavailable" answer for liabilities is remembered, in
      * hours, by reason. Read from config, never a literal.
      */
     public static function liabilityMemoHours(string $reason): int
     {
-        if ($reason === self::REASON_INSTITUTION) {
-            return (int) config('plaid-integration.liabilities_institution_unavailable_days', 7) * 24;
-        }
-
-        return (int) config('plaid-integration.liabilities_plan_unavailable_hours', 24);
+        return self::productMemoHours(self::ACTION_LIABILITIES, $reason);
     }
 
     /**
@@ -156,9 +211,19 @@ class OnDemandCatalog
     {
         $code = $error->errorCode;
 
-        // Rule 0 (recurring streams only): the product's first data is not ready.
-        if ($action === self::ACTION_RECURRING_STREAMS && $code === 'PRODUCT_NOT_READY') {
-            return ['kind' => self::KIND_NOT_READY, 'message' => self::NOT_YET_MESSAGE];
+        // Rule 0 (recurring streams) and rule I2 (the investments parts): the product's first data is not ready.
+        if ($code === 'PRODUCT_NOT_READY' && isset(self::NOT_READY_MESSAGES[$action])) {
+            return ['kind' => self::KIND_NOT_READY, 'message' => self::NOT_READY_MESSAGES[$action]];
+        }
+
+        // Rules I0 and I1 (the investments parts only).
+        if ($action === self::ACTION_INVESTMENT_HOLDINGS || $action === self::ACTION_INVESTMENT_TRANSACTIONS) {
+            if ($code === 'NO_INVESTMENT_ACCOUNTS') {
+                return ['kind' => self::KIND_NO_ACCOUNTS];
+            }
+            if ($code === 'ADDITIONAL_CONSENT_REQUIRED') {
+                return ['kind' => self::KIND_UNAVAILABLE, 'reason' => self::REASON_CONSENT, 'message' => self::CONSENT_MESSAGES[self::ACTION_INVESTMENTS]];
+            }
         }
 
         // Rules L0 and L1 (liabilities only).

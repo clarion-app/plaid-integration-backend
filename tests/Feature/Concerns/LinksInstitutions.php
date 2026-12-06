@@ -353,8 +353,9 @@ trait LinksInstitutions
             ->where('user_id', $item->user_id)
             ->whereIn('product', ['investments', 'investments:inferred'])
             ->delete();
-        $removed += \Illuminate\Support\Facades\DB::table('plaid_investment_owner_locks')->where('user_id', $item->user_id)->delete();
-        $removed += \Illuminate\Support\Facades\DB::table('plaid_securities')->where('user_id', $item->user_id)->delete();
+        // The owner's lock and securities are removed too, but they belong to the owner, not to this link, so they do not count as state it had.
+        \Illuminate\Support\Facades\DB::table('plaid_investment_owner_locks')->where('user_id', $item->user_id)->delete();
+        \Illuminate\Support\Facades\DB::table('plaid_securities')->where('user_id', $item->user_id)->delete();
 
         if (!$allowEmpty) {
             $this->assertGreaterThan(0, $removed, "predateInvestments: link {$itemId} had no investment state to remove; pass allowEmpty: true for a link without any");

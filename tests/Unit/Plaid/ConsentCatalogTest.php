@@ -139,4 +139,29 @@ class ConsentCatalogTest extends TestCase
             $this->assertCount(2, array_unique($entries), "{$table}: the two products read differently");
         }
     }
+
+    #[Test]
+    public function the_memo_hours_of_a_product_are_read_from_its_own_config_keys(): void
+    {
+        $this->assertSame(24, OnDemandCatalog::productMemoHours('investments', 'plan'));
+        $this->assertSame(24, OnDemandCatalog::productMemoHours('investments', 'consent'));
+        $this->assertSame(168, OnDemandCatalog::productMemoHours('investments', 'institution'));
+
+        config([
+            'plaid-integration.investments_plan_unavailable_hours'       => 30,
+            'plaid-integration.investments_institution_unavailable_days' => 9,
+            'plaid-integration.liabilities_plan_unavailable_hours'       => 40,
+            'plaid-integration.liabilities_institution_unavailable_days' => 11,
+        ]);
+
+        $this->assertSame(30, OnDemandCatalog::productMemoHours('investments', 'plan'));
+        $this->assertSame(30, OnDemandCatalog::productMemoHours('investments', 'consent'));
+        $this->assertSame(216, OnDemandCatalog::productMemoHours('investments', 'institution'));
+
+        $this->assertSame(40, OnDemandCatalog::productMemoHours('liabilities', 'plan'));
+        $this->assertSame(40, OnDemandCatalog::productMemoHours('liabilities', 'consent'));
+        $this->assertSame(264, OnDemandCatalog::productMemoHours('liabilities', 'institution'));
+        $this->assertSame(40, OnDemandCatalog::liabilityMemoHours('plan'));
+        $this->assertSame(264, OnDemandCatalog::liabilityMemoHours('institution'));
+    }
 }

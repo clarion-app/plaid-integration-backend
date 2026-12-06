@@ -152,7 +152,8 @@ class InvestmentAnswerTest extends TestCase
         ]);
 
         $this->assertNotNull($parsed);
-        $this->assertSame(['acc-brokerage', 'acc-401k'], array_keys($parsed['holdings']), 'keyed by Plaid account id, in first appearance order');
+        $this->assertSame(['acc-brokerage', 'acc-401k', 'acc-crypto'], array_keys($parsed['holdings']), 'keyed by Plaid account id, in first appearance order, then the covered account that holds nothing');
+        $this->assertSame([], $parsed['holdings']['acc-crypto'], 'a covered account with no holding is present with an empty list');
         $this->assertCount(2, $parsed['holdings']['acc-brokerage'], 'two lots of one security stay two entries');
         $this->assertSame(['3.0000000000', '4.0000000000'], array_column($parsed['holdings']['acc-brokerage'], 'quantity'), "Plaid's order");
         $this->assertSame(['10.0000000000', '11.0000000000'], array_column($parsed['holdings']['acc-brokerage'], 'price'));
@@ -605,7 +606,7 @@ class InvestmentAnswerTest extends TestCase
         $entry = fn (int $i) => '{"account_id":"acc-brokerage","security_id":"sec-wide","quantity":-1234567890123456789012.1234567890,'
             .'"institution_price":-123456789012345678.1234567890,"institution_price_as_of":"2026-12-04",'
             .'"institution_value":-123456789012345678.123456,"cost_basis":-123456789012345678.123456,'
-            .'"iso_currency_code":'.json_encode($currency).',"unofficial_currency_code":null}';
+            .'"iso_currency_code":null,"unofficial_currency_code":'.json_encode($currency).'}';
         $list = implode(',', array_map($entry, range(1, $count)));
 
         return '{"accounts":[{"account_id":"acc-brokerage","type":"investment","subtype":"brokerage"}],"holdings":['.$list.'],"securities":[{"security_id":"sec-wide","name":"Wide"}]}';
@@ -631,7 +632,7 @@ class InvestmentAnswerTest extends TestCase
         $this->assertTrue($over['encoded']['acc-brokerage']['truncated']);
         $this->assertCount(2000, $over['holdings']['acc-brokerage']);
         $decoded = json_decode($over['encoded']['acc-brokerage']['json'], true);
-        $this->assertSame('10.0000000000', $decoded[0]['quantity'], 'the first entry is Plaid\'s first');
+        $this->assertSame('11.0000000000', $decoded[0]['quantity'], 'the first entry is Plaid\'s first');
         $this->assertSame('2010.0000000000', $decoded[1999]['quantity'], 'the last kept is Plaid\'s 2000th');
     }
 
@@ -680,7 +681,7 @@ class InvestmentAnswerTest extends TestCase
         $json = $parsed['encoded']['acc-brokerage']['json'];
         $this->assertSame(1, preg_match('/^[\x00-\x7F]*$/', $json), 'pure ASCII');
         $this->assertSame(strlen($json), mb_strlen($json), 'bytes equal characters');
-        $this->assertStringContainsString('"€"', $json, 'a euro sign is stored as its escape');
+        $this->assertStringContainsString('"\u20ac"', $json, 'a euro sign is stored as its escape');
         $this->assertStringContainsString('A/B', $json, 'a slash is not escaped');
         $this->assertStringNotContainsString('A\/B', $json);
         $this->assertSame(2, $parsed['encoded']['acc-brokerage']['count']);

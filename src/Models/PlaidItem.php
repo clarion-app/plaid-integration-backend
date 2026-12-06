@@ -172,6 +172,23 @@ class PlaidItem extends Model
         return $this->hasOne(PlaidLiabilityCheck::class, 'plaid_item_id');
     }
 
+    public function investmentCheck(): HasOne
+    {
+        return $this->hasOne(PlaidInvestmentCheck::class, 'plaid_item_id');
+    }
+
+    /** Read-path only: load on instances that are never saved. Not named `investments`, which is the resource's status field. */
+    public function investmentAccountRows(): HasMany
+    {
+        return $this->hasMany(PlaidInvestmentAccount::class, 'plaid_item_id');
+    }
+
+    /** Read-path only: load on instances that are never saved. */
+    public function investmentReceipts(): HasMany
+    {
+        return $this->hasMany(PlaidInvestmentReceipt::class, 'plaid_item_id');
+    }
+
     public function consentSteps(): HasMany
     {
         return $this->hasMany(PlaidConsentStep::class, 'plaid_item_id');

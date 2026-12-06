@@ -68,6 +68,18 @@ class PlaidClientFactory
         return $this->withTimeouts($credential, 'liabilities_http_timeout_seconds', 30, 'liabilities_http_connect_timeout_seconds', 10);
     }
 
+    /** A client with the investments holdings timeouts (a container-bound Client is used as it is). */
+    public function forInvestmentHoldings(PlaidCredential $credential): PlaidClient
+    {
+        return $this->withTimeouts($credential, 'investments_holdings_timeout_seconds', 30, 'investments_http_connect_timeout_seconds', 10);
+    }
+
+    /** A client with the investments transactions timeouts; the first read may wait for Plaid's extraction. */
+    public function forInvestmentTransactions(PlaidCredential $credential): PlaidClient
+    {
+        return $this->withTimeouts($credential, 'investments_transactions_timeout_seconds', 150, 'investments_http_connect_timeout_seconds', 10);
+    }
+
     private function withTimeouts(PlaidCredential $credential, string $timeoutKey, int $timeout, string $connectKey, int $connect): PlaidClient
     {
         $http = $this->app->bound(Client::class)

@@ -237,7 +237,7 @@ class InvestmentMigrationTest extends RealDatabaseTestCase
         $this->assertNotNull($supports, 'plaid_institutions.supports_investments must exist');
         $this->assertSame('tinyint(1)', strtolower((string) $supports->COLUMN_TYPE));
         $this->assertSame('YES', $supports->IS_NULLABLE, 'null means not known');
-        $this->assertNull($supports->COLUMN_DEFAULT, 'no default: null reads as not known');
+        $this->assertContains($supports->COLUMN_DEFAULT, [null, 'NULL'], 'no default: null reads as not known (MariaDB reports the literal NULL)');
     }
 
     #[Test]
