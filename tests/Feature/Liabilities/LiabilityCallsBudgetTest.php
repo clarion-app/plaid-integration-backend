@@ -240,4 +240,87 @@ class LiabilityCallsBudgetTest extends TestCase
         $this->assertSame(0, DB::table('jobs')->where('payload', 'like', '%Liabilit%')->count(), 'the command queued nothing of its own');
         $this->assertCount(2, $ids);
     }
+
+    /**
+     * One consented link whose liability request Plaid answers with $type /
+     * $code (through the stand-in and the real client), while its downloads
+     * run every hour. Asked once at the start, never again until the period
+     * and one second have passed, then once more.
+     */
+    private function holdsOffFor(string $type, string $code, int $periodHours): void
+    {
+        $id = $this->linkCardLink($this->user, $this->plaid, 'h');
+        $this->recordConsent([$id]);
+        $server = $this->startPlaidStandIn();
+        $server->scriptFor(self::LIABILITIES_PATH, ['mode' => 'plaid_error', 'status' => 400, 'error_type' => $type, 'error_code' => $code]);
+        $server->scriptFor('/transactions/sync', ['mode' => 'ok_json', 'body' => PlaidResponses::syncPage(nextCursor: 'cursor-hold', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')['body']]);
+        $server->scriptFor('/accounts/get', ['mode' => 'ok_json', 'body' => PlaidResponses::accountsGet($this->cardList('h'))['body']]);
+        $server->bind($this->app);
+        $asked = fn () => count(array_filter($server->requests(), fn (array $r) => $r['path'] === self::LIABILITIES_PATH));
+        $downloads = fn () => count(array_filter($server->requests(), fn (array $r) => $r['path'] === '/transactions/sync'));
+        $start = Carbon::now();
+
+        $this->assertSame(0, $this->runLiabilityCheck());
+        $this->assertSame(1, $asked(), 'premise: the first request was made');
+
+        for ($hour = 1; $hour <= $periodHours; $hour++) {
+            $this->travelTo($start->copy()->addHours($hour));
+            $this->assertSame(0, Artisan::call('plaid:sync-items'));
+            $this->workDueJobs();
+            $this->assertSame(0, $this->runLiabilityCheck());
+            $this->assertSame(1, $asked(), "one request in all, after {$hour} hours (the memo lasts the period and one second more)");
+        }
+        $this->assertGreaterThanOrEqual((int) ($periodHours * 0.9), $downloads(), 'premise: the link downloaded about hourly meanwhile');
+        $this->assertNoFailedJobs();
+
+        $this->travelTo($start->copy()->addHours($periodHours + 1));
+        $this->assertSame(0, Artisan::call('plaid:sync-items'));
+        $this->workDueJobs();
+        $this->runLiabilityCheck();
+        $this->assertSame(2, $asked(), 'asked again in the next hour');
+    }
+
+    #[Test]
+    public function with_invalid_product_scripted_exactly_one_request_is_made_in_24_hours_despite_hourly_downloads_and_the_25th_hour_asks_again(): void
+    {
+        $this->holdsOffFor('INVALID_INPUT', 'INVALID_PRODUCT', 24);
+    }
+
+    #[Test]
+    public function with_products_not_supported_scripted_exactly_one_request_is_made_in_seven_days(): void
+    {
+        $this->holdsOffFor('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED', 168);
+    }
+
+    #[Test]
+    public function the_memo_is_measured_from_the_claim_plus_one_second(): void
+    {
+        $id = $this->linkCardLink($this->user, $this->plaid, 'm');
+        $this->recordConsent([$id]);
+        $second = Carbon::parse('2026-12-06 12:00:00');
+        $claimedAt = $second->copy()->addMicroseconds(100000);
+        $answeredAt = $second->copy()->addMicroseconds(900000);
+        $this->travelTo($claimedAt);
+        // Only the clock has to move between the claim and the answer, which a real connection cannot do under a frozen clock.
+        $this->plaid->routeAlways(self::LIABILITIES_PATH, function () use ($answeredAt) {
+            $this->liabilityRequestLog[] = Carbon::now()->getTimestamp();
+            $this->travelTo($answeredAt);
+
+            return PlaidResponses::error('INVALID_INPUT', 'INVALID_PRODUCT', null, 400);
+        });
+
+        $this->assertSame(0, $this->runLiabilityCheck());
+
+        $this->assertCount(1, $this->liabilityRequests($this->plaid), 'premise: the request was made');
+        $memo = DB::table('plaid_action_memos')->where('plaid_item_id', $id)->where('action', 'liabilities')->first();
+        $this->assertNotNull($memo, 'premise: the answer was remembered');
+        $this->assertSame($second->getTimestamp() + 86400 + 1, Carbon::parse((string) $memo->retry_at)->getTimestamp(), 'the claim\'s second + 24 h + 1 s');
+
+        $this->travelTo($second->copy()->addSeconds(86400));
+        $this->runLiabilityCheck();
+        $this->assertCount(1, $this->liabilityRequests($this->plaid), 'no second request at +24 h of the stored second');
+        $this->travelTo($second->copy()->addSeconds(86401));
+        $this->runLiabilityCheck();
+        $this->assertCount(2, $this->liabilityRequests($this->plaid), 'one at +24 h + 1 s');
+    }
 }

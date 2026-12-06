@@ -290,7 +290,8 @@ function itemGetBody(array $options): array
     if (($options['long_list'] ?? false) === true) {
         $consented = [];
         for ($i = 0; $i < 40; $i++) {
-            $consented[] = 'product_'.str_pad((string) $i, 2, 'x', STR_PAD_LEFT).'_name_long';
+            // Letters only: a token with a digit is not a product name and would be dropped.
+            $consented[] = 'product_'.chr(97 + intdiv($i, 26)).chr(97 + $i % 26).'_name_long';
         }
     }
 
