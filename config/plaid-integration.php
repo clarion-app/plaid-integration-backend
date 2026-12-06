@@ -148,4 +148,33 @@ return [
     'recurring_mutex_minutes' => 10,
     'recurring_http_timeout_seconds' => 30,
     'recurring_http_connect_timeout_seconds' => 10,
+
+    // Liabilities (spec 144): hours after a success at which a link is asked
+    // again (never under 24), least minutes between two requests (never under
+    // 60), most requests in 24 hours (1-4), hours a "plan unavailable" or
+    // "consent needed" answer is remembered (never under 24), days an
+    // "institution unavailable" answer is remembered (never under 7), most
+    // Plaid calls and seconds of wall time per plaid:check-liabilities run, the
+    // command's mutex expiry in minutes, and the HTTP timeouts of its client.
+    'liabilities_check_hours' => 24,
+    'liabilities_min_interval_minutes' => 60,
+    'liabilities_max_requests_per_day' => 4,
+    'liabilities_plan_unavailable_hours' => 24,
+    'liabilities_institution_unavailable_days' => 7,
+    'liabilities_calls_per_run' => 10,
+    'liabilities_run_seconds' => 45,
+    'liabilities_mutex_minutes' => 10,
+    'liabilities_http_timeout_seconds' => 30,
+    'liabilities_http_connect_timeout_seconds' => 10,
+
+    // The consent step: minutes after the start during which the owner's
+    // return from Plaid is confirmed (1-240, a Link token lives four hours),
+    // and seconds before a stalled confirmation can be claimed again (at least
+    // the health timeouts plus 5).
+    'consent_step_window_minutes' => 240,
+    'consent_confirm_busy_seconds' => 30,
+
+    // Whether a new link also asks Plaid for liability details as an optional
+    // product. A PHP boolean; false leaves the consent step as the only way.
+    'liabilities_on_new_links' => true,
 ];

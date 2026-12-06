@@ -32,7 +32,7 @@ use Tests\Support\ScriptedPlaidTransport;
  * database/migrations/2026_12_04_000001_create_plaid_tables.php plus
  * database/migrations/2026_12_05_000001_add_transaction_detail.php plus
  * database/migrations/2026_12_06_000001_add_connection_health.php plus the later add_local_logos,
- * add_on_demand_refresh and add_recurring_streams migrations.
+ * add_on_demand_refresh, add_recurring_streams and add_liabilities migrations.
  */
 abstract class TestCase extends BaseTestCase
 {
@@ -249,6 +249,8 @@ abstract class TestCase extends BaseTestCase
             $table->string('health_problem', 255)->nullable();
             $table->timestamp('repaired_at')->nullable();
             $table->timestamp('recurring_received_at')->nullable();
+            $table->string('consented_products', 255)->default('transactions');
+            $table->timestamp('consented_products_at')->nullable();
             $table->timestamps();
             $table->softDeletes();
 
@@ -264,6 +266,7 @@ abstract class TestCase extends BaseTestCase
             $table->boolean('oauth')->nullable();
             $table->string('health', 16)->nullable();
             $table->timestamp('health_checked_at')->nullable();
+            $table->boolean('supports_liabilities')->nullable();
             $table->timestamps();
             $table->softDeletes();
 
@@ -564,6 +567,91 @@ abstract class TestCase extends BaseTestCase
             $table->string('message', 255)->nullable();
             $table->string('last_error_code', 64)->nullable();
             $table->timestamps();
+        });
+
+        Schema::create('plaid_liabilities', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id');
+            $table->uuid('plaid_item_id');
+            $table->uuid('plaid_account_id');
+            $table->string('kind', 16);
+            $table->text('aprs');
+            $table->boolean('is_overdue')->nullable();
+            $table->decimal('last_payment_amount', 19, 4)->nullable();
+            $table->date('last_payment_date')->nullable();
+            $table->decimal('last_statement_balance', 19, 4)->nullable();
+            $table->date('last_statement_issue_date')->nullable();
+            $table->decimal('minimum_payment_amount', 19, 4)->nullable();
+            $table->date('next_payment_due_date')->nullable();
+            $table->decimal('interest_rate_percentage', 10, 6)->nullable();
+            $table->string('interest_rate_type', 16)->nullable();
+            $table->decimal('origination_principal_amount', 19, 4)->nullable();
+            $table->date('origination_date')->nullable();
+            $table->decimal('outstanding_interest_amount', 19, 4)->nullable();
+            $table->date('expected_payoff_date')->nullable();
+            $table->string('loan_name', 255)->nullable();
+            $table->string('loan_status_type', 32)->nullable();
+            $table->date('loan_status_end_date')->nullable();
+            $table->string('repayment_plan_type', 48)->nullable();
+            $table->string('repayment_plan_description', 255)->nullable();
+            $table->date('maturity_date')->nullable();
+            $table->decimal('next_monthly_payment', 19, 4)->nullable();
+            $table->decimal('past_due_amount', 19, 4)->nullable();
+            $table->decimal('current_late_fee', 19, 4)->nullable();
+            $table->decimal('escrow_balance', 19, 4)->nullable();
+            $table->string('loan_type_description', 255)->nullable();
+            $table->string('loan_term', 64)->nullable();
+            $table->timestamp('received_at');
+            $table->timestamps();
+            $table->softDeletes();
+
+            $table->unique(['user_id', 'plaid_account_id']);
+            $table->index(['user_id', 'plaid_item_id']);
+        });
+
+        Schema::create('plaid_liability_checks', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_item_id')->unique();
+            $table->uuid('user_id');
+            $table->string('state', 16)->default('idle');
+            $table->uuid('attempt_id')->nullable();
+            $table->timestamp('requested_at')->nullable();
+            $table->string('recent_requests', 64)->default('');
+            $table->timestamp('received_at')->nullable();
+            $table->string('outcome', 24)->nullable();
+            $table->string('message', 255)->nullable();
+            $table->string('last_error_code', 64)->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('plaid_consent_steps', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('plaid_item_id');
+            $table->uuid('user_id');
+            $table->string('product', 32);
+            $table->string('state', 16)->default('idle');
+            $table->timestamp('started_at')->nullable();
+            $table->uuid('confirm_attempt_id')->nullable();
+            $table->timestamp('confirm_claimed_at')->nullable();
+            $table->unsignedTinyInteger('confirm_attempts')->default(0);
+            $table->timestamp('confirmed_at')->nullable();
+            $table->string('outcome', 24)->nullable();
+            $table->string('last_error_code', 64)->nullable();
+            $table->timestamps();
+
+            $table->unique(['plaid_item_id', 'product']);
+        });
+
+        Schema::create('plaid_product_refusals', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('user_id');
+            $table->string('key_fingerprint', 64);
+            $table->string('product', 32);
+            $table->timestamp('retry_at');
+            $table->string('last_error_code', 64)->nullable();
+            $table->timestamps();
+
+            $table->unique(['user_id', 'key_fingerprint', 'product']);
         });
     }
 

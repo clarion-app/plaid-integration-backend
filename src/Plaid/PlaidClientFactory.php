@@ -62,6 +62,12 @@ class PlaidClientFactory
         return $this->withTimeouts($credential, 'recurring_http_timeout_seconds', 30, 'recurring_http_connect_timeout_seconds', 10);
     }
 
+    /** A client with the liabilities timeouts (a container-bound Client is used as it is). */
+    public function forLiabilities(PlaidCredential $credential): PlaidClient
+    {
+        return $this->withTimeouts($credential, 'liabilities_http_timeout_seconds', 30, 'liabilities_http_connect_timeout_seconds', 10);
+    }
+
     private function withTimeouts(PlaidCredential $credential, string $timeoutKey, int $timeout, string $connectKey, int $connect): PlaidClient
     {
         $http = $this->app->bound(Client::class)

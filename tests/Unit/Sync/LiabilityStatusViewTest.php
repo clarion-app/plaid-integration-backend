@@ -389,7 +389,7 @@ class LiabilityStatusViewTest extends TestCase
         $this->assertNull($this->offer(['memo' => $this->memo('institution', answeredAt: $this->at('-3 hours')), 'grantedAt' => $this->at('-1 hour')]), 'older than a granted consent');
 
         $consented = $this->item(['consented_products' => self::WITH]);
-        $this->assertSame('product_unavailable', $this->offer(['item' => $consented, 'memo' => $this->memo('plan')]), 'a memo applies whatever the record says');
+        $this->assertSame('already_consented', $this->offer(['item' => $consented, 'memo' => $this->memo('plan')]), 'row 6 precedes row 8: only a live consent memo overrides already_consented');
     }
 
     #[Test]

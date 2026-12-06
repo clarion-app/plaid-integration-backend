@@ -38,6 +38,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->assertLogoSettings();
         $this->assertOnDemandSettings();
         $this->assertRecurringSettings();
+        $this->assertLiabilitySettings();
 
         $this->publishes([
             __DIR__.'/../config/plaid-integration.php' => config_path('plaid-integration.php'),
@@ -251,6 +252,43 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             (int) config('plaid-integration.recurring_mutex_minutes', 10) < 1 => ['recurring_mutex_minutes', 'at least 1'],
             $timeout < 1 || $timeout > 60 => ['recurring_http_timeout_seconds', 'from 1 to 60'],
             $connect < 1 || $connect > $timeout => ['recurring_http_connect_timeout_seconds', 'from 1 to recurring_http_timeout_seconds'],
+            default => null,
+        };
+
+        if ($problem !== null) {
+            throw new RuntimeException(sprintf('plaid-integration.%s must be %s.', $problem[0], $problem[1]));
+        }
+    }
+
+    /**
+     * The liability settings keep the request rate inside the hourly and
+     * daily ceilings, the unavailable memos at their minimum periods and the
+     * consent step inside one Link token's life; a value outside them would
+     * quietly break the cost ceiling.
+     */
+    private function assertLiabilitySettings(): void
+    {
+        $timeout = (int) config('plaid-integration.liabilities_http_timeout_seconds', 30);
+        $connect = (int) config('plaid-integration.liabilities_http_connect_timeout_seconds', 10);
+        $window = (int) config('plaid-integration.consent_step_window_minutes', 240);
+        $perDay = (int) config('plaid-integration.liabilities_max_requests_per_day', 4);
+        $busyFloor = (int) config('plaid-integration.health_http_timeout_seconds', 10)
+            + (int) config('plaid-integration.health_http_connect_timeout_seconds', 5) + 5;
+
+        $problem = match (true) {
+            (int) config('plaid-integration.liabilities_check_hours', 24) < 24 => ['liabilities_check_hours', 'at least 24'],
+            (int) config('plaid-integration.liabilities_min_interval_minutes', 60) < 60 => ['liabilities_min_interval_minutes', 'at least 60'],
+            $perDay < 1 || $perDay > 4 => ['liabilities_max_requests_per_day', 'from 1 to 4'],
+            (int) config('plaid-integration.liabilities_plan_unavailable_hours', 24) < 24 => ['liabilities_plan_unavailable_hours', 'at least 24'],
+            (int) config('plaid-integration.liabilities_institution_unavailable_days', 7) < 7 => ['liabilities_institution_unavailable_days', 'at least 7'],
+            (int) config('plaid-integration.liabilities_calls_per_run', 10) < 1 => ['liabilities_calls_per_run', 'at least 1'],
+            (int) config('plaid-integration.liabilities_run_seconds', 45) >= 300 => ['liabilities_run_seconds', 'under 300 (the run repeats every five minutes)'],
+            (int) config('plaid-integration.liabilities_mutex_minutes', 10) < 1 => ['liabilities_mutex_minutes', 'at least 1'],
+            $timeout < 1 || $timeout > 60 => ['liabilities_http_timeout_seconds', 'from 1 to 60'],
+            $connect < 1 || $connect > $timeout => ['liabilities_http_connect_timeout_seconds', 'from 1 to liabilities_http_timeout_seconds'],
+            $window < 1 || $window > 240 => ['consent_step_window_minutes', 'from 1 to 240'],
+            (int) config('plaid-integration.consent_confirm_busy_seconds', 30) < $busyFloor => ['consent_confirm_busy_seconds', 'at least health_http_timeout_seconds + health_http_connect_timeout_seconds + 5'],
+            !is_bool(config('plaid-integration.liabilities_on_new_links')) => ['liabilities_on_new_links', 'true or false'],
             default => null,
         };
 

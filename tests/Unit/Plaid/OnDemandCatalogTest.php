@@ -707,6 +707,6 @@ class OnDemandCatalogTest extends TestCase
             $this->assertSame($message, OnDemandCatalog::classify($error, self::LIABILITIES)['message'], 'a constant: the same answer every time');
             $sentences[$message] = true;
         }
-        $this->assertCount(7, $sentences, 'seven different situations with a sentence, seven different sentences');
+        $this->assertCount(8, $sentences, 'eight different situations with a sentence (the nine errors minus NO_LIABILITY_ACCOUNTS), eight different sentences');
     }
 }

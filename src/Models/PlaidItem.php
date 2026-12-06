@@ -36,6 +36,8 @@ class PlaidItem extends Model
         'health_problem',
         'repaired_at',
         'recurring_received_at',
+        'consented_products',
+        'consented_products_at',
     ];
 
     protected $casts = [
@@ -46,6 +48,7 @@ class PlaidItem extends Model
         'health_checked_at'    => 'datetime',
         'repaired_at'          => 'datetime',
         'recurring_received_at' => 'datetime',
+        'consented_products_at' => 'datetime',
     ];
 
     protected function textBounds(): array
@@ -55,7 +58,33 @@ class PlaidItem extends Model
             'institution_id'   => 64,
             'institution_name' => 255,
             'health_problem'   => 255,
+            'consented_products' => 255,
         ];
+    }
+
+    /**
+     * The products Plaid has been seen to hold for this link: a sorted list
+     * of tokens. A link that has never been asked reads 'transactions'.
+     *
+     * @return list<string>
+     */
+    public function consentedProducts(): array
+    {
+        $raw = $this->getAttribute('consented_products');
+        if (!is_string($raw) || $raw === '') {
+            $raw = 'transactions';
+        }
+
+        $tokens = array_values(array_unique(array_filter(explode(',', $raw), fn (string $t) => $t !== '')));
+        sort($tokens);
+
+        return $tokens;
+    }
+
+    /** Whole-token match: 'liabilities_extra' never counts as 'liabilities'. */
+    public function hasConsented(string $product): bool
+    {
+        return in_array($product, $this->consentedProducts(), true);
     }
 
     /**
@@ -130,6 +159,22 @@ class PlaidItem extends Model
     public function recurringCheck(): HasOne
     {
         return $this->hasOne(PlaidRecurringCheck::class, 'plaid_item_id');
+    }
+
+    /** Read-path only: load on instances that are never saved. Not named `liabilities`, which is the resource's status field. */
+    public function liabilityRows(): HasMany
+    {
+        return $this->hasMany(PlaidLiability::class, 'plaid_item_id');
+    }
+
+    public function liabilityCheck(): HasOne
+    {
+        return $this->hasOne(PlaidLiabilityCheck::class, 'plaid_item_id');
+    }
+
+    public function consentSteps(): HasMany
+    {
+        return $this->hasMany(PlaidConsentStep::class, 'plaid_item_id');
     }
 
     public function accounts(): HasMany

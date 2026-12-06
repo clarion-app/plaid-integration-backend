@@ -31,10 +31,12 @@ class PlaidInstitution extends Model
         'oauth',
         'health',
         'health_checked_at',
+        'supports_liabilities',
     ];
 
     protected $casts = [
         'oauth'             => 'boolean',
+        'supports_liabilities' => 'boolean',
         'health_checked_at' => 'datetime',
     ];
 

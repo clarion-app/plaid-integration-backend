@@ -75,6 +75,12 @@ class PlaidAccount extends Model
         return $this->hasOne(PlaidBalanceRead::class, 'plaid_account_id');
     }
 
+    /** Read path only (the writer never loads it on an instance it saves). */
+    public function liability(): HasOne
+    {
+        return $this->hasOne(PlaidLiability::class, 'plaid_account_id');
+    }
+
     public function transactions(): HasMany
     {
         return $this->hasMany(PlaidTransaction::class, 'plaid_account_id');

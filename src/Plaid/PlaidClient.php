@@ -40,9 +40,17 @@ class PlaidClient
     /**
      * /link/token/create. With $accessToken it is an update-mode token (no
      * products); $accountSelection also enables account selection (R11).
+     * $updateProducts (ConsentProducts::updateShape()) is merged into an
+     * update-mode body; $optionalProducts is sent as optional_products on a
+     * new link only. With neither, the body is exactly what it was.
      */
-    public function createLinkToken(string $clientUserId, ?string $accessToken = null, bool $accountSelection = false): array
-    {
+    public function createLinkToken(
+        string $clientUserId,
+        ?string $accessToken = null,
+        bool $accountSelection = false,
+        ?array $updateProducts = null,
+        ?array $optionalProducts = null,
+    ): array {
         $body = [
             'client_name'   => 'Clarion',
             'language'      => 'en',
@@ -53,10 +61,16 @@ class PlaidClient
         if ($accessToken === null) {
             $body['products'] = ['transactions'];
             $body['transactions'] = ['days_requested' => self::DAYS_REQUESTED];
+            if ($optionalProducts !== null && $optionalProducts !== []) {
+                $body['optional_products'] = array_values($optionalProducts);
+            }
         } else {
             $body['access_token'] = $accessToken;
             if ($accountSelection) {
                 $body['update'] = ['account_selection_enabled' => true];
+            }
+            if ($updateProducts !== null) {
+                $body += $updateProducts;
             }
         }
 
@@ -168,6 +182,18 @@ class PlaidClient
         return $this->post('/transactions/recurring/get', ['access_token' => $accessToken]);
     }
 
+    /**
+     * /liabilities/get: the card and loan detail of the link. A billed call.
+     * account_ids is deliberately not sent (research R1): an account closed
+     * since the last download would turn the whole answer into an error.
+     * Every number in LiabilityAnswer::EXACT_KEYS arrives as the exact string
+     * Plaid sent.
+     */
+    public function getLiabilities(string $accessToken): array
+    {
+        return $this->post('/liabilities/get', ['access_token' => $accessToken], \ClarionApp\PlaidIntegration\Sync\LiabilityAnswer::EXACT_KEYS);
+    }
+
     private static function moneyOrNull(mixed $value): ?string
     {
         return is_string($value) || is_int($value) ? (string) $value : null;
@@ -185,12 +211,14 @@ class PlaidClient
     /**
      * json_decode() with every money number kept as the exact string Plaid
      * sent (research R7: amounts never pass through a PHP float). The number
-     * after a money key is quoted before decoding. A key inside a JSON string
+     * after a money key (or after one of $exactKeys, for the one call that
+     * names more) is quoted before decoding. A key inside a JSON string
      * value has escaped quotes, so it never matches.
      */
-    private static function decode(string $raw): mixed
+    private static function decode(string $raw, array $exactKeys = []): mixed
     {
-        $pattern = '/"('.implode('|', self::MONEY_KEYS).')"(\s*):(\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,}\]])/';
+        $keys = array_values(array_unique(array_merge(self::MONEY_KEYS, $exactKeys)));
+        $pattern = '/"('.implode('|', $keys).')"(\s*):(\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,}\]])/';
         $quoted = preg_replace($pattern, '"$1"$2:$3"$4"', $raw);
 
         return json_decode($quoted ?? $raw, true);
@@ -202,7 +230,7 @@ class PlaidClient
     }
 
     /** @throws PlaidError */
-    private function post(string $path, array $body): array
+    private function post(string $path, array $body, array $exactKeys = []): array
     {
         $payload = [
             'client_id' => (string) $this->credential->client_id,
@@ -225,7 +253,7 @@ class PlaidClient
             throw PlaidError::fromResponse($response);
         }
 
-        $decoded = self::decode((string) $response->getBody());
+        $decoded = self::decode((string) $response->getBody(), $exactKeys);
         if (!is_array($decoded)) {
             throw new PlaidError(httpStatus: $response->getStatusCode(), errorCode: PlaidError::CODE_SERVER);
         }
