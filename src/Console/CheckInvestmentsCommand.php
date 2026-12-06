@@ -139,11 +139,13 @@ class CheckInvestmentsCommand extends Command
                 ->orWhereRaw('COALESCE(c.progress_at, c.requested_at) <= ?', [$dead]))
             // The interval gate: never requested, or more than the interval ago.
             ->where(fn ($q) => $q->whereNull('c.requested_at')->orWhere('c.requested_at', '<', $gate))
-            // Owed: never completed (a), a read that failed or left a window to resume (c),
+            // Owed: never completed (a), a consent confirmed since the last request (b), a read that failed or left a window to resume (c),
             // or the routine check after the daily period (d). An accepted incomplete read
             // with nothing left to resume owes no retry.
             ->where(fn ($q) => $q->whereNull('c.completed_at')
                 ->orWhere('c.completed_at', '<=', $daily)
+                ->orWhere(fn ($b) => $b->whereNotNull('g.confirmed_at')
+                    ->where(fn ($r) => $r->whereNull('c.requested_at')->orWhereColumn('g.confirmed_at', '>', 'c.requested_at')))
                 ->orWhere(fn ($b) => $b
                     ->where(fn ($open) => $open->whereNull('c.gap_noted_at')->orWhereNotNull('c.window_start'))
                     ->where(fn ($owes) => $owes->whereIn('c.outcome', $retry)->orWhereNotNull('c.window_start'))))

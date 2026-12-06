@@ -117,11 +117,12 @@ final class InvestmentCheckClaims
                 return null;
             }
 
-            // 6. Owed: a never completed, c a read that failed, stopped part-way or
+            // 6. Owed: a never completed, b a consent confirmed since the last request, c a read that failed, stopped part-way or
             // left a stored window (unless an incomplete read was accepted and
             // nothing is left to resume), or d the routine check after the daily period.
             $accepted = $check->gap_noted_at !== null && $check->window_start === null;
             $owed = $check->completed_at === null
+                || self::consentSince($grantedAt, $check->requested_at)
                 || $now->getTimestamp() >= $check->completed_at->getTimestamp() + self::dailySeconds()
                 || (!$accepted && (in_array($check->outcome, self::RETRY_OUTCOMES, true) || $check->window_start !== null));
             if (!$owed) {
@@ -157,6 +158,13 @@ final class InvestmentCheckClaims
                 ['start' => $window['start'], 'end' => $window['end'], 'offset' => $window['offset']],
             );
         });
+    }
+
+    /** Rule b: a granted confirmation in a later second than the last request (or no request yet). */
+    public static function consentSince(?Carbon $grantedAt, ?Carbon $requestedAt): bool
+    {
+        return $grantedAt !== null
+            && ($requestedAt === null || $grantedAt->getTimestamp() > $requestedAt->getTimestamp());
     }
 
     /**
