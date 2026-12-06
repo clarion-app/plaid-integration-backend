@@ -8,6 +8,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidRecurringCheck;
+use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -15,8 +16,7 @@ use Illuminate\Support\Str;
 /**
  * The claim of one recurring-streams request (spec 143 research R4,
  * contracts/recurring-checks.md §Claim), in one transaction and before any
- * HTTP call. Lock order: sync state, then the check row (the memo between
- * them is added with the unavailable memo; owed rules b to d likewise).
+ * HTTP call. Lock order: sync state, then the memo, then the check row.
  *
  * The check row is inserted first (INSERT IGNORE on the unique link id) and
  * only then locked, so two links never deadlock in an index gap. The
@@ -58,6 +58,11 @@ final class RecurringCheckClaims
                 return null;
             }
 
+            // 3. A live "not available" memo holds the link off (locks the memo row).
+            if (ActionMemos::refusal($itemId, OnDemandCatalog::ACTION_RECURRING_STREAMS, $now) !== null) {
+                return null;
+            }
+
             // 4. Insert first, then lock.
             PlaidRecurringCheck::insertOrIgnore([[
                 'id'            => (string) Str::uuid(),
@@ -84,10 +89,12 @@ final class RecurringCheckClaims
                 return null;
             }
 
-            // 7. Owed: a never received, b changed since, d daily (c, a later
-            // download after "not ready", comes with its phase).
+            // 7. Owed: a never received, b changed since, c a later download
+            // after "not ready", d daily.
             $owed = ($check->received_at === null && $check->outcome !== 'not_ready')
                 || (int) $state->transactions_change_seq > (int) $check->seen_change_seq
+                || ($check->outcome === 'not_ready' && $check->requested_at !== null && $state->last_success_at !== null
+                    && $state->last_success_at->getTimestamp() > $check->requested_at->getTimestamp())
                 || $check->requested_at === null
                 || $now->getTimestamp() >= $check->requested_at->getTimestamp() + self::dailySeconds();
             if (!$owed) {

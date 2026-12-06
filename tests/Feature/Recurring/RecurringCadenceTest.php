@@ -339,7 +339,7 @@ class RecurringCadenceTest extends TestCase
             $this->askViaStandIn();
         }
         $this->assertSame(1, $this->askedAtStandIn(), 'with no later download nothing is asked before the daily check');
-        $this->assertSame(1, $this->asked(), 'and nothing reached the scripted transport');
+        $this->assertSame(0, $this->asked(), 'and nothing reached the scripted transport');
     }
 
     #[Test]

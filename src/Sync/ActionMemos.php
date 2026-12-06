@@ -33,7 +33,7 @@ final class ActionMemos
      * not exist yet takes a gap lock in the index, and two links recording a
      * memo into the same gap would then deadlock on their inserts on InnoDB.
      */
-    public static function remember(PlaidItem|string $item, string $userId, string $action, array $class, ?string $code, Carbon $now): void
+    public static function remember(PlaidItem|string $item, string $userId, string $action, array $class, ?string $code, Carbon $now, ?Carbon $retryAt = null): void
     {
         $itemId = $item instanceof PlaidItem ? $item->id : $item;
         $values = [
@@ -41,7 +41,7 @@ final class ActionMemos
             'kind'            => $class['reason'],
             'message'         => mb_substr((string) $class['message'], 0, 255),
             'answered_at'     => $now,
-            'retry_at'        => $now->copy()->addHours((int) config('plaid-integration.on_demand_unavailable_hours', 24)),
+            'retry_at'        => $retryAt ?? $now->copy()->addHours((int) config('plaid-integration.on_demand_unavailable_hours', 24)),
             'last_error_code' => $code === null ? null : mb_substr($code, 0, 64),
         ];
 

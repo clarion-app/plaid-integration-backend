@@ -5,6 +5,7 @@ namespace ClarionApp\PlaidIntegration\Console;
 use ClarionApp\PlaidIntegration\Http\Resources\ItemResource;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Sync\RecurringCheckClaims;
@@ -94,6 +95,8 @@ class CheckRecurringStreamsCommand extends Command
         return DB::table('plaid_items as i')
             ->join('plaid_item_sync_states as s', 's.plaid_item_id', '=', 'i.id')
             ->leftJoin('plaid_recurring_checks as c', 'c.plaid_item_id', '=', 'i.id')
+            ->leftJoin('plaid_action_memos as m', fn ($j) => $j->on('m.plaid_item_id', '=', 'i.id')
+                ->where('m.action', '=', OnDemandCatalog::ACTION_RECURRING_STREAMS))
             ->whereNull('i.deleted_at')
             ->whereNull('i.disconnected_at')
             ->whereIn('s.status', [
@@ -106,6 +109,8 @@ class CheckRecurringStreamsCommand extends Command
                 ->from('plaid_item_secrets as k')
                 ->whereColumn('k.plaid_item_id', 'i.id')
                 ->whereNull('k.deleted_at'))
+            // No live "not available" memo.
+            ->where(fn ($q) => $q->whereNull('m.retry_at')->orWhere('m.retry_at', '<=', $now->copy()->startOfSecond()))
             // The interval gate: never requested, or more than the interval ago.
             ->where(fn ($q) => $q->whereNull('c.requested_at')->orWhere('c.requested_at', '<', $gate))
             // Owed: a never received (not waiting on a later download), b
@@ -114,6 +119,7 @@ class CheckRecurringStreamsCommand extends Command
                 ->where(fn ($a) => $a->whereNull('c.received_at')
                     ->where(fn ($o) => $o->whereNull('c.outcome')->orWhere('c.outcome', '!=', 'not_ready')))
                 ->orWhereColumn('s.transactions_change_seq', '>', DB::raw('COALESCE(c.seen_change_seq, 0)'))
+                ->orWhere(fn ($n) => $n->where('c.outcome', 'not_ready')->whereColumn('s.last_success_at', '>', 'c.requested_at'))
                 ->orWhereNull('c.requested_at')
                 ->orWhere('c.requested_at', '<=', $daily))
             ->orderByRaw('CASE WHEN c.requested_at IS NULL THEN 0 ELSE 1 END')

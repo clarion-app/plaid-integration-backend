@@ -23,12 +23,14 @@ use Illuminate\Support\Facades\DB;
  * instance for the same reason. Unchanged streams are not saved, so an
  * unchanged answer publishes nothing.
  *
- * Not built yet (later phases): the memo and the not-ready,
- * unavailable and link branches of a failure, the broadcast.
+ * The memo is written last (R8 exception): only the classification of
+ * Plaid's answer says whether to remember or forget it.
  */
 final class RecurringStreamWriter
 {
     private const DECIMALS = ['average_amount', 'last_amount'];
+
+    private bool $linkErrored = false;
 
     /**
      * @param array|null $answer Plaid's decoded body; null with no error counts as a malformed answer
@@ -37,11 +39,18 @@ final class RecurringStreamWriter
     {
         $now = $now->copy()->startOfSecond();
 
+        $this->linkErrored = false;
         $userId = DB::transaction(fn () => $this->write($itemId, $attemptId, $answer, $error, $now));
 
         // After the commit; a stale record returned null and announces nothing.
         if ($userId !== null) {
             RecurringBroadcast::send($userId, $itemId);
+            if ($this->linkErrored) {
+                $fresh = PlaidItem::find($itemId);
+                if ($fresh !== null) {
+                    ItemStatusBroadcast::send($fresh);
+                }
+            }
         }
     }
 
@@ -65,7 +74,7 @@ final class RecurringStreamWriter
         }
 
         if ($error !== null) {
-            $this->fail($check, OnDemandCatalog::classify($error, OnDemandCatalog::ACTION_RECURRING_STREAMS)['message'], $error->errorCode);
+            $this->failure($item, $state, $check, $error, $now);
 
             return (string) $item->user_id;
         }
@@ -94,8 +103,61 @@ final class RecurringStreamWriter
             'received_at'     => $now,
             'seen_change_seq' => (int) $check->claimed_change_seq,
         ])->save();
+        ActionMemos::forget($itemId, OnDemandCatalog::ACTION_RECURRING_STREAMS);
 
         return (string) $item->user_id;
+    }
+
+    /** R5 step 4. Stored streams are never touched; the memo is written last. */
+    private function failure(PlaidItem $item, PlaidItemSyncState $state, PlaidRecurringCheck $check, PlaidError $error, Carbon $now): void
+    {
+        $class = OnDemandCatalog::classify($error, OnDemandCatalog::ACTION_RECURRING_STREAMS);
+        $code = $error->errorCode;
+
+        switch ($class['kind']) {
+            case OnDemandCatalog::KIND_NOT_READY:
+                $check->forceFill([
+                    'state'           => 'idle',
+                    'outcome'         => 'not_ready',
+                    'message'         => $class['message'],
+                    'last_error_code' => $code,
+                    'seen_change_seq' => (int) $check->claimed_change_seq,
+                ])->save();
+                break;
+            case OnDemandCatalog::KIND_UNAVAILABLE:
+                $check->forceFill([
+                    'state'           => 'idle',
+                    'outcome'         => 'unavailable',
+                    'message'         => $class['message'],
+                    'last_error_code' => $code,
+                ])->save();
+                $claimedAt = $check->requested_at ?? $now;
+                ActionMemos::remember(
+                    $item,
+                    (string) $item->user_id,
+                    OnDemandCatalog::ACTION_RECURRING_STREAMS,
+                    $class,
+                    $code,
+                    $now,
+                    $claimedAt->copy()->startOfSecond()
+                        ->addHours((int) config('plaid-integration.recurring_unavailable_hours', 24))
+                        ->addSecond(),
+                );
+                break;
+            case OnDemandCatalog::KIND_LINK:
+                app(LinkErrorRecorder::class)->apply($state, $error, $class['outcome']);
+                $state->save();
+                $check->forceFill([
+                    'state'           => 'idle',
+                    'outcome'         => 'link_error',
+                    'message'         => $class['message'],
+                    'last_error_code' => $code,
+                ])->save();
+                $this->linkErrored = true;
+                break;
+            default: // keys, temporary
+                $this->fail($check, $class['message'], $code);
+        }
     }
 
     private function fail(PlaidRecurringCheck $check, string $message, string $code): void
