@@ -30,6 +30,9 @@ use Illuminate\Support\Carbon;
  * before Plaid is called (T070). With mode consent and a product it starts
  * the consent step for that product: update-mode Link that asks the bank for
  * one more permission. It never changes the link itself.
+ *
+ * A new link's token runs the optional-product ladder described on
+ * newLinkToken(): at most 4 /link/token/create calls per click.
  */
 class LinkTokenController
 {
@@ -166,10 +169,30 @@ class LinkTokenController
     }
 
     /**
-     * A new link's token asks for the optional product unless the switch is
-     * off or this owner's keys are remembered as lacking it. A refusal for a
-     * plan or institution reason is retried once without the optional
-     * product, so the product can never block linking; at most two calls.
+     * A new link's token asks for every enabled optional product that this
+     * owner's keys are not remembered as lacking (explicit or inferred
+     * refusal). Plaid's refusal does not say which product it refused, so a
+     * plan refusal climbs a ladder, every step classified with the step's
+     * product action:
+     *
+     * 1. S = the enabled, non-refused products, in NEW_LINK_OPTIONAL order.
+     *    S empty: one call with transactions only.
+     * 2. Call with S. Accepted: done.
+     * 3. Refused for the plan: with one product in S remember it and call
+     *    with transactions only. With two, call with S[0] alone. Accepted:
+     *    remember an inferred refusal for S[1] (stored as `{product}:inferred`,
+     *    skipped by the next new link but never hiding the consent action).
+     *    Refused for the plan: remember S[0], call with S[1] alone; accepted:
+     *    done; refused for the plan: remember S[1] and call with transactions
+     *    only.
+     * 4. Refused because the institution lacks the product at any step: one
+     *    call with transactions only, nothing remembered.
+     * 5. Any other failure: thrown, no further call.
+     *
+     * At most 4 /link/token/create calls per click, and only on the first
+     * refused click: the remembered refusals make the next click's S exact.
+     * Each refusal is one upsert. With both switches off the refusals are
+     * never read. A product can never block linking.
      *
      * @return array<string, mixed>
      *
@@ -177,26 +200,68 @@ class LinkTokenController
      */
     private function newLinkToken(PlaidClient $client, string $userId, PlaidCredential $credential): array
     {
-        if (config('plaid-integration.liabilities_on_new_links', true) !== true) {
+        $enabled = array_values(array_filter(ConsentProducts::NEW_LINK_OPTIONAL, fn (string $p) => ConsentProducts::onNewLinks($p)));
+        if ($enabled === []) {
             return $client->createLinkToken($userId);
         }
 
         $now = Carbon::now();
         $fingerprint = LinkAvailability::fingerprintOf($credential);
-        if (ProductRefusals::live($userId, $fingerprint, OnDemandCatalog::ACTION_LIABILITIES, $now) !== null) {
+        $refused = ProductRefusals::refusedForNewLink($userId, $fingerprint, $enabled, $now);
+        $set = array_values(array_diff($enabled, $refused));
+        if ($set === []) {
             return $client->createLinkToken($userId);
         }
 
-        try {
-            return $client->createLinkToken($userId, optionalProducts: ConsentProducts::NEW_LINK_OPTIONAL);
-        } catch (PlaidError $error) {
-            $class = OnDemandCatalog::classify($error, OnDemandCatalog::ACTION_LIABILITIES);
-            if (($class['kind'] ?? null) !== OnDemandCatalog::KIND_UNAVAILABLE) {
-                throw $error;
+        // Returns the token, or the refusal and whether it was for the plan; throws for any other failure.
+        $attempt = function (array $products) use ($client, $userId): array {
+            try {
+                return ['token' => $client->createLinkToken($userId, optionalProducts: $products)];
+            } catch (PlaidError $error) {
+                $class = OnDemandCatalog::classify($error, OnDemandCatalog::productOf(end($products)));
+                if (($class['kind'] ?? null) !== OnDemandCatalog::KIND_UNAVAILABLE) {
+                    throw $error;
+                }
+
+                return ['error' => $error, 'plan' => ($class['reason'] ?? null) === OnDemandCatalog::REASON_PLAN];
             }
-            if (($class['reason'] ?? null) === OnDemandCatalog::REASON_PLAN && $fingerprint !== null) {
-                ProductRefusals::remember($userId, $fingerprint, OnDemandCatalog::ACTION_LIABILITIES, $error->errorCode, $now);
+        };
+        $remember = function (string $product, PlaidError $error, bool $inferred = false) use ($userId, $fingerprint, $now): void {
+            if ($fingerprint !== null) {
+                ProductRefusals::remember($userId, $fingerprint, $product, $error->errorCode, $now, $inferred);
             }
+        };
+
+        $first = $attempt($set);
+        if (isset($first['token'])) {
+            return $first['token'];
+        }
+        if (!$first['plan']) {
+            return $client->createLinkToken($userId);
+        }
+        if (count($set) === 1) {
+            $remember($set[0], $first['error']);
+
+            return $client->createLinkToken($userId);
+        }
+
+        $second = $attempt([$set[0]]);
+        if (isset($second['token'])) {
+            $remember($set[1], $first['error'], true);
+
+            return $second['token'];
+        }
+        if (!$second['plan']) {
+            return $client->createLinkToken($userId);
+        }
+        $remember($set[0], $second['error']);
+
+        $third = $attempt([$set[1]]);
+        if (isset($third['token'])) {
+            return $third['token'];
+        }
+        if ($third['plan']) {
+            $remember($set[1], $third['error']);
         }
 
         return $client->createLinkToken($userId);

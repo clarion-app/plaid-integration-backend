@@ -14,7 +14,7 @@ final class ConsentProducts
     public const CONSENTABLE = ['liabilities', 'investments'];
 
     /** Products a new link asks for as optional ones (never required, so linking cannot be blocked). */
-    public const NEW_LINK_OPTIONAL = ['liabilities'];
+    public const NEW_LINK_OPTIONAL = ['liabilities', 'investments'];
 
     /**
      * The extra fields of an update-mode link token that add $product.
