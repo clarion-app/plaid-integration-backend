@@ -46,9 +46,22 @@ class ConsentCatalogTest extends TestCase
     #[Test]
     public function the_consentable_products_and_their_update_mode_shape(): void
     {
-        $this->assertSame(['liabilities'], ConsentProducts::CONSENTABLE);
+        $this->assertSame(['liabilities', 'investments'], ConsentProducts::CONSENTABLE);
         $this->assertSame(['liabilities'], ConsentProducts::NEW_LINK_OPTIONAL);
         $this->assertSame(['additional_consented_products' => ['liabilities']], ConsentProducts::updateShape('liabilities'));
+    }
+
+    #[Test]
+    public function investments_has_its_own_update_mode_shape_and_each_product_reads_its_own_new_link_switch(): void
+    {
+        $this->assertSame(['additional_consented_products' => ['investments']], ConsentProducts::updateShape('investments'));
+
+        foreach ([[true, false], [false, true], [true, true], [false, false]] as [$liabilities, $investments]) {
+            config(['plaid-integration.liabilities_on_new_links' => $liabilities, 'plaid-integration.investments_on_new_links' => $investments]);
+
+            $this->assertSame($liabilities, ConsentProducts::onNewLinks('liabilities'), 'liabilities reads liabilities_on_new_links');
+            $this->assertSame($investments, ConsentProducts::onNewLinks('investments'), 'investments reads investments_on_new_links');
+        }
     }
 
     #[Test]
