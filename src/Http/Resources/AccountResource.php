@@ -3,7 +3,9 @@
 namespace ClarionApp\PlaidIntegration\Http\Resources;
 
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
+use ClarionApp\PlaidIntegration\Sync\BalanceReadState;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
@@ -32,11 +34,46 @@ class AccountResource extends JsonResource
             'current_balance'    => $account->current_balance,
             'available_balance'  => $account->available_balance,
             'balance_updated_at' => ItemResource::iso($account->balance_updated_at),
+            'balance_source'     => $account->balance_realtime_at !== null ? 'realtime' : 'cached',
+            'balance_realtime_at' => ItemResource::iso($account->balance_realtime_at),
             'closed'             => $account->closed_at !== null,
             'disconnected'       => (bool) $account->item?->isDisconnected(),
             'credit_limit'       => $limit,
             'credit_utilization' => self::utilization($limit, $account->current_balance),
+            'realtime_balance'   => $this->realtimeBalance($account),
         ];
+    }
+
+    /**
+     * The account as it is now, with what an Account shows (the link, its
+     * state and memos, the reading row), loaded for reading only: this
+     * instance must never be saved, because the bridge publishes the saved
+     * model's toArray() with every loaded relation.
+     */
+    public static function fresh(PlaidAccount $account): PlaidAccount
+    {
+        return PlaidAccount::withTrashed()
+            ->with(['item.syncState', 'item.actionMemos', 'balanceRead'])
+            ->find($account->id) ?? $account;
+    }
+
+    /** @return array<string, mixed> */
+    private function realtimeBalance(PlaidAccount $account): array
+    {
+        $item = $account->item;
+        $reading = $account->relationLoaded('balanceRead') ? $account->balanceRead : $account->balanceRead()->first();
+        $memos = $item->relationLoaded('actionMemos') ? $item->actionMemos : $item->actionMemos()->get();
+
+        return BalanceReadState::view(
+            $reading,
+            $item->relationLoaded('syncState') ? $item->syncState : $item->syncState()->first(),
+            $item,
+            $account,
+            $memos->firstWhere('action', BalanceReadState::ACTION),
+            ItemResource::hasSecret($item),
+            ItemResource::keysChanged($item),
+            Carbon::now(),
+        );
     }
 
     /** The stored limit, only for a credit account and only when above zero. */

@@ -149,7 +149,7 @@ class ItemResource extends JsonResource
      * with. A list sets the owner's fingerprint once as the `keyFingerprint`
      * relation (so no per-item query); a single link reads it itself.
      */
-    private static function keysChanged(PlaidItem $item): bool
+    public static function keysChanged(PlaidItem $item): bool
     {
         if ($item->relationLoaded(self::FINGERPRINT_RELATION)) {
             return LinkAvailability::keysChangedAgainst($item, $item->getRelation(self::FINGERPRINT_RELATION)['fingerprint']);
@@ -159,7 +159,7 @@ class ItemResource extends JsonResource
     }
 
     /** Whether this node holds the link's token: `withExists('secret')` on a list, a query otherwise. */
-    private static function hasSecret(PlaidItem $item): bool
+    public static function hasSecret(PlaidItem $item): bool
     {
         $loaded = $item->getAttribute('secret_exists');
 

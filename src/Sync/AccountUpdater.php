@@ -2,7 +2,9 @@
 
 namespace ClarionApp\PlaidIntegration\Sync;
 
+use ClarionApp\PlaidIntegration\Casts\PlainDecimalCast;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidBalanceRead;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClient;
@@ -28,12 +30,15 @@ class AccountUpdater
 
     public function update(PlaidItem $item, PlaidClient $client, string $accessToken): void
     {
+        // Clarion's clock immediately before Plaid's cache is read (R6): a
+        // per-run value, no column.
+        $readAt = Carbon::now();
         $response = $client->getAccounts($accessToken);
         $listed = array_values(array_filter((array) ($response['accounts'] ?? []), 'is_array'));
         $now = Carbon::now();
         $userId = (string) $item->user_id;
 
-        DB::transaction(function () use ($item, $listed, $now, $userId) {
+        DB::transaction(function () use ($item, $listed, $now, $userId, $readAt) {
             // Same rule as a sync page (R5): nothing is written once removal
             // has committed, and the row lock orders this after it.
             $state = PlaidItemSyncState::where('plaid_item_id', $item->id)->lockForUpdate()->first();
@@ -48,7 +53,7 @@ class AccountUpdater
                     continue;
                 }
                 $seen[] = $plaidId;
-                $this->upsert($item, $userId, $plaidId, $entry, $now);
+                $this->upsert($item, $userId, $plaidId, $entry, $now, $readAt);
             }
 
             $missing = PlaidAccount::where('plaid_item_id', $item->id)
@@ -62,7 +67,7 @@ class AccountUpdater
         });
     }
 
-    private function upsert(PlaidItem $item, string $userId, string $plaidId, array $entry, Carbon $now): void
+    private function upsert(PlaidItem $item, string $userId, string $plaidId, array $entry, Carbon $now, Carbon $readAt): void
     {
         $account = PlaidAccount::withTrashed()
             ->where('user_id', $userId)
@@ -97,7 +102,9 @@ class AccountUpdater
             'current_balance'   => TransactionSyncer::moneyString($balances['current'] ?? null),
             'available_balance' => TransactionSyncer::moneyString($balances['available'] ?? null),
         ];
-        if (ChangeWriter::decimalsDiffer($account, $newBalances, self::BALANCES)) {
+        if ($account->exists && $account->balance_realtime_at !== null) {
+            $this->applyToMarked($account, $newBalances, $now, $readAt);
+        } elseif (ChangeWriter::decimalsDiffer($account, $newBalances, self::BALANCES)) {
             ChangeWriter::assign($account, $newBalances, self::BALANCES);
             $account->balance_updated_at = $now;
         }
@@ -116,6 +123,71 @@ class AccountUpdater
         }
 
         ChangeWriter::saveIfChanged($account);
+    }
+
+    /**
+     * The cached pair $new against an account carrying a real-time mark (R6).
+     * The reading row is locked by query (after the sync-state row, before the
+     * account is saved) and is never set as a relation on $account, which the
+     * bridge publishes with toArray().
+     *
+     * @param array{current_balance: ?string, available_balance: ?string} $new
+     */
+    private function applyToMarked(PlaidAccount $account, array $new, Carbon $now, Carbon $readAt): void
+    {
+        $row = PlaidBalanceRead::where('plaid_account_id', $account->id)->lockForUpdate()->first();
+        $hasBaseline = $row !== null && ($row->baseline_current !== null || $row->baseline_available !== null);
+
+        if (!$hasBaseline) {
+            // Cannot happen in normal operation. A cache that has not changed
+            // leaves the reading; anything else is today's behaviour.
+            if (ChangeWriter::decimalsDiffer($account, $new, self::BALANCES)) {
+                ChangeWriter::assign($account, $new, self::BALANCES);
+                $account->balance_updated_at = $now;
+                $account->balance_realtime_at = null;
+            }
+
+            return;
+        }
+
+        $cached = [$new['current_balance'], $new['available_balance']];
+        $baseline = [$row->baseline_current, $row->baseline_available];
+        if (!self::pairsDiffer($cached, $baseline)) {
+            return; // Plaid's cache has not moved
+        }
+
+        $follow = fn () => $row->forceFill(['baseline_current' => $cached[0], 'baseline_available' => $cached[1]])->save();
+
+        // Stored timestamps are whole seconds: a pair read in the same second
+        // as the reading, or earlier, counts as read before it.
+        if ($readAt->getTimestamp() <= $account->balance_realtime_at->getTimestamp()) {
+            $follow();
+
+            return;
+        }
+
+        if (!self::pairsDiffer($cached, [$account->current_balance, $account->available_balance])) {
+            $follow(); // Plaid's cache caught up with the reading
+
+            return;
+        }
+
+        ChangeWriter::assign($account, $new, self::BALANCES);
+        $account->balance_updated_at = $now;
+        $account->balance_realtime_at = null;
+        $follow();
+    }
+
+    /** ChangeWriter::decimalsDiffer semantics: scale 4, null-aware. */
+    private static function pairsDiffer(array $a, array $b): bool
+    {
+        foreach ([0, 1] as $i) {
+            if (PlainDecimalCast::normalize($a[$i], 4) !== PlainDecimalCast::normalize($b[$i], 4)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function stringOrNull(mixed $value): ?string

@@ -2,15 +2,22 @@
 
 namespace ClarionApp\PlaidIntegration\Events;
 
+use ClarionApp\PlaidIntegration\Http\Resources\AccountResource;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
 
 /**
- * SHAPE-ONLY STUB (spec 142 Phase 4 tests; payload added by T060). One
- * account's live update on private-User.{user_id}. Fire it through
- * Sync\AccountBroadcast. Today the payload is empty.
+ * One account's live update on private-User.{user_id} (contracts/api.md,
+ * research R12): queued, started and ended readings.
+ *
+ * ShouldBroadcastNow: it is fired from inside the queued reading job. The
+ * payload is the Account resource resolved fresh plus `item_id`, the same
+ * projection GET /items uses, so a pushed account cannot disagree with a
+ * fetched one. It holds no secret, attempt id or baseline.
+ *
+ * Fire it through Sync\AccountBroadcast, which wraps event() in a try/catch.
  */
 class PlaidAccountChanged implements ShouldBroadcastNow
 {
@@ -29,6 +36,8 @@ class PlaidAccountChanged implements ShouldBroadcastNow
     /** @return array<string, mixed> */
     public function broadcastWith(): array
     {
-        return [];
+        $account = AccountResource::fresh($this->account);
+
+        return AccountResource::make($account)->resolve() + ['item_id' => (string) $account->plaid_item_id];
     }
 }

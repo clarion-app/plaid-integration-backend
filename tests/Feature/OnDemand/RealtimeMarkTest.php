@@ -237,6 +237,57 @@ class RealtimeMarkTest extends TestCase
     }
 
     /**
+     * Stored timestamps are whole seconds (research R6, data-model): a cached pair
+     * read in the SAME second as the reading, or earlier, counts as read before it,
+     * so the reading and its mark are kept and only the baseline moves.
+     */
+    #[Test]
+    public function a_pair_read_in_the_same_second_as_the_reading_is_treated_as_read_before_it(): void
+    {
+        $this->link();
+        $this->reading(120.5, 118.0);
+        $readingAt = Carbon::parse($this->accountJson('acc-1')['balance_realtime_at']);
+        $this->page++;
+        $this->requestSync($this->itemId); // travels a minute on
+        $this->travelTo($readingAt->copy()->addMilliseconds(400)); // the download reads in the reading's second
+        $this->assertTrue(Carbon::now()->format('Y-m-d H:i:s') === $readingAt->format('Y-m-d H:i:s'), 'premise: the same second');
+        DB::table('jobs')->update(['available_at' => Carbon::now()->getTimestamp()]); // the clock went back: let the worker take it
+        $this->bridge->reset();
+
+        $this->runQueuedSync($this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-same-second')], $this->balanceAccounts(130.0, 125.0)); // C differs from B and R
+
+        $this->assertNoFailedJobs();
+        $account = $this->accountJson('acc-1');
+        $this->assertSame('120.5000', $account['current_balance'], 'the reading is kept');
+        $this->assertSame('118.0000', $account['available_balance']);
+        $this->assertSame('realtime', $account['balance_source']);
+        $this->assertSame(['130.0000', '125.0000'], $this->baseline(), 'the baseline becomes the pair the download read');
+        $this->assertSame([], $this->published('acc-1'), 'no bridged publish of the account');
+    }
+
+    /**
+     * R6, not pinned by its table: a marked account with no reading row whose download
+     * brings the pair already stored. Plaid's cache has not changed, so the reading and
+     * its mark stay (nothing is written).
+     */
+    #[Test]
+    public function a_marked_account_with_no_reading_row_keeps_the_reading_when_the_cached_pair_equals_the_stored_pair(): void
+    {
+        $this->link();
+        $this->reading(120.5, 118.0);
+        DB::table('plaid_balance_reads')->where('plaid_account_id', $this->accountId('acc-1'))->delete();
+        $before = $this->accountRow('acc-1');
+        $this->bridge->reset();
+
+        $this->download(120.5, 118.0); // C = the stored (reading) pair
+
+        $this->assertEquals($before, $this->accountRow('acc-1'), 'the account row, mark included, is byte-identical');
+        $this->assertSame('realtime', $this->sourceOf('acc-1'));
+        $this->assertSame([], $this->published('acc-1'), 'no bridged publish');
+        $this->assertSame(0, DB::table('plaid_balance_reads')->count(), 'a download creates no reading row');
+    }
+
+    /**
      * R6 read time (I2), order (a): the download's /accounts/get is answered through a
      * transport callback that first lets a real worker run the queued reading, so the
      * reading commits after the download read Plaid's cache and before the download commits.
