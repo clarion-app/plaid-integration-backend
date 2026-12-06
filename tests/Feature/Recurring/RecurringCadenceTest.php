@@ -4,6 +4,8 @@ namespace Tests\Feature\Recurring;
 
 use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
+use ClarionApp\PlaidIntegration\Sync\ActionMemos;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
@@ -388,5 +390,37 @@ class RecurringCadenceTest extends TestCase
         $this->travelTo($this->t0->copy()->addSeconds(86400 + 3601));
         $this->askViaStandIn();
         $this->assertSame(2, $this->askedAtStandIn(), 'exactly once');
+    }
+
+    /**
+     * Phase 9 mutation 10: the claim re-checks the "not available" memo under
+     * its own locks, because an overlapping run can write one after this
+     * run's candidate list was read. While link A is being asked (the
+     * scripted answer is the overlapping run recording its answer for link B),
+     * link B, already on the list, is refused at its claim.
+     */
+    #[Test]
+    public function a_memo_written_while_the_run_is_under_way_holds_a_listed_link_off(): void
+    {
+        $a = $this->linkForRecurring($this->owner, $this->plaid, 'a');
+        $b = $this->linkForRecurring($this->owner, $this->plaid, 'b');
+        $this->travelTo($this->t0->copy()->addMinute());
+
+        // Whichever link the run takes first is the one asked; the other is refused.
+        $other = fn (string $token) => $token === $this->accessTokenFor('a') ? $b : $a;
+        $this->answerStreamsWith($this->plaid, function (array $body) use ($other) {
+            ActionMemos::remember($other((string) $body['access_token']), (string) $this->owner->id, OnDemandCatalog::ACTION_RECURRING_STREAMS, [
+                'reason' => OnDemandCatalog::REASON_INSTITUTION,
+                'message' => 'Recurring payments are not available for this institution.',
+            ], 'PRODUCTS_NOT_SUPPORTED', Carbon::now());
+
+            return PlaidResponses::recurringGet([], []);
+        });
+
+        $this->runRecurringCheck();
+
+        $this->assertCount(1, $this->streamRequestTokens($this->plaid), 'only the first link was asked; the second was on the list but its memo was live at the claim');
+        $this->assertSame(1, DB::table('plaid_recurring_checks')->whereNotNull('requested_at')->count(), 'the second link was never claimed');
+        $this->assertSame(1, DB::table('plaid_recurring_checks')->whereNotNull('received_at')->count(), 'premise: the first was recorded');
     }
 }

@@ -104,8 +104,9 @@ class RecurringMembershipRaceTest extends RealDatabaseTestCase
 
     /**
      * @param 'check_first'|'download_first' $order which side commits first
+     * @param bool $removesPending whether the replacing page also removes the pending id (Plaid may leave that to a later page)
      */
-    private function race(string $order): void
+    private function race(string $order, bool $removesPending = true): void
     {
         $this->assertReady();
         if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
@@ -125,7 +126,7 @@ class RecurringMembershipRaceTest extends RealDatabaseTestCase
         $plaid = ScriptedPlaidTransport::make();
         $plaid->bind($this->app);
         $plaid->routeAlways('/accounts/get', fn () => PlaidResponses::accountsGet([PlaidResponses::account('acc-1', current: 110, available: 100)], 'item-race'));
-        $plaid->routeAlways('/transactions/sync', function (RequestInterface $request) use (&$phase, $dir, $log, $order) {
+        $plaid->routeAlways('/transactions/sync', function (RequestInterface $request) use (&$phase, $dir, $log, $order, $removesPending) {
             if ($phase === 'seed') {
                 return PlaidResponses::syncPage(added: [
                     PlaidResponses::transaction('gym-1', 'acc-1', amount: 30, date: '2026-11-01', name: 'GYM'),
@@ -144,7 +145,7 @@ class RecurringMembershipRaceTest extends RealDatabaseTestCase
 
             return PlaidResponses::syncPage(
                 added: [PlaidResponses::transaction('gym-posted', 'acc-1', amount: 30, date: '2026-12-02', name: 'GYM', pendingTransactionId: 'gym-pending')],
-                removed: ['gym-pending'],
+                removed: $removesPending ? ['gym-pending'] : [],
                 nextCursor: 'cursor-race-2',
                 updateStatus: 'HISTORICAL_UPDATE_COMPLETE',
             );
@@ -214,12 +215,12 @@ class RecurringMembershipRaceTest extends RealDatabaseTestCase
             $check = DB::table('plaid_recurring_checks')->where('plaid_item_id', $itemId)->sole();
             $this->assertSame(['idle', 'ok'], [$check->state, $check->outcome], 'premise: the check ended ok');
             $this->assertSame(
-                [1, 0],
+                [1, $removesPending ? 0 : 1],
                 [
                     DB::table('plaid_transactions')->where('plaid_transaction_id', 'gym-posted')->whereNull('deleted_at')->count(),
                     DB::table('plaid_transactions')->where('plaid_transaction_id', 'gym-pending')->whereNull('deleted_at')->count(),
                 ],
-                'premise: the download replaced the pending row with the posted one'
+                'premise: the download stored the posted row, and the pending row is gone only when the page removed it'
             );
 
             $detail = $this->actingAs($user, 'api')
@@ -250,5 +251,22 @@ class RecurringMembershipRaceTest extends RealDatabaseTestCase
     public function when_the_download_commits_first_the_detail_lists_the_posted_row_once(): void
     {
         $this->race('download_first');
+    }
+
+    /**
+     * Phase 9 mutation 18: while the pending row still exists beside its
+     * posted replacement (the page did not remove it), the posted row is the
+     * one listed, once, in either commit order.
+     */
+    #[Test]
+    public function when_the_page_leaves_the_pending_row_in_place_the_detail_still_lists_the_posted_row_once_record_first(): void
+    {
+        $this->race('check_first', removesPending: false);
+    }
+
+    #[Test]
+    public function when_the_page_leaves_the_pending_row_in_place_the_detail_still_lists_the_posted_row_once_download_first(): void
+    {
+        $this->race('download_first', removesPending: false);
     }
 }
