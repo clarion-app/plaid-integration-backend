@@ -22,6 +22,7 @@ use Tests\TestCase;
 class BridgeBoundaryTest extends TestCase
 {
     use ChecksHealth, ServesLogos, SeedsLogoRows, StoresLogoBytes;
+    use \Tests\Feature\Concerns\FetchesFromBank, \Tests\Feature\Concerns\ReadsRealtimeBalance;
 
     private const BRIDGED = ['plaid_items', 'plaid_accounts', 'plaid_transactions'];
     private const UNBRIDGED = ['plaid_credentials', 'plaid_item_secrets', 'plaid_item_sync_states'];
@@ -413,5 +414,165 @@ class BridgeBoundaryTest extends TestCase
         $this->assertSame(0, $this->runHealthCheck());
         $this->assertSame(1, DB::table('plaid_institution_logos')->count(), 'the next daily check keeps the logo');
         $this->assertCount(1, $spy->payloadsFor('plaid_institution_logos'));
+    }
+
+    // ------------------------------------------------------------ spec 142 (T079)
+
+    /** @return list<string> every key at every depth of every published plaid_accounts payload */
+    private function accountPayloadKeys(RecordingMultiChain $bridge): array
+    {
+        $keys = [];
+        foreach ($bridge->payloadsFor('plaid_accounts') as $entry) {
+            array_walk_recursive($entry, function ($value, $key) use (&$keys) {
+                $keys[] = (string) $key;
+            });
+            $stack = [$entry];
+            while ($stack) {
+                $node = array_pop($stack);
+                foreach ($node as $key => $value) {
+                    $keys[] = (string) $key;
+                    if (is_array($value)) {
+                        $stack[] = $value;
+                    }
+                }
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    private function assertAccountPayloadsAreClean(RecordingMultiChain $bridge, string $when): void
+    {
+        $keys = $this->accountPayloadKeys($bridge);
+        $this->assertContains('balance_realtime_at', $keys, "premise ({$when}): the published account carries the mark column");
+        foreach (['balance_read', 'baseline_current', 'baseline_available'] as $forbidden) {
+            $this->assertNotContains($forbidden, $keys, "no published plaid_accounts payload carries {$forbidden} ({$when})");
+        }
+    }
+
+    /** The last plaid_accounts payload published for one account, or null. */
+    private function lastAccountPayload(RecordingMultiChain $bridge, string $plaidAccountId): ?array
+    {
+        $id = $this->accountId($plaidAccountId);
+        $found = null;
+        foreach ($bridge->payloadsFor('plaid_accounts') as $entry) {
+            if (($entry['tableData']['id'] ?? null) === $id) {
+                $found = $entry['tableData'];
+            }
+        }
+
+        return $found;
+    }
+
+    #[Test]
+    public function a_reading_publishes_the_account_with_its_mark_and_no_payload_ever_carries_the_reading_row_or_its_baselines(): void
+    {
+        $this->setUpBalanceLink();
+        $bridge = $this->enableRecordingBridge();
+
+        // After a reading.
+        $this->readBalance('acc-2', 400.5, 599.5);
+        $payload = $this->lastAccountPayload($bridge, 'acc-2');
+        $this->assertNotNull($payload, 'premise: the reading published the account');
+        $this->assertSame('400.5000', $payload['current_balance']);
+        $this->assertArrayHasKey('balance_realtime_at', $payload, 'the mark column replicates with the account');
+        $this->assertNotNull($payload['balance_realtime_at'], 'the mark replicates with the account');
+        $this->assertTrue(\Illuminate\Support\Carbon::parse($payload['balance_realtime_at'])->equalTo(\Illuminate\Support\Carbon::now()), 'and carries the reading time');
+        $this->assertAccountPayloadsAreClean($bridge, 'after a reading');
+
+        // After a list that eager-loads the reading rows, and then a download that saves the account.
+        $this->itemJson();
+        $this->downloadCard($bridge, 300.0, 280.0, 'the cache moved somewhere else');
+        $moved = $this->lastAccountPayload($bridge, 'acc-2');
+        $this->assertSame('300.0000', $moved['current_balance']);
+        $this->assertArrayHasKey('balance_realtime_at', $moved);
+        $this->assertNull($moved['balance_realtime_at'], 'the mark is cleared in the published payload');
+    }
+
+    /** One later download of the card account, then the clean-payload check on everything published so far. */
+    private function downloadCard(RecordingMultiChain $bridge, float $cardCurrent, float $cardAvailable, string $when): void
+    {
+        $before = count($bridge->payloadsFor('plaid_accounts'));
+        $this->itemJson();
+        $this->syncAgain($this->itemId, $this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-bridge-'.$before.'-'.$cardCurrent)],
+            $this->balanceAccounts(110.0, 100.0, $cardCurrent, $cardAvailable));
+        $this->itemJson();
+        $this->assertAccountPayloadsAreClean($bridge, 'after a download: '.$when);
+    }
+
+    #[Test]
+    public function a_download_of_a_marked_account_publishes_clean_payloads_in_each_of_the_three_cases(): void
+    {
+        $this->setUpBalanceLink();
+        $bridge = $this->enableRecordingBridge();
+        $this->readBalance('acc-2', 400.5, 599.5); // the cache said 250.0 / 750.0
+        $bridge->reset();
+
+        // C = B: Plaid's cache has not moved: nothing is written, nothing published.
+        $this->downloadCardQuietly($bridge, 250.0, 750.0);
+        $this->assertSame([], $bridge->payloadsFor('plaid_accounts'), 'C = B publishes nothing');
+
+        // C = R: the cache caught up with the reading: only the baseline moves, nothing published.
+        $this->downloadCardQuietly($bridge, 400.5, 599.5);
+        $this->assertSame([], $bridge->payloadsFor('plaid_accounts'), 'C = R publishes nothing');
+
+        // C other: the cache moved: the account is published with the mark cleared, and still no reading row.
+        $this->downloadCard($bridge, 300.0, 280.0, 'C is another pair');
+        $payload = $this->lastAccountPayload($bridge, 'acc-2');
+        $this->assertNotNull($payload, 'the changed account is published');
+        $this->assertSame('300.0000', $payload['current_balance']);
+        $this->assertArrayHasKey('balance_realtime_at', $payload);
+        $this->assertNull($payload['balance_realtime_at']);
+    }
+
+    private function downloadCardQuietly(RecordingMultiChain $bridge, float $cardCurrent, float $cardAvailable): void
+    {
+        $this->syncAgain($this->itemId, $this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-quiet-'.$cardCurrent)],
+            $this->balanceAccounts(110.0, 100.0, $cardCurrent, $cardAvailable));
+        $this->itemJson();
+    }
+
+    #[Test]
+    public function the_three_new_tables_the_token_the_keys_and_a_stand_in_echo_never_reach_the_bridge(): void
+    {
+        $this->setUpBalanceLink();
+        $bridge = $this->enableRecordingBridge();
+        $echo = 'Plaid stand-in rejected '.self::SENTINEL_SECRET.' for '.self::SENTINEL_ACCESS_TOKEN;
+        $this->plaid->route('/transactions/refresh', PlaidResponses::error('INVALID_REQUEST', 'INVALID_FIELD', $echo, 400, $echo));
+        $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$this->itemId.'/bank-fetch'))->assertStatus(200);
+        $this->plaid->route(self::BALANCE_PATH, PlaidResponses::error('API_ERROR', 'INTERNAL_SERVER_ERROR', $echo, 500, $echo));
+        $this->requestReading('acc-1');
+        $this->travel(5)->seconds();
+        $this->runReadingJob();
+        $this->travel(6)->minutes();
+        $this->readBalance('acc-2', 400.5, 599.5);
+        $this->assertNotSame([], $bridge->published, 'premise: something was published');
+
+        $tables = array_unique(array_map(fn (array $p) => $p['entry']['tableName'] ?? null, $bridge->published));
+        $this->assertSame([], array_values(array_diff($tables, ['plaid_items', 'plaid_accounts', 'plaid_transactions'])), 'only the three bridged tables publish');
+        $this->assertSame([], array_values(array_diff($bridge->streams(), self::BRIDGED)));
+        foreach (['plaid_bank_fetches', 'plaid_balance_reads', 'plaid_action_memos'] as $table) {
+            $this->assertNotContains($table, $tables, "{$table} is never published");
+            $this->assertNotContains($table, $bridge->streams());
+        }
+        $text = $bridge->allPayloadText();
+        foreach ([self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'access_token', 'Plaid stand-in rejected', 'attempt_id', 'baseline_'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
+        }
+    }
+
+    #[Test]
+    public function a_fetch_that_finds_nothing_publishes_nothing_beyond_what_its_downloads_publish(): void
+    {
+        $this->setUpFetchLink();
+        $this->scriptQuietDownloads();
+        $bridge = $this->enableRecordingBridge();
+
+        $this->acceptFetch();
+        $queued = $this->sweepMinutes(20);
+
+        $this->assertSame([1, 3, 6, 10, 15], $queued, 'premise: all five checks ran');
+        $this->assertSame('nothing_new', $this->bankFetchJson()['outcome']);
+        $this->assertSame([], $bridge->streams(), 'the request, its five checks and its end published nothing');
     }
 }

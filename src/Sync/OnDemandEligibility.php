@@ -26,6 +26,13 @@ final class OnDemandEligibility
      */
     public static function refusal(?PlaidItemSyncState $state, bool $keysChanged, bool $hasSecret, bool $forBankFetch): ?array
     {
+        // A node that holds neither the sync state nor the token only has the
+        // bridged rows: the link was made on another node (R9), not a link that
+        // cannot be synced.
+        if ($state === null && !$hasSecret) {
+            return ['error' => self::OTHER_NODE, 'message' => self::OTHER_NODE_MESSAGE];
+        }
+
         $status = $state?->status;
         if ($status === null || in_array($status, SyncDispatcher::UNSYNCABLE_STATUSES, true)) {
             return [

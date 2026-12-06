@@ -190,4 +190,82 @@ class PeerViewTest extends TestCase
         $this->assertSame([], $bridge->payloadsFor('plaid_institution_logos'), 'the peer still publishes nothing');
         $this->fetchLogo($this->owner, $served)->assertNotFound();
     }
+
+    /** The account row exactly as the writing node's bridge delivers it: the bridged columns only. */
+    private function deliverAccountRow(?Carbon $realtimeAt): string
+    {
+        $id = DeterministicId::account($this->owner->id, 'acc-peer');
+        DB::table('plaid_accounts')->insert([
+            'id'                   => $id,
+            'user_id'              => $this->owner->id,
+            'plaid_item_id'        => $this->itemId,
+            'plaid_account_id'     => 'acc-peer',
+            'name'                 => 'Peer Checking',
+            'mask'                 => '0000',
+            'type'                 => 'depository',
+            'subtype'              => 'checking',
+            'currency_code'        => 'USD',
+            'currency_is_official' => true,
+            'current_balance'      => '400.5000',
+            'available_balance'    => '399.5000',
+            'balance_updated_at'   => $realtimeAt ?? Carbon::parse(self::T0)->subHours(3),
+            'balance_realtime_at'  => $realtimeAt,
+            'created_at'           => Carbon::parse(self::T0)->subDays(30),
+            'updated_at'           => Carbon::parse(self::T0)->subHours(2),
+        ]);
+
+        return $id;
+    }
+
+    #[Test]
+    public function a_peer_shows_the_replicated_reading_and_offers_neither_action_and_both_routes_refuse_other_node_without_a_call(): void
+    {
+        $readAt = Carbon::parse(self::T0)->subMinutes(20);
+        $accountId = $this->deliverAccountRow($readAt);
+        $this->assertSame(0, DB::table('plaid_item_sync_states')->count() + DB::table('plaid_item_secrets')->count()
+            + DB::table('plaid_credentials')->count() + DB::table('plaid_bank_fetches')->count()
+            + DB::table('plaid_balance_reads')->count() + DB::table('plaid_action_memos')->count(), 'premise: only the bridged rows are here');
+
+        $item = $this->item();
+
+        $this->assertSame($this->itemId, $item['id']);
+        $this->assertFalse($item['bank_fetch']['offered']);
+        $this->assertSame('other_node', $item['bank_fetch']['reason']);
+        $this->assertSame('Fetching from the bank is available on the node where this link was made.', $item['bank_fetch']['message']);
+        $this->assertSame('idle', $item['bank_fetch']['state']);
+        $this->assertCount(1, $item['accounts']);
+        $account = $item['accounts'][0];
+        $this->assertSame($accountId, $account['id']);
+        $this->assertSame('realtime', $account['balance_source'], 'the replicated mark shows');
+        $this->assertTrue(Carbon::parse($account['balance_realtime_at'])->equalTo($readAt));
+        $this->assertSame('400.5000', $account['current_balance']);
+        $this->assertFalse($account['realtime_balance']['offered']);
+        $this->assertSame('other_node', $account['realtime_balance']['reason']);
+        $this->assertSame('Real-time balance is available on the node where this link was made.', $account['realtime_balance']['message']);
+
+        $fetch = $this->actingAs($this->owner, 'api')->postJson($this->api('/items/'.$this->itemId.'/bank-fetch'));
+        $fetch->assertStatus(409);
+        $this->assertSame('other_node', $fetch->json('error'));
+        $this->assertSame('Fetching from the bank is available on the node where this link was made.', $fetch->json('message'));
+        $balance = $this->actingAs($this->owner, 'api')->postJson($this->api('/accounts/'.$accountId.'/realtime-balance'));
+        $balance->assertStatus(409);
+        $this->assertSame('other_node', $balance->json('error'));
+        $this->assertSame('Real-time balance is available on the node where this link was made.', $balance->json('message'));
+
+        $this->assertSame(0, $this->plaid->requestCount(), 'neither refusal called Plaid');
+        $this->assertSame(0, DB::table('jobs')->count(), 'nothing was queued');
+        $this->assertSame(0, DB::table('plaid_bank_fetches')->count() + DB::table('plaid_balance_reads')->count() + DB::table('plaid_action_memos')->count(), 'nothing was written');
+    }
+
+    #[Test]
+    public function a_peer_shows_an_account_that_was_never_read_as_cached(): void
+    {
+        $this->deliverAccountRow(null);
+
+        $account = $this->item()['accounts'][0];
+
+        $this->assertSame('cached', $account['balance_source']);
+        $this->assertNull($account['balance_realtime_at']);
+        $this->assertSame('other_node', $account['realtime_balance']['reason']);
+    }
 }

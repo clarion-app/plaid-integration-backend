@@ -102,6 +102,24 @@ class HealthScheduleTest extends TestCase
         $this->assertCount(1, $tendEvents, 'the logo command is scheduled exactly once');
     }
 
+    #[Test]
+    public function neither_on_demand_action_adds_or_changes_a_scheduled_event(): void
+    {
+        $seen = array_map(fn (Event $event) => [
+            preg_replace("/^.*artisan'? /", '', (string) $event->command),
+            $event->expression,
+            $event->withoutOverlapping,
+            $event->expiresAt,
+            $event->runInBackground,
+        ], $this->events());
+
+        $this->assertSame([
+            ['plaid:sync-items', '* * * * *', true, (int) config('plaid-integration.sweep_mutex_minutes'), false],
+            ['plaid:check-health', '*/5 * * * *', true, 10, true],
+            ['plaid:tend-logos', '* * * * *', true, (int) config('plaid-integration.logo_tend_mutex_minutes'), false],
+        ], $seen, 'the same three events, in the same order, with the same cron expressions and mutexes');
+    }
+
     /** @return array<string, array{0: string, 1: mixed}> */
     public static function badSettings(): array
     {

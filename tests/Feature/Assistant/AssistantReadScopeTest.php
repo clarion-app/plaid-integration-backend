@@ -31,6 +31,7 @@ class AssistantReadScopeTest extends TestCase
     use DeclaresOperationIndexTable;
     use GeneratesApiDescription;
     use LinksInstitutions, SeedsLogoRows, StoresLogoBytes;
+    use \Tests\Feature\Concerns\FetchesFromBank, \Tests\Feature\Concerns\ReadsRealtimeBalance;
 
     protected function defineDatabaseMigrations(): void
     {
@@ -206,5 +207,51 @@ class AssistantReadScopeTest extends TestCase
         $this->assertStringNotContainsString('other.example', json_encode([$list, $show]));
         $this->actingAs($owner, 'api')->getJson($this->api('/items/'.$otherItem))->assertStatus(404);
         $this->noSecretIn(json_encode([$list, $show]));
+    }
+
+    #[Test]
+    public function links_list_and_links_show_carry_the_fetch_and_the_reading_for_the_owner_only_and_no_plaid_text(): void
+    {
+        $this->setUpBalanceLink();
+        $other = $this->makeUser();
+        $this->sentinelCredentials($other);
+        $otherItem = $this->linkAndSync($other, $this->plaid, [PlaidResponses::transaction('tx-other', 'acc-1')], [PlaidResponses::account('acc-1')], plaidItemId: 'item-fixture-other');
+        $this->travel(1)->minutes();
+
+        // A fetch Plaid refuses with its own words, then a reading that succeeds.
+        $words = 'Plaid internal detail 7731 about the institution';
+        $this->plaid->route('/transactions/refresh', PlaidResponses::error('INVALID_REQUEST', 'INVALID_FIELD', $words, 400, $words));
+        $this->postFetch()->assertStatus(200);
+        $this->readBalance('acc-2', 400.5, 599.5);
+
+        $list = $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk();
+        $show = $this->actingAs($this->user, 'api')->getJson($this->api('/items/'.$this->itemId))->assertOk();
+
+        foreach ([$list->json('data.0'), $show->json('data')] as $item) {
+            $this->assertSame($this->itemId, $item['id']);
+            $this->assertSame('ended', $item['bank_fetch']['state']);
+            $this->assertSame('failed', $item['bank_fetch']['outcome']);
+            $card = collect($item['accounts'])->firstWhere('id', $this->accountId('acc-2'));
+            $this->assertSame('realtime', $card['balance_source']);
+            $this->assertNotNull($card['balance_realtime_at']);
+            $this->assertSame('ok', $card['realtime_balance']['outcome']);
+            $this->assertSame('400.5000', $card['current_balance']);
+        }
+        foreach ([$list->getContent(), $show->getContent()] as $text) {
+            $this->assertStringNotContainsString('7731', $text, 'no word of Plaid\'s reaches the assistant');
+            $this->assertStringNotContainsString('req-error', $text);
+            $this->assertStringNotContainsString('INVALID_FIELD', $text);
+            $this->noSecretIn($text);
+        }
+
+        $others = $this->actingAs($other, 'api')->getJson($this->api('/items'))->assertOk();
+        $this->assertCount(1, $others->json('data'));
+        $this->assertSame($otherItem, $others->json('data.0.id'));
+        $this->assertSame('idle', $others->json('data.0.bank_fetch.state'), 'the other owner sees no fetch');
+        $this->assertNull($others->json('data.0.accounts.0.balance_realtime_at'));
+        $this->assertSame('idle', $others->json('data.0.accounts.0.realtime_balance.state'));
+        $this->assertStringNotContainsString($this->accountId('acc-2'), $others->getContent());
+        $this->assertStringNotContainsString('400.5', $others->getContent());
+        $this->actingAs($other, 'api')->getJson($this->api('/items/'.$this->itemId))->assertStatus(404);
     }
 }

@@ -1,0 +1,214 @@
+<?php
+
+namespace Tests\Feature\OnDemand;
+
+use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\Test;
+use Psr\Http\Message\RequestInterface;
+use Tests\Feature\Concerns\ChecksHealth;
+use Tests\Feature\Concerns\FetchesFromBank;
+use Tests\Feature\Concerns\ReadsRealtimeBalance;
+use Tests\Support\Fixtures\PlaidResponses;
+use Tests\TestCase;
+
+/**
+ * Spec 142 T075 (R2, G1, G9, FR-014, SC-003, QS section 1, user story 4
+ * scenarios 1 and 4): the two billed calls happen only when the owner asks.
+ * Everything else the package does over a simulated day (the sweep, the health
+ * command, the logo tender, linking and its readiness polls, a transient
+ * failure through the whole retry ladder, a repair, a removal, Refresh and the
+ * screen polling the list) never reaches /transactions/refresh or
+ * /accounts/balance/get. Calls are counted at the scripted Plaid transport.
+ */
+class BilledCallsBudgetTest extends TestCase
+{
+    use ChecksHealth, FetchesFromBank, ReadsRealtimeBalance;
+
+    /** @var array<string, string> access token => the link's key, for the scripted /accounts/get */
+    private array $keysByToken = [];
+
+    /** @var list<array{at: Carbon}> every /transactions/sync call made, with its time */
+    private array $syncCalls = [];
+
+    private ?Carbon $failFrom = null;
+    private ?Carbon $failUntil = null;
+    private string $failToken = '';
+
+    /** Quiet downloads for every link; one token's downloads fail transiently inside a window. */
+    private function scriptDay(): void
+    {
+        $this->scriptHealth($this->plaid);
+        $this->plaid->routeAlways('/transactions/sync', function (RequestInterface $request) {
+            $body = json_decode((string) $request->getBody(), true) ?? [];
+            $this->syncCalls[] = ['at' => Carbon::now()];
+            if ($this->failFrom && ($body['access_token'] ?? '') === $this->failToken
+                && Carbon::now()->between($this->failFrom, $this->failUntil)) {
+                return PlaidResponses::error('API_ERROR', 'INTERNAL_SERVER_ERROR', null, 500);
+            }
+
+            return PlaidResponses::syncPage(nextCursor: 'cursor-day-'.count($this->syncCalls), updateStatus: 'HISTORICAL_UPDATE_COMPLETE');
+        });
+        $this->plaid->routeAlways('/accounts/get', function (RequestInterface $request) {
+            $body = json_decode((string) $request->getBody(), true) ?? [];
+            $key = $this->keysByToken[$body['access_token'] ?? ''] ?? null;
+
+            return PlaidResponses::accountsGet($key === null
+                ? $this->balanceAccounts()
+                : [PlaidResponses::account('acc-'.$key, mask: $this->maskFor($key))]);
+        });
+        $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
+        $this->plaid->routeAlways('/item/remove', fn () => PlaidResponses::itemRemove());
+    }
+
+    private function workDueJobs(): void
+    {
+        for ($guard = 0; $guard < 10; $guard++) {
+            $due = DB::table('jobs')->whereNull('reserved_at')->where('available_at', '<=', Carbon::now()->getTimestamp())->count();
+            if ($due === 0) {
+                return;
+            }
+            Artisan::call('queue:work', ['connection' => 'database', '--once' => true, '--sleep' => 0, '--queue' => (string) config('plaid-integration.queue', 'default')]);
+        }
+    }
+
+    /** One minute of background work: the sweep, the health command every fifth minute, the logo tender, the queue. */
+    private function backgroundMinute(int $minute): void
+    {
+        $this->assertSame(0, Artisan::call('plaid:sync-items'));
+        if ($minute % 5 === 0) {
+            $this->assertSame(0, $this->runHealthCheck());
+        }
+        $this->assertSame(0, Artisan::call('plaid:tend-logos'));
+        $this->workDueJobs();
+    }
+
+    private function billedCalls(): int
+    {
+        return $this->callsTo('/transactions/refresh') + $this->callsTo(self::BALANCE_PATH);
+    }
+
+    #[Test]
+    public function over_a_simulated_day_nothing_the_package_does_on_its_own_makes_a_billed_call(): void
+    {
+        $this->setUpBalanceLink();
+        $this->scriptDay();
+        $this->keysByToken = [];
+
+        $b = $this->linkPollable($this->user, $this->plaid, 'b', 'ins_b');
+        $c = $this->linkPollable($this->user, $this->plaid, 'c', 'ins_c');
+        $this->keysByToken = [$this->accessTokenFor('b') => 'b', $this->accessTokenFor('c') => 'c'];
+        // The link-making calls are over; from here on the day is simulated.
+        $this->syncCalls = [];
+        $start = Carbon::now();
+        $this->failToken = $this->accessTokenFor('b');
+        $this->failFrom = $start->copy()->addMinutes(120);
+        $this->failUntil = $start->copy()->addMinutes(360);
+        $callsBefore = count($this->plaid->paths());
+
+        $brokeC = false;
+        $removedC = false;
+        $deepestRetry = 0;
+        for ($minute = 1; $minute <= 1440; $minute++) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+            $this->backgroundMinute($minute);
+
+            if ($minute % 10 === 0) {
+                foreach ([$this->itemId, $b] as $id) {
+                    $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$id.'/refresh'))->assertStatus(202);
+                }
+            }
+            if ($minute === 200 && ! $brokeC) {
+                $brokeC = true;
+                PlaidItemSyncState::where('plaid_item_id', $c)->firstOrFail()
+                    ->forceFill(['status' => 'needs_attention', 'attention_reason' => 'ITEM_LOGIN_REQUIRED'])->save();
+                $this->actingAs($this->user, 'api')->postJson($this->api('/link-token'), ['item_id' => $c, 'mode' => 'repair'])->assertOk();
+                $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$c.'/repaired'), ['mode' => 'repair'])->assertOk();
+            }
+            if ($minute === 900 && ! $removedC) {
+                $removedC = true;
+                $this->actingAs($this->user, 'api')->deleteJson($this->api('/items/'.$c.'?keep_data=false'))->assertStatus(202);
+                $this->workDueJobs();
+            }
+            $deepestRetry = max($deepestRetry, (int) DB::table('plaid_item_sync_states')->where('plaid_item_id', $b)->value('retry_count'));
+            $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk();
+        }
+        $this->assertNoFailedJobs();
+
+        $this->assertGreaterThanOrEqual(count(config('plaid-integration.retry_ladder_minutes')), $deepestRetry, 'premise: the transient failure ran through the whole retry ladder');
+        $this->assertTrue($brokeC && $removedC, 'premise: the repair and the removal happened');
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        $simulated = array_slice($this->plaid->paths(), $callsBefore);
+        $this->assertContains('/transactions/sync', $simulated, 'premise: downloads ran');
+        $this->assertContains('/item/get', $simulated, 'premise: the health command ran');
+        $this->assertContains('/link/token/create', $simulated, 'premise: the repair asked for its token');
+        $this->assertContains('/item/remove', $simulated, 'premise: the removal revoked the link');
+        $this->assertGreaterThanOrEqual(1, count(array_filter($this->syncCalls, fn ($c2) => $c2['at']->between($this->failFrom, $this->failUntil))), 'premise: a download met the transient failure');
+        $this->assertSame(0, $this->callsTo('/transactions/refresh'), 'no /transactions/refresh in a day');
+        $this->assertSame(0, $this->callsTo(self::BALANCE_PATH), 'no /accounts/balance/get in a day');
+        $this->assertSame(0, DB::table('plaid_bank_fetches')->count() + DB::table('plaid_balance_reads')->count() + DB::table('plaid_action_memos')->count(), 'nothing of either action was ever written');
+    }
+
+    #[Test]
+    public function one_accepted_fetch_costs_one_refresh_call_and_at_most_five_download_loops_none_after_the_window(): void
+    {
+        $this->setUpFetchLink();
+        $this->scriptDay();
+        $this->plaid->route('/transactions/sync');
+        $this->syncCalls = [];
+
+        $this->acceptFetch();
+        $accepted = $this->acceptedAt->copy();
+        // Thirty minutes: the fetch's window plus a margin, and before the hourly interval download is due.
+        for ($minute = 1; $minute <= 30; $minute++) {
+            $this->travelTo($accepted->copy()->addMinutes($minute));
+            $this->backgroundMinute($minute);
+        }
+        $this->assertNoFailedJobs();
+
+        $this->assertSame(1, $this->callsTo('/transactions/refresh'), 'exactly one /transactions/refresh');
+        $this->assertSame(0, $this->callsTo(self::BALANCE_PATH));
+        $this->assertGreaterThanOrEqual(1, count($this->syncCalls), 'premise: the follow-up checks ran');
+        $this->assertLessThanOrEqual(5, count($this->syncCalls), 'at most five /transactions/sync loops (US4 scenario 4)');
+        foreach ($this->syncCalls as $call) {
+            $this->assertTrue($call['at']->lessThanOrEqualTo($accepted->copy()->addMinutes(15)), 'no download after the last check at +15 minutes');
+        }
+        $this->assertSame('ended', $this->bankFetchJson()['state']);
+    }
+
+    #[Test]
+    public function a_failed_fetch_and_a_failed_reading_are_never_retried_by_any_path_over_the_rest_of_the_day(): void
+    {
+        $this->setUpBalanceLink();
+        $this->scriptDay();
+        $this->plaid->route('/transactions/refresh', PlaidResponses::error('API_ERROR', 'INTERNAL_SERVER_ERROR', null, 500));
+        $this->plaid->route(self::BALANCE_PATH, PlaidResponses::error('API_ERROR', 'INTERNAL_SERVER_ERROR', null, 500));
+
+        $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$this->itemId.'/bank-fetch'))
+            ->assertStatus(200)->assertJsonPath('data.bank_fetch.outcome', 'failed');
+        $this->requestReading('acc-2');
+        $this->travel(5)->seconds();
+        $this->runReadingJob();
+        $this->assertSame('failed', $this->accountJson('acc-2')['realtime_balance']['outcome'], 'premise: the reading failed');
+        $this->assertSame(1, $this->callsTo('/transactions/refresh'));
+        $this->assertSame(1, $this->balanceCalls());
+
+        $start = Carbon::now();
+        for ($minute = 1; $minute <= 1440; $minute++) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+            $this->backgroundMinute($minute);
+            if ($minute % 10 === 0) {
+                $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$this->itemId.'/refresh'))->assertStatus(202);
+            }
+            if ($minute % 5 === 0) {
+                $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk();
+            }
+        }
+        $this->assertNoFailedJobs();
+
+        $this->assertSame(1, $this->callsTo('/transactions/refresh'), 'the failed fetch was never retried');
+        $this->assertSame(1, $this->balanceCalls(), 'the failed reading was never retried');
+    }
+}
