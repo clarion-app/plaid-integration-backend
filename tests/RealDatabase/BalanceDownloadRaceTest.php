@@ -3,6 +3,7 @@
 namespace Tests\RealDatabase;
 
 use ClarionApp\Backend\Models\User;
+use ClarionApp\PlaidIntegration\Jobs\SyncPlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidBalanceRead;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
@@ -11,6 +12,7 @@ use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use PDO;
@@ -297,9 +299,21 @@ class BalanceDownloadRaceTest extends RealDatabaseTestCase
             $this->assertSame(self::CACHE_AVAILABLE, $reading->baseline_available);
 
             // A following download that reads the same C leaves the reading in place and writes nothing.
+            // The reading is dated well before it, so the download is not
+            // spared by the read-time rule: only the comparison with the
+            // baseline (not with the stored pair) keeps the reading.
+            DB::table('plaid_accounts')->where('id', $accountId)->update(['balance_realtime_at' => Carbon::now()->subMinutes(5)->toDateTimeString()]);
             $before = (array) DB::table('plaid_accounts')->where('id', $accountId)->first();
+            // The first download was queued from this process, whose array
+            // cache still holds that job's uniqueness lock (the child that ran
+            // it released only its own copy), so a second queued download would
+            // be dropped and this check would run nothing.
+            Cache::lock('laravel_unique_job:'.SyncPlaidItemJob::class.':'.$itemId)->forceRelease();
             $this->assertSame(SyncDispatcher::QUEUED, $this->app->make(SyncDispatcher::class)->request($itemId), 'premise: another download is queued');
+            $listed = fn () => count(array_filter($plaid->paths(), fn (string $path) => str_ends_with($path, '/accounts/get')));
+            $listedBefore = $listed();
             Artisan::call('queue:work', ['connection' => 'database', '--once' => true, '--sleep' => 0, '--queue' => 'default']);
+            $this->assertSame($listedBefore + 1, $listed(), 'premise: the following download read /accounts/get');
             $this->assertSame($before, (array) DB::table('plaid_accounts')->where('id', $accountId)->first(), 'the account row is byte-identical');
             $this->assertSame(self::CACHE_CURRENT, PlaidBalanceRead::where('plaid_account_id', $accountId)->sole()->baseline_current);
         } finally {

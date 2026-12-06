@@ -297,6 +297,41 @@ class DuplicateRequestTest extends TestCase
         $this->assertSame('following_up', $row['state']);
         $this->assertSame(1, DB::table('plaid_bank_fetches')->count());
     }
+
+    #[Test]
+    public function a_stale_attempt_records_nothing_while_the_newer_claim_is_still_requesting(): void
+    {
+        $this->setUpLink();
+        // While the first call is out (31 minutes), a newer claim commits: its
+        // row is `requesting` with its own attempt id and its own call still
+        // to come. Only the attempt id tells the first record it is stale.
+        $newer = null;
+        $this->plaid->route('/transactions/refresh',
+            function () use (&$newer) {
+                $this->travel(31)->minutes();
+                DB::table('plaid_bank_fetches')->update([
+                    'attempt_id'   => '00000000-0000-4000-8000-0000000000aa',
+                    'requested_at' => Carbon::now()->toDateTimeString(),
+                    'state'        => 'requesting',
+                ]);
+                $newer = (array) $this->fetchRow();
+
+                return PlaidResponses::transactionsRefresh();
+            },
+        );
+
+        $first = $this->postFetch();
+
+        $this->assertNotNull($newer, 'premise: the newer claim was written during the first call');
+        $this->assertLessThan(500, $first->status(), 'the stale attempt answers without a server error');
+        $this->assertSame(1, $this->callsTo('/transactions/refresh'), 'premise: only the first call was made');
+        $row = (array) $this->fetchRow();
+        foreach (['attempt_id', 'requested_at', 'accepted_at', 'state', 'checks_used', 'next_check_at'] as $column) {
+            $this->assertSame($newer[$column], $row[$column], "the stale record wrote nothing: {$column} is the newer claim's");
+        }
+        $this->assertSame('requesting', $row['state']);
+    }
+
     // ---------------------------------------------------------------- T047: the balance half
 
     private function setUpBalance(): void
