@@ -44,11 +44,11 @@ final class ConsentSteps
     private const STATE_CONFIRMING = 'confirming';
 
     /** The fixed sentence of an outcome, or null when it has none. */
-    public static function message(string $outcome): ?string
+    public static function message(string $outcome, string $product = 'liabilities'): ?string
     {
         return match ($outcome) {
-            self::GRANTED     => ConsentCatalog::GRANTED,
-            self::NOT_GRANTED => ConsentCatalog::NOT_GRANTED,
+            self::GRANTED     => ConsentCatalog::GRANTED_MESSAGES[$product] ?? null,
+            self::NOT_GRANTED => ConsentCatalog::NOT_GRANTED_MESSAGES[$product] ?? null,
             self::UNCONFIRMED => ConsentCatalog::UNCONFIRMED,
             default           => null,
         };
@@ -141,7 +141,7 @@ final class ConsentSteps
                 $message = OnDemandCatalog::PLAN_MESSAGES[$product] ?? null;
             } else {
                 $retryAt = $startedAt->copy()->startOfSecond()
-                    ->addHours(OnDemandCatalog::liabilityMemoHours(OnDemandCatalog::REASON_INSTITUTION))
+                    ->addHours(OnDemandCatalog::productMemoHours($product, OnDemandCatalog::REASON_INSTITUTION))
                     ->addSecond();
                 $message = OnDemandCatalog::INSTITUTION_UNSUPPORTED_MESSAGES[$product] ?? null;
                 ActionMemos::remember(
@@ -316,7 +316,7 @@ final class ConsentSteps
         $institution = $item->institution_id === null
             ? null
             : PlaidInstitution::where('user_id', $userId)->where('institution_id', $item->institution_id)->first();
-        $offers = $institution?->supports_liabilities;
+        $offers = ProductAccounts::institutionOffers($product, $institution);
 
         $code = ConsentAvailability::refusal(
             $item,
@@ -324,7 +324,7 @@ final class ConsentSteps
             $product,
             LinkAvailability::keysChangedAgainst($item, $fingerprint),
             PlaidItemSecret::where('plaid_item_id', $item->id)->exists(),
-            LiabilityAccounts::hasAny(PlaidAccount::where('plaid_item_id', $item->id)->get()),
+            ProductAccounts::hasAny($product, PlaidAccount::where('plaid_item_id', $item->id)->get()),
             $memo,
             $grantedAt,
             $keysRefusal !== null,
@@ -340,7 +340,7 @@ final class ConsentSteps
         }
 
         return match ($code) {
-            ConsentAvailability::NEEDS_REPAIR => ['error' => $code, 'message' => ConsentCatalog::NEEDS_REPAIR],
+            ConsentAvailability::NEEDS_REPAIR => ['error' => $code, 'message' => ConsentCatalog::NEEDS_REPAIR_MESSAGES[$product] ?? null],
             ConsentAvailability::KEYS_CHANGED => ['error' => $code, 'message' => LinkAvailability::KEYS_CHANGED_MESSAGE],
             ConsentAvailability::PRODUCT_UNAVAILABLE => self::unavailable($product, ConsentAvailability::liveMemo($memo, $grantedAt, $now), $keysRefusal),
             default => ['error' => $code],

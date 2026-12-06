@@ -11,7 +11,7 @@ use InvalidArgumentException;
 final class ConsentProducts
 {
     /** Products the consent step can add to an existing link. */
-    public const CONSENTABLE = ['liabilities'];
+    public const CONSENTABLE = ['liabilities', 'investments'];
 
     /** Products a new link asks for as optional ones (never required, so linking cannot be blocked). */
     public const NEW_LINK_OPTIONAL = ['liabilities'];
@@ -30,5 +30,20 @@ final class ConsentProducts
         }
 
         return ['additional_consented_products' => [$product]];
+    }
+
+    /**
+     * Whether a new link asks for $product as an optional product: the
+     * product's own `{product}_on_new_links` switch, true unless set otherwise.
+     *
+     * @throws InvalidArgumentException for a product the step does not offer
+     */
+    public static function onNewLinks(string $product): bool
+    {
+        if (!in_array($product, self::CONSENTABLE, true)) {
+            throw new InvalidArgumentException('Not a consentable product.');
+        }
+
+        return config("plaid-integration.{$product}_on_new_links", true) === true;
     }
 }

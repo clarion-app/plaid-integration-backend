@@ -3,6 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Sync;
 
 use ClarionApp\PlaidIntegration\Models\PlaidProductRefusal;
+use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 
@@ -44,7 +45,7 @@ class ProductRefusals
      */
     public static function remember(string $userId, string $fingerprint, string $product, ?string $errorCode, Carbon $now): void
     {
-        $retryAt = $now->copy()->addHours((int) config('plaid-integration.liabilities_plan_unavailable_hours', 24))->addSecond();
+        $retryAt = $now->copy()->addHours(OnDemandCatalog::productMemoHours($product, OnDemandCatalog::REASON_PLAN))->addSecond();
 
         PlaidProductRefusal::query()->upsert(
             [[

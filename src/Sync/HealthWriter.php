@@ -143,7 +143,7 @@ class HealthWriter
                 $row->restore();
             }
 
-            foreach (['name', 'website', 'oauth', 'health', 'supports_liabilities'] as $column) {
+            foreach (['name', 'website', 'oauth', 'health', 'supports_liabilities', 'supports_investments'] as $column) {
                 if (array_key_exists($column, $values)) {
                     $row->{$column} = $values[$column];
                 }

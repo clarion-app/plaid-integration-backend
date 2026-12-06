@@ -4,6 +4,7 @@ namespace Tests\Feature\Investments;
 
 use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Plaid\ConsentCatalog;
+use ClarionApp\PlaidIntegration\Sync\ConsentedProducts;
 use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Sync\ActionMemos;
@@ -608,7 +609,8 @@ class InvestmentConsentAvailabilityTest extends TestCase
         $response->assertOk();
         $this->assertSame('not_granted', $response->json('consent.outcome'));
         $this->assertSame(ConsentCatalog::NOT_GRANTED_MESSAGES['investments'], $response->json('consent.message'));
-        $this->assertSame('transactions', $this->recordOf($id)[0], 'a report of another product grants nothing');
+        $this->assertSame('liabilities,transactions', $this->recordOf($id)[0], 'the record is what Plaid reported, and a report of another product does not hold investments');
+        $this->assertFalse(ConsentedProducts::contains($this->recordOf($id)[0], 'investments'));
 
         $this->startFor(self::INVESTMENTS, $id)->assertOk();
         $this->travel((int) config('plaid-integration.consent_confirm_busy_seconds', 30) + 1)->seconds();

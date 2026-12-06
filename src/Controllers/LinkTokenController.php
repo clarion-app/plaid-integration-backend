@@ -145,7 +145,7 @@ class LinkTokenController
 
         $linkToken = is_array($token) ? ($token['link_token'] ?? null) : null;
         if (!is_string($linkToken) || $linkToken === '') {
-            $class = $refused === null ? null : OnDemandCatalog::classify($refused, $product);
+            $class = $refused === null ? null : OnDemandCatalog::classify($refused, OnDemandCatalog::productOf($product));
             $reason = ($class['kind'] ?? null) === OnDemandCatalog::KIND_UNAVAILABLE ? ($class['reason'] ?? null) : null;
             if ($refused !== null && in_array($reason, [OnDemandCatalog::REASON_PLAN, OnDemandCatalog::REASON_INSTITUTION], true)) {
                 return response()->json(
@@ -156,7 +156,7 @@ class LinkTokenController
 
             $this->consent->markStartFailed($item, $product, $startedAt);
 
-            return response()->json(['error' => 'plaid_unavailable', 'message' => ConsentCatalog::START_FAILED], 502);
+            return response()->json(['error' => 'plaid_unavailable', 'message' => ConsentCatalog::START_FAILED_MESSAGES[$product] ?? ConsentCatalog::START_FAILED], 502);
         }
 
         return response()->json([

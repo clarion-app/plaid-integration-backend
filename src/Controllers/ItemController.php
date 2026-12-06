@@ -337,7 +337,7 @@ class ItemController
     private function consentAnswer(PlaidItem $item, string $product, string $outcome): JsonResponse
     {
         return ItemResource::make($this->freshItem($item))->additional([
-            'consent' => ['product' => $product, 'outcome' => $outcome, 'message' => ConsentSteps::message($outcome)],
+            'consent' => ['product' => $product, 'outcome' => $outcome, 'message' => ConsentSteps::message($outcome, $product)],
         ])->response()->setStatusCode(200);
     }
 

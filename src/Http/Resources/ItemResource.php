@@ -11,6 +11,7 @@ use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
 use ClarionApp\PlaidIntegration\Sync\BankFetchState;
 use ClarionApp\PlaidIntegration\Sync\ConnectionHealth;
+use ClarionApp\PlaidIntegration\Plaid\ConsentProducts;
 use ClarionApp\PlaidIntegration\Sync\LiabilityAccounts;
 use ClarionApp\PlaidIntegration\Sync\LiabilityStatus;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
@@ -192,33 +193,41 @@ class ItemResource extends JsonResource
     }
 
     /** The owner's live-or-not refusal of `liabilities` under the current keys: a list reads it once. */
-    private static function keysRefusal(PlaidItem $item): ?PlaidProductRefusal
+    private static function keysRefusal(PlaidItem $item, string $product = 'liabilities'): ?PlaidProductRefusal
     {
         if ($item->relationLoaded(self::KEYS_REFUSAL_RELATION)) {
-            return $item->getRelation(self::KEYS_REFUSAL_RELATION);
+            return $item->getRelation(self::KEYS_REFUSAL_RELATION)[$product] ?? null;
         }
 
-        return self::readKeysRefusal((string) $item->user_id, LinkAvailability::fingerprintOf(PlaidCredential::where('user_id', (string) $item->user_id)->first()));
+        return self::readKeysRefusals((string) $item->user_id, LinkAvailability::fingerprintOf(PlaidCredential::where('user_id', (string) $item->user_id)->first()))[$product] ?? null;
     }
 
-    private static function readKeysRefusal(string $userId, ?string $fingerprint): ?PlaidProductRefusal
+    /**
+     * The owner's refusal row of every consentable product under these keys,
+     * in one query, by product.
+     *
+     * @return array<string, PlaidProductRefusal>
+     */
+    private static function readKeysRefusals(string $userId, ?string $fingerprint): array
     {
         if ($fingerprint === null) {
-            return null;
+            return [];
         }
 
         return PlaidProductRefusal::where('user_id', $userId)
             ->where('key_fingerprint', $fingerprint)
-            ->where('product', 'liabilities')
-            ->first();
+            ->whereIn('product', ConsentProducts::CONSENTABLE)
+            ->get()
+            ->keyBy('product')
+            ->all();
     }
 
-    /** Set the owner's keys refusal for `liabilities` on every item of a list, read once. */
+    /** Set the owner's keys refusals (one per consentable product) on every item of a list, read once. */
     public static function shareKeysRefusal(iterable $items, string $userId, ?string $fingerprint): void
     {
-        $refusal = self::readKeysRefusal($userId, $fingerprint);
+        $refusals = self::readKeysRefusals($userId, $fingerprint);
         foreach ($items as $item) {
-            $item->setRelation(self::KEYS_REFUSAL_RELATION, $refusal);
+            $item->setRelation(self::KEYS_REFUSAL_RELATION, $refusals);
         }
     }
 
