@@ -23,6 +23,7 @@ class BridgeBoundaryTest extends TestCase
 {
     use ChecksHealth, ServesLogos, SeedsLogoRows, StoresLogoBytes;
     use \Tests\Feature\Concerns\FetchesFromBank, \Tests\Feature\Concerns\ReadsRealtimeBalance;
+    use \Tests\Feature\Concerns\ChecksRecurring;
 
     private const BRIDGED = ['plaid_items', 'plaid_accounts', 'plaid_transactions'];
     private const UNBRIDGED = ['plaid_credentials', 'plaid_item_secrets', 'plaid_item_sync_states'];
@@ -574,5 +575,157 @@ class BridgeBoundaryTest extends TestCase
         $this->assertSame([1, 3, 6, 10, 15], $queued, 'premise: all five checks ran');
         $this->assertSame('nothing_new', $this->bankFetchJson()['outcome']);
         $this->assertSame([], $bridge->streams(), 'the request, its five checks and its end published nothing');
+    }
+
+    /** @var list<string> keys no published stream or item row may carry: loaded relations */
+    private const RELATION_KEYS = [
+        'item', 'account', 'accounts', 'recurring_check', 'recurringCheck', 'sync_state', 'syncState', 'secret',
+        'action_memos', 'actionMemos', 'transactions', 'streams', 'recurring_streams',
+    ];
+
+    /** Every key at any depth of one published payload. */
+    private function allKeys(array $payload): array
+    {
+        $keys = [];
+        array_walk_recursive($payload, function ($value, $key) use (&$keys) {
+            $keys[] = (string) $key;
+        });
+        // array_walk_recursive skips the keys of nested arrays themselves.
+        $walk = function (array $level) use (&$walk, &$keys) {
+            foreach ($level as $key => $value) {
+                $keys[] = (string) $key;
+                if (is_array($value)) {
+                    $walk($value);
+                }
+            }
+        };
+        $walk($payload);
+
+        return array_values(array_unique($keys));
+    }
+
+    private function stream(string $id, array $overrides = []): array
+    {
+        return PlaidResponses::stream($overrides + ['stream_id' => $id, 'account_id' => 'acc-1', 'description' => 'BRIDGE '.$id, 'transaction_ids' => ['tx-1', 'tx-2']]);
+    }
+
+    /** A link with held transactions, a bridge that records, and Plaid answering two streams (and one ignored extra field each). */
+    private function recurringBridgeLink(): array
+    {
+        $this->travelTo('2026-12-05 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAndSync($user, $plaid, $this->transactions(), $this->accounts());
+        $this->answerStreams($plaid, [$this->stream('BR-IN')], [$this->stream('BR-OUT', ['merchant_name' => 'Bridge Out'])]);
+        $bridge = $this->enableRecordingBridge();
+
+        return [$user, $plaid, $itemId, $bridge];
+    }
+
+    #[Test]
+    public function after_a_successful_check_the_streams_publish_with_a_string_for_transaction_ids_and_no_relation_and_the_item_with_its_received_time(): void
+    {
+        [$user, $plaid, $itemId, $bridge] = $this->recurringBridgeLink();
+
+        $this->assertSame(0, Artisan::call('plaid:check-recurring'));
+
+        $this->assertCount(1, $plaid->bodiesFor('/transactions/recurring/get'), 'premise: Plaid was asked');
+        $streamPayloads = $bridge->payloadsFor('plaid_recurring_streams');
+        $this->assertNotSame([], $streamPayloads, 'the streams are published');
+        $this->assertEqualsCanonicalizing(
+            [DeterministicId::recurringStream($user->id, 'BR-IN'), DeterministicId::recurringStream($user->id, 'BR-OUT')],
+            array_values(array_unique(array_column(array_column($streamPayloads, 'tableData'), 'id'))),
+            'with their deterministic ids'
+        );
+        foreach ($streamPayloads as $entry) {
+            $data = $entry['tableData'];
+            $this->assertIsString($data['transaction_ids'], 'transaction_ids is a string, never an array');
+            $this->assertSame(['tx-1', 'tx-2'], json_decode($data['transaction_ids'], true));
+            foreach ($data as $key => $value) {
+                $this->assertFalse(is_array($value), "{$key} is not an array in a published stream");
+            }
+            $this->assertSame([], array_values(array_intersect($this->allKeys($data), self::RELATION_KEYS)), 'no relation key rides along');
+        }
+
+        $itemPayloads = array_values(array_filter($bridge->payloadsFor('plaid_items'), fn (array $e) => ($e['tableData']['id'] ?? null) === $itemId));
+        $this->assertNotSame([], $itemPayloads, 'the item is published');
+        $last = end($itemPayloads)['tableData'];
+        $this->assertArrayHasKey('recurring_received_at', $last);
+        $this->assertNotNull($last['recurring_received_at'], 'carrying the time the streams were received');
+        foreach ($itemPayloads as $entry) {
+            foreach ($entry['tableData'] as $key => $value) {
+                $this->assertFalse(is_array($value), "{$key} is not an array in a published item");
+            }
+            $this->assertSame([], array_values(array_intersect($this->allKeys($entry['tableData']), self::RELATION_KEYS)), 'the item carries no relation key');
+        }
+
+        $tables = array_values(array_unique(array_map(fn (array $p) => $p['entry']['tableName'] ?? null, $bridge->published)));
+        $this->assertSame([], array_values(array_diff($tables, ['plaid_items', 'plaid_recurring_streams'])), 'nothing else publishes');
+        $text = $bridge->allPayloadText();
+        foreach ([self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'access_token', 'req-recurring-get-1', 'Transfer', 'is_user_modified', 'updated_datetime'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
+        }
+    }
+
+    #[Test]
+    public function the_check_row_the_memo_and_the_change_counter_are_never_published_not_after_a_failure_and_not_after_reading_everything(): void
+    {
+        [$user, $plaid, $itemId, $bridge] = $this->recurringBridgeLink();
+        // A second link whose answer is "recurring is not available": a memo-producing failure.
+        $this->linkForRecurring($user, $plaid, 'memo');
+        $this->answerStreamsWith($plaid, function (array $body) {
+            return ($body['access_token'] ?? '') === $this->accessTokenFor('memo')
+                ? PlaidResponses::error('INVALID_INPUT', 'INVALID_PRODUCT', null, 400)
+                : PlaidResponses::recurringGet([$this->stream('BR-IN')], [$this->stream('BR-OUT')]);
+        });
+        $bridge->reset();
+
+        $this->assertSame(0, Artisan::call('plaid:check-recurring'));
+        $this->assertSame(2, DB::table('plaid_recurring_checks')->count(), 'premise: both links have a check row');
+        $this->assertSame(1, DB::table('plaid_action_memos')->where('action', 'recurring_streams')->count(), 'premise: the failure left a memo');
+        $this->assertGreaterThan(0, (int) DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('transactions_change_seq'), 'premise: the download counted a change');
+
+        // Read everything through the routes, which eager-load the check, the memo and the sync state.
+        $this->actingAs($user, 'api')->getJson($this->api('/recurring'))->assertOk();
+        $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        foreach (DB::table('plaid_recurring_streams')->pluck('id') as $id) {
+            $this->actingAs($user, 'api')->getJson($this->api('/recurring/'.$id))->assertOk();
+        }
+
+        $tables = array_values(array_unique(array_map(fn (array $p) => $p['entry']['tableName'] ?? null, $bridge->published)));
+        foreach (['plaid_recurring_checks', 'plaid_action_memos', 'plaid_item_sync_states'] as $table) {
+            $this->assertNotContains($table, $tables, "{$table} is never published");
+            $this->assertNotContains($table, $bridge->streams());
+        }
+        $this->assertSame([], array_values(array_diff($bridge->streams(), ['plaid_items', 'plaid_recurring_streams'])));
+        foreach ($bridge->published as $published) {
+            $keys = $this->allKeys($published['entry'] ?? []);
+            foreach (['transactions_change_seq', 'seen_change_seq', 'claimed_change_seq', 'outcome', 'retry_at', 'requested_at'] as $perNode) {
+                $this->assertNotContains($perNode, $keys, "no published row carries the per-node column {$perNode}");
+            }
+        }
+    }
+
+    #[Test]
+    public function an_answer_that_changes_nothing_publishes_no_stream_again(): void
+    {
+        [$user, $plaid, $itemId, $bridge] = $this->recurringBridgeLink();
+        $this->assertSame(0, Artisan::call('plaid:check-recurring'));
+        $this->assertNotSame([], $bridge->payloadsFor('plaid_recurring_streams'), 'premise: the first answer published the streams');
+
+        // A download that changes a row, then the hour: Plaid is asked again and answers the same streams.
+        $this->travel(1)->minutes();
+        $this->syncAgain($itemId, $plaid, [
+            PlaidResponses::syncPage(added: [PlaidResponses::transaction('tx-3', 'acc-1', amount: 5)], nextCursor: 'cursor-br-2', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        ], $this->accounts());
+        $this->travel(61)->minutes();
+        $bridge->reset();
+
+        $this->assertSame(0, Artisan::call('plaid:check-recurring'));
+
+        $this->assertCount(2, $plaid->bodiesFor('/transactions/recurring/get'), 'premise: Plaid was asked a second time');
+        $this->assertSame([], $bridge->payloadsFor('plaid_recurring_streams'), 'the same streams are not published again');
+        $this->assertSame([], array_values(array_diff($bridge->streams(), ['plaid_items'])), 'only the received time moves');
     }
 }

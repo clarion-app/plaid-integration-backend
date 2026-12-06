@@ -32,6 +32,7 @@ class AssistantReadScopeTest extends TestCase
     use GeneratesApiDescription;
     use LinksInstitutions, SeedsLogoRows, StoresLogoBytes;
     use \Tests\Feature\Concerns\FetchesFromBank, \Tests\Feature\Concerns\ReadsRealtimeBalance;
+    use \Tests\Feature\Concerns\ChecksRecurring;
 
     protected function defineDatabaseMigrations(): void
     {
@@ -253,5 +254,169 @@ class AssistantReadScopeTest extends TestCase
         $this->assertStringNotContainsString($this->accountId('acc-2'), $others->getContent());
         $this->assertStringNotContainsString('400.5', $others->getContent());
         $this->actingAs($other, 'api')->getJson($this->api('/items/'.$this->itemId))->assertStatus(404);
+    }
+
+    /**
+     * Two links of the owner and one of another user, each with streams Plaid
+     * answered through the real `plaid:check-recurring` (spec 143 T080).
+     *
+     * @return array{owner: \ClarionApp\Backend\Models\User, other: \ClarionApp\Backend\Models\User, items: array<string, string>, plaid: \Tests\Support\ScriptedPlaidTransport}
+     */
+    private function ownerWithStreams(): array
+    {
+        $this->travelTo('2026-12-05 09:00:00');
+        $owner = $this->makeUser();
+        $other = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $this->sentinelCredentials($other);
+        $plaid = $this->scriptPlaidRoutes();
+        $items = [
+            'own'  => $this->linkForRecurring($owner, $plaid, 'own'),
+            'own2' => $this->linkForRecurring($owner, $plaid, 'own2'),
+            'oth'  => $this->linkForRecurring($other, $plaid, 'oth'),
+        ];
+
+        $answers = [
+            $this->accessTokenFor('own') => [
+                [PlaidResponses::stream(['stream_id' => 'AR-SALARY', 'account_id' => 'acc-own', 'description' => 'OWN PAYROLL'])],
+                [
+                    PlaidResponses::stream([
+                        'stream_id' => 'AR-BILL', 'account_id' => 'acc-own', 'description' => 'OWN EURO BILL', 'merchant_name' => 'Euro Bill',
+                        'average_amount' => ['amount' => 12.34, 'iso_currency_code' => 'EUR'],
+                        'last_amount' => ['amount' => 13.5, 'iso_currency_code' => 'EUR'],
+                    ]),
+                    PlaidResponses::stream(['stream_id' => 'AR-OLD', 'account_id' => 'acc-own', 'description' => 'OWN OLD GYM', 'is_active' => false]),
+                ],
+            ],
+            $this->accessTokenFor('own2') => [[], [PlaidResponses::stream(['stream_id' => 'AR-SECOND', 'account_id' => 'acc-own2', 'description' => 'OWN SECOND LINK BILL'])]],
+            $this->accessTokenFor('oth') => [[], [PlaidResponses::stream(['stream_id' => 'AR-FOREIGN', 'account_id' => 'acc-oth', 'description' => 'FOREIGN RENT', 'merchant_name' => 'Foreign Landlord'])]],
+        ];
+        $this->answerStreamsWith($plaid, function (array $body) use ($answers) {
+            [$inflow, $outflow] = $answers[(string) ($body['access_token'] ?? '')];
+
+            return PlaidResponses::recurringGet($inflow, $outflow);
+        });
+
+        $this->runRecurringCheck();
+        $this->assertCount(3, $this->streamRequests($plaid), 'premise: each link was asked once');
+        $this->assertSame(5, DB::table('plaid_recurring_streams')->count(), 'premise: the streams are stored');
+
+        return compact('owner', 'other', 'items', 'plaid');
+    }
+
+    /** The indexed query parameter names and the call the assistant would build for one offered operation. */
+    private function offeredCall(string $id): array
+    {
+        $row = DB::table('operation_search_index')->where('operation_id', $id)->first();
+        $this->assertNotNull($row, "$id: is not in the search index");
+        $details = ApiManager::getOperationDetails($id);
+        $verdict = ApiCallValidator::validate($id, strtoupper($details['method']), $details['path']);
+        $this->assertSame('allow', $verdict['status'], "$id: the call validator did not allow the call: ".json_encode($verdict));
+
+        return [
+            'method' => strtoupper($details['method']),
+            'path'   => '/api'.$details['path'],
+            'params' => array_keys((json_decode((string) $row->param_schema, true) ?: [])['query'] ?? []),
+        ];
+    }
+
+    #[Test]
+    public function the_assistants_recurring_list_call_built_from_the_index_returns_the_owners_streams_with_values_and_currencies_and_nothing_else(): void
+    {
+        ['owner' => $owner, 'items' => $items, 'plaid' => $plaid] = $this->ownerWithStreams();
+        (new ReindexOperationsJob())->handle();
+
+        $call = $this->offeredCall('plaidIntegration.recurring.list');
+        $this->assertSame('GET', $call['method']);
+        foreach (['item_id', 'account_id', 'include_ended'] as $name) {
+            $this->assertContains($name, $call['params'], "the indexed parameters name '$name'");
+        }
+
+        $response = $this->actingAs($owner, 'api')->getJson($call['path'])->assertOk();
+
+        $byId = array_column($response->json('data'), null, 'id');
+        $expected = array_map(fn (string $plaidId) => $this->streamUuid($owner, $plaidId), ['AR-SALARY', 'AR-BILL', 'AR-OLD', 'AR-SECOND']);
+        $this->assertEqualsCanonicalizing($expected, array_keys($byId), 'exactly the owner\'s four streams');
+        $bill = $byId[$this->streamUuid($owner, 'AR-BILL')];
+        $this->assertSame(['12.3400', 'EUR', '13.5000', 'EUR'], [$bill['average_amount'], $bill['average_currency'], $bill['last_amount'], $bill['last_currency']]);
+        $this->assertSame('Euro Bill', $bill['merchant_name']);
+        $this->assertSame('USD', $byId[$this->streamUuid($owner, 'AR-SALARY')]['average_currency']);
+        $this->assertNotNull($byId[$this->streamUuid($owner, 'AR-OLD')]['ended_at'], 'the ended stream is marked ended');
+        $this->assertEqualsCanonicalizing([$items['own'], $items['own2']], array_column($response->json('links'), 'item_id'), 'the owner\'s links only');
+
+        $text = $response->getContent();
+        $forbidden = ['FOREIGN RENT', 'Foreign Landlord', 'AR-FOREIGN', $this->streamUuid($owner, 'AR-FOREIGN'), $items['oth'], 'transaction_ids', 'plaid_stream_id', 'AR-SALARY', 'access_token', 'cursor', 'client_id'];
+        foreach ($forbidden as $word) {
+            $this->assertStringNotContainsString($word, $text, "the assistant never sees: {$word}");
+        }
+        $this->noSecretIn($text);
+        $this->assertSame(3, count($this->streamRequests($plaid)), 'reading asked Plaid for nothing');
+    }
+
+    #[Test]
+    public function a_recurring_list_call_narrowed_by_the_indexed_item_id_and_include_ended_parameters_returns_only_the_matches(): void
+    {
+        ['owner' => $owner, 'other' => $other, 'items' => $items] = $this->ownerWithStreams();
+        (new ReindexOperationsJob())->handle();
+        $call = $this->offeredCall('plaidIntegration.recurring.list');
+        foreach (['item_id', 'include_ended'] as $name) {
+            $this->assertContains($name, $call['params']);
+        }
+        $ids = fn (\Illuminate\Testing\TestResponse $r) => array_column($r->json('data'), 'id');
+
+        $live = $this->actingAs($owner, 'api')->getJson($call['path'].'?'.http_build_query(['include_ended' => 'false']))->assertOk();
+        $this->assertCount(3, $live->json('data'), 'the ended stream is hidden');
+        $this->assertNotContains($this->streamUuid($owner, 'AR-OLD'), $ids($live));
+
+        $one = $this->actingAs($owner, 'api')->getJson($call['path'].'?'.http_build_query(['item_id' => $items['own2']]))->assertOk();
+        $this->assertSame([$this->streamUuid($owner, 'AR-SECOND')], $ids($one));
+        $this->assertSame([$items['own2']], array_column($one->json('links'), 'item_id'));
+
+        $both = $this->actingAs($owner, 'api')->getJson($call['path'].'?'.http_build_query(['item_id' => $items['own'], 'include_ended' => 'false']))->assertOk();
+        $this->assertEqualsCanonicalizing([$this->streamUuid($owner, 'AR-SALARY'), $this->streamUuid($owner, 'AR-BILL')], $ids($both));
+
+        // Another user's link id narrows to nothing.
+        $foreign = $this->actingAs($owner, 'api')->getJson($call['path'].'?'.http_build_query(['item_id' => $items['oth']]))->assertOk();
+        $this->assertSame([[], []], [$foreign->json('data'), $foreign->json('links')]);
+
+        // And the other user, through the same call, sees their own and none of the owner's.
+        $theirs = $this->actingAs($other, 'api')->getJson($call['path'])->assertOk();
+        $this->assertSame([$this->streamUuid($other, 'AR-FOREIGN')], $ids($theirs));
+        $this->assertStringNotContainsString('OWN PAYROLL', $theirs->getContent());
+        $this->assertStringNotContainsString('OWN EURO BILL', $theirs->getContent());
+    }
+
+    #[Test]
+    public function the_assistant_cannot_reach_the_recurring_detail_and_nothing_it_is_offered_writes_streams_or_asks_plaid(): void
+    {
+        ['owner' => $owner, 'items' => $items, 'plaid' => $plaid] = $this->ownerWithStreams();
+        (new ReindexOperationsJob())->handle();
+        $streamId = $this->streamUuid($owner, 'AR-SALARY');
+
+        $this->assertNull(DB::table('operation_search_index')->where('operation_id', 'plaidIntegration.recurring.show')->first(), 'the detail is not searchable');
+        $verdict = ApiCallValidator::validate('plaidIntegration.recurring.show', 'GET', '/clarion-app/plaid-integration/recurring/'.$streamId);
+        $this->assertSame('reject', $verdict['status'], 'the validator refuses the detail by id: '.json_encode($verdict));
+        $byPath = ApiCallValidator::validate('plaidIntegration.recurring.list', 'GET', '/clarion-app/plaid-integration/recurring/'.$streamId);
+        $this->assertSame('reject', $byPath['status'], 'and by path, whatever id it is presented under');
+
+        $offered = DB::table('operation_search_index')->where('operation_id', 'like', 'plaidIntegration.%')->orderBy('operation_id')->get();
+        $this->assertSame(
+            ['plaidIntegration.links.list', 'plaidIntegration.links.refresh', 'plaidIntegration.links.show', 'plaidIntegration.recurring.list', 'plaidIntegration.transactions.list'],
+            $offered->pluck('operation_id')->all(),
+            'exactly the five offered operations'
+        );
+
+        $streamsBefore = DB::table('plaid_recurring_streams')->get()->all();
+        $checksBefore = DB::table('plaid_recurring_checks')->get()->all();
+        $pathsBefore = $plaid->paths();
+        foreach ($offered as $row) {
+            $details = ApiManager::getOperationDetails($row->operation_id);
+            $path = str_replace('{id}', $items['own'], '/api'.$details['path']);
+            $this->actingAs($owner, 'api')->json(strtoupper($details['method']), $path);
+        }
+
+        $this->assertEquals($streamsBefore, DB::table('plaid_recurring_streams')->get()->all(), 'no offered operation wrote a stream');
+        $this->assertEquals($checksBefore, DB::table('plaid_recurring_checks')->get()->all(), 'or a check row');
+        $this->assertSame($pathsBefore, $plaid->paths(), 'and none of them asked Plaid for anything');
     }
 }

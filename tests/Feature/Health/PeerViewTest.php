@@ -23,6 +23,7 @@ use Tests\TestCase;
 class PeerViewTest extends TestCase
 {
     use ChecksHealth, ServesLogos;
+    use \Tests\Feature\Concerns\ChecksRecurring;
 
     private const T0 = '2026-12-05 09:00:00';
 
@@ -267,5 +268,139 @@ class PeerViewTest extends TestCase
         $this->assertSame('cached', $account['balance_source']);
         $this->assertNull($account['balance_realtime_at']);
         $this->assertSame('other_node', $account['realtime_balance']['reason']);
+    }
+
+    /**
+     * What node A's bridge delivers for recurring streams: the bridged rows only
+     * (the link, its account, two transactions with a posted replacement of a
+     * pending one, and two streams, one of them ended). No sync state, keys,
+     * check row or memo (spec 143 T083).
+     *
+     * @return array{account: string, live: string, ended: string}
+     */
+    private function deliverStreams(string $itemId, string $suffix = 'a'): array
+    {
+        $received = Carbon::parse(self::T0)->subMinutes(30);
+        DB::table('plaid_items')->where('id', $itemId)->update(['recurring_received_at' => $received]);
+        $accountId = DeterministicId::account($this->owner->id, 'acc-peer-'.$suffix);
+        $now = Carbon::parse(self::T0)->subHours(2);
+        DB::table('plaid_accounts')->insert([
+            'id' => $accountId, 'user_id' => $this->owner->id, 'plaid_item_id' => $itemId, 'plaid_account_id' => 'acc-peer-'.$suffix,
+            'name' => 'Peer Checking '.$suffix, 'mask' => '0000', 'type' => 'depository', 'subtype' => 'checking',
+            'currency_code' => 'USD', 'currency_is_official' => true, 'current_balance' => '10.0000', 'available_balance' => '10.0000',
+            'balance_updated_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+        foreach ([
+            ['peer-pay-1-'.$suffix, null, '2026-11-01', 'PEER BILL'],
+            // The posted row that replaced the pending one the stream still names.
+            ['peer-posted-2-'.$suffix, 'peer-pending-2-'.$suffix, '2026-12-01', 'PEER BILL POSTED'],
+        ] as [$plaidId, $pendingId, $date, $name]) {
+            DB::table('plaid_transactions')->insert([
+                'id' => DeterministicId::transaction($this->owner->id, $plaidId), 'user_id' => $this->owner->id, 'plaid_account_id' => $accountId,
+                'plaid_transaction_id' => $plaidId, 'pending_transaction_id' => $pendingId, 'date' => $date, 'name' => $name, 'amount' => '15.0000',
+                'currency_code' => 'USD', 'currency_is_official' => true, 'pending' => false, 'created_at' => $now, 'updated_at' => $now,
+            ]);
+        }
+        $stream = fn (string $plaidStreamId, array $overrides) => DB::table('plaid_recurring_streams')->insert($overrides + [
+            'id' => DeterministicId::recurringStream($this->owner->id, $plaidStreamId), 'user_id' => $this->owner->id, 'plaid_item_id' => $itemId,
+            'plaid_account_id' => $accountId, 'plaid_stream_id' => $plaidStreamId, 'direction' => 'outflow', 'description' => 'PEER BILL',
+            'merchant_name' => 'Peer Biller', 'frequency' => 'MONTHLY', 'category_primary' => null, 'category_detailed' => null,
+            'average_amount' => '15.0000', 'average_currency_code' => 'USD', 'average_currency_is_official' => true,
+            'last_amount' => '15.0000', 'last_currency_code' => 'USD', 'last_currency_is_official' => true,
+            'first_date' => '2026-10-01', 'last_date' => '2026-12-01', 'predicted_next_date' => '2027-01-01',
+            'plaid_is_active' => true, 'plaid_status' => 'MATURE', 'ended_at' => null, 'end_reason' => null,
+            'transaction_ids' => json_encode(['peer-pay-1-'.$suffix, 'peer-pending-2-'.$suffix]),
+            'created_at' => $now, 'updated_at' => $now, 'deleted_at' => null,
+        ]);
+        $stream('PEER-LIVE-'.$suffix, []);
+        $stream('PEER-ENDED-'.$suffix, [
+            'description' => 'PEER OLD', 'plaid_is_active' => false, 'plaid_status' => 'TOMBSTONED', 'predicted_next_date' => null,
+            'ended_at' => Carbon::parse(self::T0)->subDays(3), 'end_reason' => 'inactive', 'transaction_ids' => json_encode(['peer-pay-1-'.$suffix]),
+        ]);
+
+        return [
+            'account' => $accountId,
+            'live'    => DeterministicId::recurringStream($this->owner->id, 'PEER-LIVE-'.$suffix),
+            'ended'   => DeterministicId::recurringStream($this->owner->id, 'PEER-ENDED-'.$suffix),
+        ];
+    }
+
+    private function assertPeerAsked(string $why): void
+    {
+        $this->assertSame(0, $this->runRecurringCheck());
+        $this->assertSame(0, $this->plaid->requestCount(), "$why: a node without the keys asks Plaid for nothing");
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        $this->assertSame(0, DB::table('plaid_recurring_checks')->count(), "$why: and writes no check row");
+        $this->assertSame(0, DB::table('plaid_action_memos')->count(), "$why: or memo");
+    }
+
+    #[Test]
+    public function a_peer_with_the_bridged_rows_shows_the_streams_the_ended_marks_and_the_time_received_resolves_the_transactions_and_asks_nothing(): void
+    {
+        $ids = $this->deliverStreams($this->itemId);
+        $this->assertSame(0, DB::table('plaid_item_sync_states')->count() + DB::table('plaid_item_secrets')->count()
+            + DB::table('plaid_credentials')->count() + DB::table('plaid_recurring_checks')->count() + DB::table('plaid_action_memos')->count(), 'premise: only the bridged rows are here');
+
+        $list = $this->recurringList($this->owner)->assertOk();
+
+        $this->assertEqualsCanonicalizing([$ids['live'], $ids['ended']], array_column($list->json('data'), 'id'), 'both streams, ended included');
+        $byId = array_column($list->json('data'), null, 'id');
+        $this->assertSame(['active', null], [$byId[$ids['live']]['state'], $byId[$ids['live']]['ended_at']]);
+        $this->assertSame('ended', $byId[$ids['ended']]['state']);
+        $this->assertSame('inactive', $byId[$ids['ended']]['end_reason']);
+        $this->assertNotNull($byId[$ids['ended']]['ended_at']);
+        $this->assertSame('Peer Checking a', $byId[$ids['live']]['account_name']);
+        $this->assertSame('Peer Bank', $byId[$ids['live']]['institution_name']);
+        $this->assertCount(1, $list->json('links'));
+        $link = $list->json('links.0');
+        $this->assertSame($this->itemId, $link['item_id']);
+        $this->assertSame(['other_node', 'Recurring payments are checked on the node where this link was made.'], [$link['state'], $link['message']]);
+        $this->assertSame(Carbon::parse(self::T0)->subMinutes(30)->toIso8601ZuluString(), $link['received_at']);
+        $this->assertNull($link['next_check_at']);
+
+        $detail = $this->recurringDetail($this->owner, $ids['live'])->assertOk();
+        $this->assertSame(['2026-12-01', '2026-11-01'], array_column($detail->json('data.transactions'), 'date'), 'the held transactions resolve, the posted replacement of the pending id included');
+        $this->assertSame(['PEER BILL POSTED', 'PEER BILL'], array_column($detail->json('data.transactions'), 'name'));
+        $this->assertSame('other_node', $detail->json('data.link.state'));
+        $this->recurringDetail($this->owner, $ids['ended'])->assertOk();
+
+        $this->assertPeerAsked('with streams on the peer');
+    }
+
+    #[Test]
+    public function a_peer_that_applies_the_stream_delete_blocks_no_longer_lists_them_and_the_detail_answers_404(): void
+    {
+        $removed = $this->deliverStreams($this->itemId, 'a');
+        $keptItem = '7c1f2a64-3b5e-4d0a-8a41-2f6d9b8c0e55';
+        DB::table('plaid_items')->insert([
+            'id' => $keptItem, 'user_id' => $this->owner->id, 'plaid_item_id' => 'item-kept-other-node', 'institution_id' => 'ins_peer2',
+            'institution_name' => 'Kept Bank', 'key_fingerprint' => str_repeat('a', 64), 'created_at' => Carbon::parse(self::T0)->subDays(20), 'updated_at' => Carbon::parse(self::T0)->subDays(20),
+        ]);
+        $kept = $this->deliverStreams($keptItem, 'b');
+        $this->assertCount(4, $this->recurringList($this->owner)->assertOk()->json('data'), 'premise: both links\' streams are listed');
+        $this->assertCount(2, $this->recurringList($this->owner)->json('links'), 'premise: both links are listed');
+
+        // Node A's blocks arrive: the stream deletes, the transactions and account, then the link's own removal.
+        $at = Carbon::now();
+        foreach ([$removed['live'], $removed['ended']] as $id) {
+            DB::table('plaid_recurring_streams')->where('id', $id)->update(['deleted_at' => $at, 'updated_at' => $at]);
+        }
+        DB::table('plaid_transactions')->where('plaid_account_id', $removed['account'])->update(['deleted_at' => $at]);
+        DB::table('plaid_accounts')->where('id', $removed['account'])->update(['deleted_at' => $at]);
+        DB::table('plaid_items')->where('id', $this->itemId)->update(['deleted_at' => $at, 'disconnected_at' => $at]);
+
+        $list = $this->recurringList($this->owner)->assertOk();
+        $this->assertEqualsCanonicalizing([$kept['live'], $kept['ended']], array_column($list->json('data'), 'id'), 'only the other link\'s streams');
+        $this->assertSame([$keptItem], array_column($list->json('links'), 'item_id'), 'and no entry for the removed link');
+        foreach ([$removed['live'], $removed['ended']] as $id) {
+            $response = $this->recurringDetail($this->owner, $id);
+            $this->assertSame(404, $response->getStatusCode());
+            $this->assertSame(['message' => 'Not found.'], $response->json());
+        }
+        $this->assertSame([], $this->recurringList($this->owner, ['item_id' => $this->itemId])->json('data'));
+        $this->recurringDetail($this->owner, $kept['live'])->assertOk();
+        $this->recurringDetail($this->owner, $kept['ended'])->assertOk();
+
+        $this->assertPeerAsked('after the removal blocks');
     }
 }

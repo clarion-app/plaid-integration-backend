@@ -100,4 +100,118 @@ class RecurringRemovalTest extends TestCase
         $this->assertSame('disconnected', PlaidItemSyncState::where('plaid_item_id', $itemId)->sole()->status);
         $this->assertSame(0, DB::table('plaid_recurring_streams')->count());
     }
+
+    /**
+     * A link with two held transactions and two streams (one grouping both
+     * transactions, one ended), and a second link of the same owner with one
+     * stream that removal must never touch.
+     *
+     * @return array{owner: \ClarionApp\Backend\Models\User, plaid: \Tests\Support\ScriptedPlaidTransport, removed: string, kept: string}
+     */
+    private function linksWithStreams(): array
+    {
+        $plaid = $this->scriptPlaidRoutes();
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $removed = $this->linkTwoAccounts($owner, $plaid, [
+            PlaidResponses::transaction('rm-t1', 'acc-1', amount: 20, date: '2026-11-01', name: 'REMOVAL BILL'),
+            PlaidResponses::transaction('rm-t2', 'acc-1', amount: 20, date: '2026-12-01', name: 'REMOVAL BILL'),
+        ]);
+        $kept = $this->linkForRecurring($owner, $plaid, 'keeper');
+        $plaid->route('/item/remove', PlaidResponses::itemRemove());
+
+        $this->answerStreamsWith($plaid, function (array $body) {
+            if (($body['access_token'] ?? '') === $this->accessTokenFor('keeper')) {
+                return PlaidResponses::recurringGet([], [PlaidResponses::stream(['stream_id' => 'KEEPER-OUT', 'account_id' => 'acc-keeper', 'description' => 'KEEPER BILL', 'transaction_ids' => ['tx-keeper']])]);
+            }
+
+            return PlaidResponses::recurringGet([], [
+                PlaidResponses::stream(['stream_id' => 'RM-OUT', 'account_id' => 'acc-1', 'description' => 'REMOVAL BILL', 'transaction_ids' => ['rm-t1', 'rm-t2']]),
+                PlaidResponses::stream(['stream_id' => 'RM-OLD', 'account_id' => 'acc-2', 'description' => 'REMOVAL OLD', 'is_active' => false, 'transaction_ids' => []]),
+            ]);
+        });
+        $this->runRecurringCheck();
+        $this->assertSame(3, DB::table('plaid_recurring_streams')->count(), 'premise: the streams are stored');
+        $this->assertCount(3, $this->recurringList($owner)->assertOk()->json('data'), 'premise: all are listed');
+
+        return compact('owner', 'plaid', 'removed', 'kept');
+    }
+
+    #[Test]
+    public function removing_with_the_data_soft_deletes_each_stream_of_the_link_through_the_bridge_and_leaves_other_links_alone(): void
+    {
+        ['owner' => $owner, 'plaid' => $plaid, 'removed' => $removed, 'kept' => $kept] = $this->linksWithStreams();
+        $streamIds = [$this->streamUuid($owner, 'RM-OUT'), $this->streamUuid($owner, 'RM-OLD')];
+        $keeperStream = $this->streamUuid($owner, 'KEEPER-OUT');
+        $bridge = $this->enableRecordingBridge();
+
+        $this->travel(1)->minutes();
+        $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$removed.'?keep_data=false'))->assertStatus(202);
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+
+        $deletes = [];
+        foreach ($bridge->payloadsFor('plaid_recurring_streams') as $entry) {
+            if (($entry['tableData']['deleted_at'] ?? null) !== null) {
+                $deletes[$entry['tableData']['id']] = ($deletes[$entry['tableData']['id']] ?? 0) + 1;
+            }
+        }
+        $this->assertEqualsCanonicalizing($streamIds, array_keys($deletes), 'one delete for each stream of the removed link and for no other');
+        $this->assertSame([1, 1], array_values($deletes), 'each exactly once');
+        $this->assertSame(2, DB::table('plaid_recurring_streams')->whereNotNull('deleted_at')->count());
+        $this->assertNull(DB::table('plaid_recurring_streams')->where('id', $keeperStream)->value('deleted_at'), 'the other link\'s stream is untouched');
+
+        foreach ($streamIds as $id) {
+            $response = $this->recurringDetail($owner, $id);
+            $this->assertSame(404, $response->getStatusCode());
+            $this->assertSame(['message' => 'Not found.'], $response->json());
+        }
+        $list = $this->recurringList($owner)->assertOk();
+        $this->assertSame([$keeperStream], array_column($list->json('data'), 'id'));
+        $this->assertSame([$kept], array_column($list->json('links'), 'item_id'), 'the removed link is not listed');
+        $this->assertSame([], $this->recurringList($owner, ['item_id' => $removed])->json('data'), 'empty for that link');
+        $this->recurringDetail($owner, $keeperStream)->assertOk();
+    }
+
+    #[Test]
+    public function removing_with_the_data_kept_still_lists_the_streams_as_no_longer_updated_and_never_asks_plaid_for_that_link_again(): void
+    {
+        ['owner' => $owner, 'plaid' => $plaid, 'removed' => $removed] = $this->linksWithStreams();
+        $streamId = $this->streamUuid($owner, 'RM-OUT');
+        $requestsBefore = count($this->streamRequests($plaid));
+        $bridge = $this->enableRecordingBridge();
+
+        $this->travel(1)->minutes();
+        $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$removed.'?keep_data=true'))->assertStatus(202);
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+
+        $this->assertSame([], array_filter(
+            $bridge->payloadsFor('plaid_recurring_streams'),
+            fn (array $e) => ($e['tableData']['deleted_at'] ?? null) !== null
+        ), 'no stream is deleted');
+        $this->assertSame(0, DB::table('plaid_recurring_streams')->whereNotNull('deleted_at')->count());
+
+        $list = $this->recurringList($owner)->assertOk();
+        $this->assertCount(3, $list->json('data'), 'all three streams are still listed');
+        $byId = array_column($list->json('data'), null, 'id');
+        $this->assertTrue($byId[$streamId]['link_removed']);
+        $this->assertTrue($byId[$this->streamUuid($owner, 'RM-OLD')]['link_removed']);
+        $this->assertFalse($byId[$this->streamUuid($owner, 'KEEPER-OUT')]['link_removed']);
+        $link = array_column($list->json('links'), null, 'item_id')[$removed];
+        $this->assertSame(['removed', self::REMOVED_SENTENCE], [$link['state'], $link['message']]);
+
+        $detail = $this->recurringDetail($owner, $streamId)->assertOk();
+        $this->assertSame(['2026-12-01', '2026-11-01'], array_column($detail->json('data.transactions'), 'date'), 'the kept transactions still resolve, newest first');
+        $this->assertSame('removed', $detail->json('data.link.state'));
+
+        // Nothing is asked for the link, now or later, whatever downloads or the daily check do.
+        $this->travel(26)->hours();
+        $this->runRecurringCheck();
+        $this->travel(2)->days();
+        $this->runRecurringCheck();
+        $asked = array_map(fn (array $b) => (string) ($b['access_token'] ?? ''), array_slice($this->streamRequests($plaid), $requestsBefore));
+        $this->assertNotSame([], $asked, 'premise: the daily check did run and asked for the link that is still live');
+        $this->assertSame([], array_values(array_diff($asked, [$this->accessTokenFor('keeper')])), 'no request is ever made for the removed link');
+    }
 }
