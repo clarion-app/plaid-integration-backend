@@ -137,7 +137,7 @@ class HealthBroadcastTest extends TestCase
         $after = $this->rowOf('plaid_items', 'id', $id);
         $this->assertNotSame($before['health_checked_at'], $after['health_checked_at']);
         $this->assertSame(Carbon::now()->toDateTimeString(), Carbon::parse($after['health_checked_at'])->toDateTimeString(), 'health_checked_at moved to the new time');
-        $moved = fn (array $row) => array_diff_key($row, array_flip(['health_checked_at', 'updated_at']));
+        $moved = fn (array $row) => array_diff_key($row, array_flip(['health_checked_at', 'consented_products_at', 'updated_at']));
         $this->assertSame($moved($before), $moved($after), 'no other column was written');
         $this->assertCount(1, $bridge->payloadsFor('plaid_items'), 'exactly one payload is published');
         $this->assertCount(1, $broadcasts->payloadsFor(self::EVENT), 'and exactly one broadcast is sent');

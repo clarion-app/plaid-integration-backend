@@ -73,6 +73,10 @@ final class HealthValues
             $out['institution_id'] = $institutionId;
         }
 
+        if (($consented = ConsentedProducts::parse($response)) !== null) {
+            $out['consented_products'] = $consented;
+        }
+
         return $out;
     }
 
@@ -96,6 +100,11 @@ final class HealthValues
 
         if (is_bool($institution['oauth'] ?? null)) {
             $out['oauth'] = $institution['oauth'];
+        }
+
+        $products = $institution['products'] ?? null;
+        if (is_array($products) && array_is_list($products)) {
+            $out['supports_liabilities'] = in_array('liabilities', $products, true);
         }
 
         $status = self::section($institution, 'status');

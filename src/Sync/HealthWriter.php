@@ -54,6 +54,13 @@ class HealthWriter
                 $row->institution_id = $values['institution_id'];
             }
 
+            if ($row->consented_products_at === null || !$row->consented_products_at->greaterThan($askedAt)) {
+                if (array_key_exists('consented_products', $values)) {
+                    $row->consented_products = $values['consented_products'];
+                }
+                $row->consented_products_at = $askedAt;
+            }
+
             $row->health_checked_at = $askedAt;
             $row->health_problem = null;
             $row->save();
@@ -107,7 +114,7 @@ class HealthWriter
                 $row->restore();
             }
 
-            foreach (['name', 'website', 'oauth', 'health'] as $column) {
+            foreach (['name', 'website', 'oauth', 'health', 'supports_liabilities'] as $column) {
                 if (array_key_exists($column, $values)) {
                     $row->{$column} = $values[$column];
                 }
