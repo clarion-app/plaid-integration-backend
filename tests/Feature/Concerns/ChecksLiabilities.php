@@ -232,16 +232,32 @@ trait ChecksLiabilities
 
         $state = (array) DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->first();
 
+        $accountIds = DB::table('plaid_accounts')->where('plaid_item_id', $itemId)->pluck('id')->all();
+
+        // plaid_transactions has no item column: a transaction belongs to the
+        // link through its account.
+        $transactions = DB::table('plaid_transactions')
+            ->whereIn('plaid_account_id', $accountIds)
+            ->orderBy('id')
+            ->get(['id', 'amount', 'deleted_at', 'plaid_transaction_id'])
+            ->map(fn ($row) => (array) $row)
+            ->all();
+
+        $downloaded = DB::table('plaid_transactions')->whereIn('plaid_account_id', $accountIds)->count();
+        $this->assertCount(
+            $downloaded,
+            $transactions,
+            'premise: the snapshot holds every transaction the link has downloaded'
+        );
+        if ($downloaded > 0) {
+            $this->assertNotEmpty($transactions, 'premise: a link with downloaded transactions has a non-empty transactions snapshot');
+        }
+
         return [
             'sync_state'   => $state,
             'item'         => $item,
             'cursor'       => $state['cursor'] ?? null,
-            'transactions' => DB::table('plaid_transactions')
-                ->where('plaid_item_id', $itemId)
-                ->orderBy('id')
-                ->get(['id', 'amount', 'deleted_at', 'plaid_transaction_id'])
-                ->map(fn ($row) => (array) $row)
-                ->all(),
+            'transactions' => $transactions,
             'accounts'     => DB::table('plaid_accounts')
                 ->where('plaid_item_id', $itemId)
                 ->orderBy('id')

@@ -308,8 +308,11 @@ class NewLinkConsentTest extends TestCase
         $before = $this->viewOf($itemId);
         $this->assertSame('not_consented', $before['state'], 'before any institution check');
         $this->assertTrue($before['consent_offered']);
+        $linkBefore = $this->linkSnapshot($itemId);
+        $this->assertNotEmpty($linkBefore['transactions'], 'premise: the snapshot holds the downloaded transaction');
         $this->runLiabilityCheck();
         $this->assertSame([], $this->liabilityRequests($this->plaid), 'no request without the product');
+        $this->assertSame($linkBefore, $this->linkSnapshot($itemId), 'no transaction, cursor or account of the link moved');
 
         $this->healthCheckWith(['billedProducts' => ['transactions']], ['transactions']);
 
