@@ -429,4 +429,178 @@ class HealthValuesTest extends TestCase
             'huge nested'              => [['item' => ['consent_expiration_time' => [[[[['x']]]]]]]],
         ];
     }
+
+    // ---- consented products (the union of Plaid's three lists) ----------
+
+    /** An /item/get body whose item carries exactly the given product lists. */
+    private function productsBody(array $lists): array
+    {
+        $body = $this->itemBody();
+        foreach ($lists as $key => $value) {
+            $body['item'][$key] = $value;
+        }
+
+        return $body;
+    }
+
+    #[DataProvider('productReports')]
+    #[Test]
+    public function the_record_is_the_sorted_union_of_whichever_lists_are_present(array $lists, string $expected): void
+    {
+        $out = HealthValues::fromItemGet($this->productsBody($lists));
+
+        $this->assertArrayHasKey('consented_products', $out);
+        $this->assertSame($expected, $out['consented_products']);
+    }
+
+    public static function productReports(): array
+    {
+        return [
+            'the union, not consented wins'      => [['consented_products' => ['transactions'], 'products' => ['transactions', 'liabilities']], 'liabilities,transactions'],
+            'consented alone'                    => [['consented_products' => ['liabilities']], 'liabilities'],
+            'products alone'                     => [['products' => ['transactions', 'liabilities']], 'liabilities,transactions'],
+            'billed alone'                       => [['billed_products' => ['transactions']], 'transactions'],
+            'empty consented beside billed'      => [['consented_products' => [], 'billed_products' => ['transactions']], 'transactions'],
+            'all three, overlapping'             => [['consented_products' => ['investments'], 'products' => ['transactions'], 'billed_products' => ['transactions', 'liabilities']], 'investments,liabilities,transactions'],
+            'sorted whatever the order'          => [['products' => ['transactions', 'auth', 'liabilities']], 'auth,liabilities,transactions'],
+            'duplicates dropped'                 => [['consented_products' => ['liabilities', 'liabilities'], 'products' => ['liabilities', 'transactions', 'transactions']], 'liabilities,transactions'],
+            'a bad token dropped, a good kept'   => [['products' => ['liabilities', 'Transactions', 'with space', 7, null, ['x'], 'a1', str_repeat('a', 33)]], 'liabilities'],
+            'a 32 character token is kept'       => [['products' => [str_repeat('a', 32)]], str_repeat('a', 32)],
+            'a non-list beside a list'           => [['consented_products' => 'liabilities', 'products' => ['transactions']], 'transactions'],
+        ];
+    }
+
+    #[DataProvider('absentReports')]
+    #[Test]
+    public function no_usable_list_leaves_the_key_absent(array $lists): void
+    {
+        $this->assertArrayNotHasKey('consented_products', HealthValues::fromItemGet($this->productsBody($lists)));
+    }
+
+    public static function absentReports(): array
+    {
+        return [
+            'none of the three'               => [[]],
+            'available products is never read' => [['available_products' => ['liabilities']]],
+            'all three non-lists'             => [['consented_products' => 'liabilities', 'products' => null, 'billed_products' => 5]],
+            'all three empty'                 => [['consented_products' => [], 'products' => [], 'billed_products' => []]],
+            'every token invalid'             => [['consented_products' => ['LIABILITIES', 'a b', 3], 'billed_products' => [str_repeat('x', 33), '']]],
+        ];
+    }
+
+    #[Test]
+    public function available_products_adds_nothing_to_the_union(): void
+    {
+        $out = HealthValues::fromItemGet($this->productsBody(['billed_products' => ['transactions'], 'available_products' => ['liabilities', 'investments']]));
+
+        $this->assertArrayHasKey('consented_products', $out);
+        $this->assertSame('transactions', $out['consented_products']);
+    }
+
+    #[Test]
+    public function a_list_longer_than_255_characters_is_cut_at_a_whole_token(): void
+    {
+        $tokens = [];
+        foreach (range('a', 'e') as $first) {
+            foreach (range('a', 'h') as $second) {
+                $tokens[] = 'tok_'.$first.$second.'_b';
+            }
+        }
+        $this->assertSame(40, count($tokens));
+        $this->assertGreaterThan(255, strlen(implode(',', $tokens)), 'premise: the joined list is too long');
+        shuffle($tokens);
+
+        $out = HealthValues::fromItemGet($this->productsBody(['consented_products' => $tokens]));
+
+        $this->assertArrayHasKey('consented_products', $out);
+        $sorted = $tokens;
+        sort($sorted);
+        $expected = [];
+        foreach ($sorted as $token) {
+            if (strlen(implode(',', [...$expected, $token])) > 255) {
+                break;
+            }
+            $expected[] = $token;
+        }
+        $this->assertLessThan(count($sorted), count($expected), 'premise: something was cut');
+        $this->assertSame(implode(',', $expected), $out['consented_products'], 'the first whole tokens of the sorted list that fit in 255');
+        $this->assertLessThanOrEqual(255, strlen($out['consented_products']));
+    }
+
+    #[Test]
+    public function the_product_report_never_carries_the_item_error_or_the_institution_name(): void
+    {
+        $out = HealthValues::fromItemGet($this->productsBody([
+            'products'         => ['liabilities'],
+            'institution_name' => 'SENTINEL-PLAID-SIDE-NAME',
+            'error'            => ['error_message' => 'SENTINEL-ERROR-TEXT'],
+        ]));
+
+        $this->assertArrayHasKey('consented_products', $out);
+        $this->assertStringNotContainsString('SENTINEL', json_encode($out));
+    }
+
+    // ---- fromInstitution: does the institution offer liabilities --------
+
+    /** An institution body whose `products` key is exactly $products, or missing when $present is false. */
+    private function institutionProducts(mixed $products, bool $present = true): array
+    {
+        $body = $this->instBody();
+        if ($present) {
+            $body['institution']['products'] = $products;
+        }
+
+        return $body;
+    }
+
+    #[DataProvider('institutionOffers')]
+    #[Test]
+    public function an_institution_products_list_gives_supports_liabilities(array $products, bool $expected): void
+    {
+        $out = HealthValues::fromInstitution($this->institutionProducts($products));
+
+        $this->assertArrayHasKey('supports_liabilities', $out);
+        $this->assertSame($expected, $out['supports_liabilities']);
+    }
+
+    public static function institutionOffers(): array
+    {
+        return [
+            'offers it'                       => [['transactions', 'liabilities'], true],
+            'transactions only'               => [['transactions'], false],
+            'an empty list'                   => [[], false],
+            'non-strings ignored, one found'  => [['transactions', 7, null, 'liabilities'], true],
+            'only non-strings'                => [[7, null, ['liabilities']], false],
+            'a different case is not a match' => [['Liabilities'], false],
+        ];
+    }
+
+    #[DataProvider('institutionProductsUnusable')]
+    #[Test]
+    public function an_institution_without_a_products_list_leaves_the_key_absent(mixed $products, bool $present): void
+    {
+        $this->assertArrayNotHasKey('supports_liabilities', HealthValues::fromInstitution($this->institutionProducts($products, $present)));
+    }
+
+    public static function institutionProductsUnusable(): array
+    {
+        return [
+            'absent' => [null, false],
+            'null'   => [null, true],
+            'string' => ['liabilities', true],
+            'object' => [['liabilities' => true, 'transactions' => true], true],
+        ];
+    }
+
+    #[Test]
+    public function the_products_list_changes_none_of_the_other_institution_keys(): void
+    {
+        $with = HealthValues::fromInstitution($this->institutionProducts(['transactions', 'liabilities']));
+        $without = HealthValues::fromInstitution($this->institutionProducts(null, false));
+
+        $this->assertEqualsCanonicalizing(['name', 'website', 'oauth', 'health'], array_keys($without), 'no product key beside the four existing ones');
+        $this->assertEqualsCanonicalizing(['name', 'website', 'oauth', 'health', 'supports_liabilities'], array_keys($with), 'exactly one new key');
+        unset($with['supports_liabilities']);
+        $this->assertEquals($without, $with);
+    }
 }

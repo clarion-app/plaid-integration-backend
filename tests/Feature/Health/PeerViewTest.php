@@ -403,4 +403,63 @@ class PeerViewTest extends TestCase
 
         $this->assertPeerAsked('after the removal blocks');
     }
+
+    #[Test]
+    public function a_peer_applying_the_published_consent_record_and_institution_flag_stores_them_and_its_own_health_check_writes_nothing(): void
+    {
+        // Node A: the owner's own node, with the keys, links the bank and learns from its health check
+        // that the link consented to liabilities and that the institution offers them.
+        $alice = $this->makeUser();
+        $this->sentinelCredentials($alice);
+        $plaidA = $this->scriptPlaidRoutes();
+        $linkId = $this->linkPollable($alice, $plaidA, 'peerlink', 'ins_grant');
+        $bridge = $this->enableRecordingBridge();
+        $plaidA->routeAlways('/item/get', fn () => \Tests\Support\Fixtures\PlaidResponses::itemGet(
+            lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(),
+            institutionId: 'ins_grant',
+            consentedProducts: ['liabilities', 'transactions'],
+        ));
+        $plaidA->routeAlways('/institutions/get_by_id', fn () => \Tests\Support\Fixtures\PlaidResponses::institution('ins_grant', products: ['transactions', 'liabilities']));
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $itemPayloads = array_values(array_filter($bridge->payloadsFor('plaid_items'), fn (array $p) => ($p['tableData']['id'] ?? null) === $linkId));
+        $institutionPayloads = array_values(array_filter($bridge->payloadsFor('plaid_institutions'), fn (array $p) => ($p['tableData']['user_id'] ?? null) === $alice->id));
+        $this->assertNotSame([], $itemPayloads, 'premise: node A published the link');
+        $this->assertNotSame([], $institutionPayloads, 'premise: node A published the institution');
+        $itemRow = end($itemPayloads)['tableData'];
+        $institutionRow = end($institutionPayloads)['tableData'];
+        $this->assertSame('liabilities,transactions', $itemRow['consented_products'] ?? null, 'premise: A published the record');
+        $this->assertSame(true, $institutionRow['supports_liabilities'] ?? null, 'premise: A published the flag');
+
+        // Node B: only what the bridge delivers. A's own rows and keys are not here.
+        foreach (['plaid_item_sync_states', 'plaid_item_secrets', 'plaid_item_health_polls', 'plaid_accounts', 'plaid_transactions'] as $table) {
+            DB::table($table)->where($table === 'plaid_transactions' || $table === 'plaid_accounts' ? 'user_id' : 'plaid_item_id', $table === 'plaid_transactions' || $table === 'plaid_accounts' ? $alice->id : $linkId)->delete();
+        }
+        foreach (['plaid_items', 'plaid_institutions', 'plaid_credentials', 'plaid_institution_polls'] as $table) {
+            DB::table($table)->where('user_id', $alice->id)->delete();
+        }
+        $this->assertSame(0, DB::table('plaid_items')->where('id', $linkId)->count(), 'premise: A\'s rows are gone');
+        DB::table('plaid_items')->insert($itemRow);
+        DB::table('plaid_institutions')->insert($institutionRow);
+
+        $stored = DB::table('plaid_items')->where('id', $linkId)->first();
+        $this->assertSame('liabilities,transactions', $stored->consented_products);
+        $this->assertNotNull($stored->consented_products_at);
+        $this->assertSame(1, (int) DB::table('plaid_institutions')->where('user_id', $alice->id)->value('supports_liabilities'));
+
+        $before = [
+            'items'        => DB::table('plaid_items')->orderBy('id')->get()->all(),
+            'institutions' => DB::table('plaid_institutions')->orderBy('id')->get()->all(),
+        ];
+        $calls = $plaidA->requestCount();
+        $this->travelTo(Carbon::now()->addDays(2));
+
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->assertSame($calls, $plaidA->requestCount(), 'the peer makes no call');
+        $this->assertSame(0, $this->plaid->requestCount());
+        $this->assertSame(0, DB::table('plaid_item_health_polls')->count() + DB::table('plaid_institution_polls')->count(), 'and creates no poll row');
+        $this->assertEquals($before['items'], DB::table('plaid_items')->orderBy('id')->get()->all(), 'the replicated link rows are untouched');
+        $this->assertEquals($before['institutions'], DB::table('plaid_institutions')->orderBy('id')->get()->all(), 'and so are the institution rows');
+    }
 }
