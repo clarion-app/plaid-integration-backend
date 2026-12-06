@@ -67,6 +67,8 @@ class BilledCallsBudgetTest extends TestCase
 
             return PlaidResponses::recurringGet([], [PlaidResponses::stream(['stream_id' => 'STREAM-'.md5((string) ($body['access_token'] ?? ''))])]);
         });
+        // Spec 144: liability requests succeed, one card entry for the balance link's card.
+        $this->plaid->routeAlways('/liabilities/get', fn () => PlaidResponses::liabilitiesGet(credit: [PlaidResponses::creditLiability('acc-2')]));
     }
 
     private function workDueJobs(): void
@@ -88,6 +90,8 @@ class BilledCallsBudgetTest extends TestCase
             $this->assertSame(0, $this->runHealthCheck());
             // Spec 143 T048: the recurring-streams command runs on its five-minute schedule too.
             $this->assertSame(0, $this->runRecurringCheck());
+            // Spec 144: the liability command runs on its five-minute schedule too.
+            $this->assertSame(0, Artisan::call('plaid:check-liabilities'));
         }
         $this->assertSame(0, Artisan::call('plaid:tend-logos'));
         $this->workDueJobs();
@@ -103,6 +107,15 @@ class BilledCallsBudgetTest extends TestCase
     {
         $this->setUpBalanceLink();
         $this->scriptDay();
+        // Spec 144: the balance link consents to liabilities (its health answers say so), so the command asks for its card.
+        $this->scriptHealth(
+            $this->plaid,
+            item: fn (array $body) => ($body['access_token'] ?? '') === self::SENTINEL_ACCESS_TOKEN
+                ? PlaidResponses::itemGet(lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(), consentedProducts: ['liabilities', 'transactions'])
+                : $this->healthyItemAnswer($body),
+            institution: fn (array $body) => PlaidResponses::institution((string) ($body['institution_id'] ?? 'ins_fixture_1'), products: ['liabilities', 'transactions']),
+        );
+        DB::table('plaid_items')->where('id', $this->itemId)->update(['consented_products' => 'liabilities,transactions', 'consented_products_at' => Carbon::now()]);
         $this->keysByToken = [];
 
         $b = $this->linkPollable($this->user, $this->plaid, 'b', 'ins_b');
@@ -154,6 +167,7 @@ class BilledCallsBudgetTest extends TestCase
         $this->assertContains('/link/token/create', $simulated, 'premise: the repair asked for its token');
         $this->assertContains('/item/remove', $simulated, 'premise: the removal revoked the link');
         $this->assertContains('/transactions/recurring/get', $simulated, 'premise: the recurring-streams command ran and asked');
+        $this->assertContains('/liabilities/get', $simulated, 'premise: the liability command ran and asked');
         $this->assertGreaterThanOrEqual(1, count(array_filter($this->syncCalls, fn ($c2) => $c2['at']->between($this->failFrom, $this->failUntil))), 'premise: a download met the transient failure');
         $this->assertSame(0, $this->callsTo('/transactions/refresh'), 'no /transactions/refresh in a day');
         $this->assertSame(0, $this->callsTo(self::BALANCE_PATH), 'no /accounts/balance/get in a day');
