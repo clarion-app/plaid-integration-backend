@@ -47,7 +47,7 @@ class ConsentCatalogTest extends TestCase
     public function the_consentable_products_and_their_update_mode_shape(): void
     {
         $this->assertSame(['liabilities', 'investments'], ConsentProducts::CONSENTABLE);
-        $this->assertSame(['liabilities'], ConsentProducts::NEW_LINK_OPTIONAL);
+        $this->assertSame(['liabilities', 'investments'], ConsentProducts::NEW_LINK_OPTIONAL);
         $this->assertSame(['additional_consented_products' => ['liabilities']], ConsentProducts::updateShape('liabilities'));
     }
 
