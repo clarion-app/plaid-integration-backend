@@ -82,7 +82,13 @@
  *                       holdings), `other_type_holdings` (holdings for
  *                       acc-checking and for the closed brokerage account
  *                       acc-closed), `long_currency` (a 40-character
- *                       multibyte currency code).
+ *                       multibyte currency code), `tiny_numbers` (the fourth
+ *                       brokerage holding carries the exact tokens
+ *                       `0.0000000092` for quantity and price and `0.000412`
+ *                       for value and cost basis) and `wide_count` (N: only
+ *                       acc-brokerage is covered and holds N holdings of one
+ *                       security with every number at its widest and a
+ *                       16-character unofficial currency).
  *   investment_transactions
  *                       200 with a Plaid-shaped /investments/transactions/get
  *                       body that honours `start_date`, `end_date`,
@@ -111,7 +117,9 @@
  *                       newest entry is gone), `total_raw` (the literal JSON
  *                       value of the total), `recent_only_until` (N: the first
  *                       N calls see only the last 30 days and their total),
- *                       `long_currency`.
+ *                       `long_currency`, `tiny_numbers` (the fourth entry carries
+ *                       the exact tokens `0.0000000092` for price and `0.000412`
+ *                       for amount).
  *   Call counts for these modes live in PLAID_STANDIN_CONTROL . '.calls'.
  */
 
@@ -662,6 +670,31 @@ function investmentHoldingsBody(array $options): string
         }
     }
 
+    if (isset($options['wide_count'])) {
+        $covered = ['acc-brokerage'];
+        $holdings = [];
+        $securities = ['sec-wide' => investmentStandInSecurity('sec-wide', 'Wide', 'WIDE', 'equity', $options)];
+        for ($i = 0; $i < (int) $options['wide_count']; $i++) {
+            $holdings[] = array_replace(investmentStandInHolding('acc-brokerage', 'sec-wide', 1.0, 1.0, $options, 'USD_ABCDEFGHIJKL'), [
+                'quantity'          => ['__raw' => '-1234567890123456789012.1234567890'],
+                'institution_price' => ['__raw' => '-123456789012345678.1234567890'],
+                'institution_value' => ['__raw' => '-123456789012345678.123456'],
+                'cost_basis'        => ['__raw' => '-123456789012345678.123456'],
+            ]);
+        }
+    }
+    if (($options['tiny_numbers'] ?? false) === true) {
+        $first = array_keys(array_filter($holdings, static fn (array $h): bool => $h['account_id'] === 'acc-brokerage'));
+        if (isset($first[3])) {
+            $holdings[$first[3]] = array_replace($holdings[$first[3]], [
+                'quantity'          => ['__raw' => '0.0000000092'],
+                'institution_price' => ['__raw' => '0.0000000092'],
+                'institution_value' => ['__raw' => '0.000412'],
+                'cost_basis'        => ['__raw' => '0.000412'],
+            ]);
+        }
+    }
+
     if (($options['other_type_holdings'] ?? false) === true) {
         $holdings[] = investmentStandInHolding('acc-checking', 'sec-fund', 1.0, 100.0, $options);
         $holdings[] = investmentStandInHolding('acc-closed', 'sec-fund', 1.0, 100.0, $options);
@@ -792,6 +825,9 @@ function investmentTransactionsAnswer(array $options, string $path, array $body,
         $entries[0] = array_replace($entries[0], ['quantity' => ['__raw' => '0'], 'price' => ['__raw' => '0.12345678901'], 'amount' => ['__raw' => '-12.5'], 'fees' => ['__raw' => '1e-7']]);
         $entries[1] = array_replace($entries[1], ['quantity' => ['__raw' => '12345678901234567890123'], 'price' => ['__raw' => '1e-7'], 'amount' => ['__raw' => '999999999999999999.9999995']]);
         $entries[2] = array_replace($entries[2], ['quantity' => [1, 2], 'price' => true, 'fees' => true]);
+    }
+    if (($options['tiny_numbers'] ?? false) === true && isset($entries[3])) {
+        $entries[3] = array_replace($entries[3], ['price' => ['__raw' => '0.0000000092'], 'amount' => ['__raw' => '0.000412']]);
     }
     if ($badDates) {
         foreach (['2026-02-30', '1899-12-31', '2200-01-01', 'soon'] as $n => $date) {
