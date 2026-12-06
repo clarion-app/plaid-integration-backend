@@ -90,6 +90,126 @@ class LiabilityRolloutTest extends TestCase
         $this->assertStringNotContainsString('Liabilit', (string) json_encode($this->queuedJobPayloads()), 'and no liability job');
     }
 
+    // ---- upgrade journeys (links made before the feature) ------------------
+
+    /**
+     * Two links made through POST /items and their queued downloads before
+     * the feature (a card with checking; checking only), put in the state the
+     * upgrade leaves them in. Health answers come from $this->reported, the
+     * consented products each link's /item/get names, by link key.
+     *
+     * @return array{0: string, 1: string} the card link's id and the checking-only link's id
+     */
+    private function upgradedLinks(): array
+    {
+        $this->travelTo(Carbon::parse('2026-12-06 09:00:00'));
+        $this->user = $this->makeUser();
+        $this->sentinelCredentials($this->user);
+        $this->plaid = $this->scriptPlaidRoutes();
+        $card = $this->linkAccountsLink($this->user, $this->plaid, 'card', [['card', 'credit', 'credit card'], ['checking', 'depository', 'checking']]);
+        $plain = $this->linkAccountsLink($this->user, $this->plaid, 'plain', [['checking', 'depository', 'checking']]);
+        $this->predateLiabilities($card);
+        $this->predateLiabilities($plain);
+
+        $this->reported = ['card' => ['transactions'], 'plain' => ['transactions']];
+        $this->scriptHealth(
+            $this->plaid,
+            item: fn (array $body) => PlaidResponses::itemGet(
+                lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(),
+                institutionId: 'ins_fixture_1',
+                consentedProducts: $this->reported[$this->linkKeyOfToken((string) ($body['access_token'] ?? ''))],
+            ),
+            institution: fn (array $body) => PlaidResponses::institution((string) ($body['institution_id'] ?? 'ins_fixture_1'), products: ['liabilities', 'transactions']),
+        );
+        $this->answerCardOfEachLink($this->plaid);
+
+        return [$card, $plain];
+    }
+
+    /** @var array<string, list<string>> link key => the products its /item/get reports */
+    private array $reported = [];
+
+    /** Move the clock to when the next health check of the links is due and run it. */
+    private function healthCheckWhenDue(): void
+    {
+        $dueAt = DB::table('plaid_item_health_polls')->min('next_check_at');
+        // A link that was never checked has no poll row and is due at once.
+        if ($dueAt !== null && Carbon::parse($dueAt)->isFuture()) {
+            $this->travelTo(Carbon::parse($dueAt)->addMinute());
+        }
+        $this->assertSame(0, $this->runHealthCheck());
+    }
+
+    #[Test]
+    public function after_the_upgrade_no_link_is_asked_and_the_action_is_offered_only_on_the_link_with_a_card(): void
+    {
+        [$card, $plain] = $this->upgradedLinks();
+        $snapshots = [$card => $this->linkSnapshot($card), $plain => $this->linkSnapshot($plain)];
+
+        for ($hour = 0; $hour < 30; $hour++) {
+            $this->assertSame(0, $this->runLiabilityCheck());
+            $this->travel(1)->hours();
+        }
+
+        $this->assertSame([], $this->liabilityRequests($this->plaid), 'no liability request in a day and a half');
+        $cardItem = $this->listedItem($this->user, $card);
+        $plainItem = $this->listedItem($this->user, $plain);
+        $this->assertSame(['not_consented', true], [$cardItem['liabilities']['state'], $cardItem['liabilities']['consent_offered']]);
+        $this->assertSame(['not_applicable', false], [$plainItem['liabilities']['state'], $plainItem['liabilities']['consent_offered']]);
+        $this->assertSame(0, DB::table('plaid_liability_checks')->count(), 'no check row for a link that never consented');
+        $this->assertSame($snapshots, [$card => $this->linkSnapshot($card), $plain => $this->linkSnapshot($plain)], 'the links are what they were');
+    }
+
+    #[Test]
+    public function a_health_check_that_reports_liabilities_starts_the_checks_without_a_consent_step_and_one_that_drops_it_stops_them_and_offers_the_action_again(): void
+    {
+        [$card, $plain] = $this->upgradedLinks();
+        $before = $this->linkSnapshot($card);
+
+        // The bank connection now reports liabilities for the card link only.
+        $this->reported['card'] = ['liabilities', 'transactions'];
+        $this->healthCheckWhenDue();
+
+        $this->assertSame('liabilities,transactions', DB::table('plaid_items')->where('id', $card)->value('consented_products'));
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $plain)->value('consented_products'), 'the other link is unchanged');
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'no consent step was taken');
+        $this->assertSame([], $this->liabilityRequests($this->plaid), 'the health check itself asks nothing');
+        $this->assertTrue(Carbon::parse((string) DB::table('plaid_items')->where('id', $card)->value('consented_products_at'))->isSameDay(Carbon::now()), 'the record is dated');
+        $this->assertFalse($this->listedItem($this->user, $card)['liabilities']['consent_offered'], 'nothing left to consent to');
+
+        // The next run asks once, for the card link only.
+        $this->assertSame(0, $this->runLiabilityCheck());
+        $this->assertSame([$this->accessTokenFor('card')], $this->liabilityRequestTokens($this->plaid));
+        $firstAt = Carbon::now();
+        $this->assertNotNull($this->accountOf($this->listedItem($this->user, $card), $this->user, 'acc-card-card')['liability'], 'the detail is served');
+        $this->assertSame('current', $this->listedItem($this->user, $card)['liabilities']['state']);
+
+        // Then the routine cadence: not again for a day, then once.
+        for ($hour = 1; $hour <= 23; $hour++) {
+            $this->travelTo($firstAt->copy()->addHours($hour));
+            $this->assertSame(0, $this->runLiabilityCheck());
+        }
+        $this->assertCount(1, $this->liabilityRequests($this->plaid), 'one request in the first 23 hours');
+        $this->travelTo($firstAt->copy()->addHours(24));
+        $this->assertSame(0, $this->runLiabilityCheck());
+        $this->assertCount(2, $this->liabilityRequests($this->plaid), 'the routine request after a day');
+        $this->assertSame([$this->accessTokenFor('card'), $this->accessTokenFor('card')], $this->liabilityRequestTokens($this->plaid));
+
+        // A later check reports the product gone: the checks stop and the action returns.
+        $this->reported['card'] = ['transactions'];
+        $this->travel(1)->hours();
+        $this->healthCheckWhenDue();
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $card)->value('consented_products'), 'the record follows the bank');
+        $item = $this->listedItem($this->user, $card);
+        $this->assertSame(['not_consented', true], [$item['liabilities']['state'], $item['liabilities']['consent_offered']]);
+        $this->travel(30)->hours();
+        $this->assertSame(0, $this->runLiabilityCheck());
+        $this->assertCount(2, $this->liabilityRequests($this->plaid), 'no request after the product was dropped');
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'and still no step');
+        $this->assertSame($before['transactions'], $this->linkSnapshot($card)['transactions'], 'the transactions were never touched');
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+    }
+
     // ---- a simulated day ---------------------------------------------------
 
     private function keyOf(RequestInterface $request): string

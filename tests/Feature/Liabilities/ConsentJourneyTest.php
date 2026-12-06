@@ -264,4 +264,289 @@ class ConsentJourneyTest extends TestCase
         $this->assertSame('cursor-ctl-3', DB::table('plaid_item_sync_states')->where('plaid_item_id', $control)->value('cursor'), 'the cursor moved the same way');
         $this->assertSame('cursor-main-3', DB::table('plaid_item_sync_states')->where('plaid_item_id', $main)->value('cursor'));
     }
+
+    // ---- download interaction (G5, D30, G33, D36) ---------------------------
+
+    /** A real Plaid failure of every download, answered by the stand-in through the real client. */
+    private function downloadsFailWith(array $behaviour): void
+    {
+        $this->useStandIn();
+        $this->server->scriptFor('/transactions/sync', $behaviour);
+    }
+
+    private function loginRequired(): array
+    {
+        return ['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'ITEM_LOGIN_REQUIRED'];
+    }
+
+    /** @return array<string, mixed> the sync-state columns a consent step must not move */
+    private function retryOf(string $itemId): array
+    {
+        $row = (array) DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->first();
+
+        return Arr::only($row, ['status', 'retry_count', 'next_retry_at', 'last_attempt_at', 'last_error_code', 'last_error_message', 'attention_reason', 'cursor']);
+    }
+
+    private function stateOf(string $itemId): object
+    {
+        return DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->first();
+    }
+
+    #[Test]
+    public function a_failed_link_with_a_pending_retry_keeps_its_retry_time_the_ladder_and_every_health_column_through_a_consent_step(): void
+    {
+        $this->useScript();
+        $main = $this->linkWithTransactions($this->owner, $this->plaid, 'main');
+        $ctl = $this->linkWithTransactions($this->owner, $this->plaid, 'ctl');
+
+        // Real health checks: a success that stores the expiry and the bank times, then a failure.
+        $this->travel(3)->minutes();
+        $this->plaid->routeAlways(self::ITEM_PATH, fn () => PlaidResponses::itemGet(
+            consentExpiresAt: Carbon::now()->addDays(90)->toIso8601ZuluString(),
+            lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(),
+            lastFailure: Carbon::now()->subHours(2)->toIso8601ZuluString(),
+            institutionId: 'ins_fixture_1',
+        ));
+        $this->plaid->routeAlways('/institutions/get_by_id', fn () => PlaidResponses::institution());
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->travel(14)->hours();
+        $this->useStandIn();
+        $this->itemAnswers($this->plaidFails());
+        $this->assertSame(0, $this->runHealthCheck());
+
+        // A real transient download failure of both links, in the same sweep.
+        $this->downloadsFailWith($this->plaidFails());
+        $this->requestSync($main);
+        $this->requestSync($ctl);
+        $this->workQueueOnce();
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        foreach ([$main, $ctl] as $id) {
+            $state = $this->stateOf($id);
+            $this->assertSame('failed', $state->status, 'premise: the download failed');
+            $this->assertSame(1, (int) $state->retry_count);
+            $this->assertNotNull($state->next_retry_at, 'premise: a retry is pending');
+        }
+        $this->predateLiabilities($main);
+        $this->predateLiabilities($ctl);
+
+        $health = ['consent_expires_at', 'bank_last_success_at', 'bank_last_failure_at', 'health_checked_at', 'health_problem', 'repaired_at', 'institution_id'];
+        $stored = (array) DB::table('plaid_items')->where('id', $main)->first($health);
+        $this->assertNotNull($stored['health_problem'], 'premise: the failed check stored its problem');
+        $this->assertNotNull($stored['consent_expires_at']);
+        $poll = DB::table('plaid_item_health_polls')->where('plaid_item_id', $main)->get()->map(fn ($r) => (array) $r)->all();
+        $this->assertCount(1, $poll, 'premise: the link has its poll row');
+        $served = $this->listedItem($this->owner, $main)['connection_health'];
+        $this->assertNotNull($served['problem'], 'premise: the served health shows the problem');
+        $retry = $this->retryOf($main);
+        $before = $this->linkSnapshot($main);
+        $this->assertSame('failed', $this->listedItem($this->owner, $main)['status']);
+
+        // The step, with answers that differ from everything stored.
+        $this->tokenAnswers($this->tokenOk());
+        $this->itemAnswers(['mode' => 'ok_json', 'body' => PlaidResponses::itemGet(
+            consentExpiresAt: Carbon::now()->addDays(10)->toIso8601ZuluString(),
+            lastSuccess: Carbon::now()->subMinutes(5)->toIso8601ZuluString(),
+            lastFailure: null,
+            institutionId: 'ins_other',
+            consentedProducts: ['liabilities', 'transactions'],
+        )['body']]);
+        $this->travel(30)->seconds();
+        $this->assertConsentAnswer($this->completeConsent($this->owner, $main), 'granted', ConsentCatalog::GRANTED);
+
+        $this->assertSame($retry, $this->retryOf($main), 'the retry time, count and error are exactly as they were');
+        $this->assertSame($stored, (array) DB::table('plaid_items')->where('id', $main)->first($health), 'every health column is byte for byte');
+        $this->assertSame($poll, DB::table('plaid_item_health_polls')->where('plaid_item_id', $main)->get()->map(fn ($r) => (array) $r)->all());
+        $this->assertSame($served, $this->listedItem($this->owner, $main)['connection_health'], 'connection_health is byte for byte');
+        $this->assertSame($before, $this->linkSnapshot($main));
+        $this->assertSame('liabilities,transactions', $this->recordOf($main)[0]);
+        $this->assertSame([], $this->queuedJobPayloads(), 'no job was queued');
+
+        // The ladder goes on exactly as for the link that took no step.
+        $this->assertSame($this->retryOf($ctl)['next_retry_at'], $retry['next_retry_at'], 'premise: both links were due at the same moment');
+        $ladder = array_values(config('plaid-integration.retry_ladder_minutes'));
+        for ($i = 1; $i <= 2; $i++) {
+            $this->travelTo(Carbon::parse((string) $this->stateOf($main)->next_retry_at));
+            $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('plaid:sync-items'));
+            $this->assertSame(2, DB::table('jobs')->count(), "both links are downloaded again, round {$i}");
+            $this->workQueueOnce();
+            $this->workQueueOnce();
+            $this->assertNoFailedJobs();
+            $ranAt = Carbon::now();
+            $this->assertSame($i + 1, (int) $this->stateOf($main)->retry_count, 'retry_count follows the ladder');
+            $this->assertSame($ranAt->copy()->addMinutes($ladder[$i])->toDateTimeString(), Carbon::parse((string) $this->stateOf($main)->next_retry_at)->toDateTimeString());
+            $this->assertSame(
+                Arr::only($this->retryOf($ctl), ['status', 'retry_count', 'next_retry_at', 'last_error_code']),
+                Arr::only($this->retryOf($main), ['status', 'retry_count', 'next_retry_at', 'last_error_code']),
+                'the same as the link that took no step'
+            );
+        }
+        $this->assertSame($stored, (array) DB::table('plaid_items')->where('id', $main)->first($health), 'and the health columns are still untouched');
+    }
+
+    #[Test]
+    public function a_link_whose_first_history_is_still_downloading_shows_no_action_and_makes_no_request_until_the_history_is_complete(): void
+    {
+        $this->useScript();
+        $id = $this->linkWithTransactions($this->owner, $this->plaid, 'main', historyComplete: false);
+        $this->assertSame('syncing_history', $this->stateOf($id)->status, 'premise: the history is still downloading');
+        $this->predateLiabilities($id);
+        $this->plaid->routeAlways(self::LIABILITIES_PATH, fn () => PlaidResponses::liabilitiesGet(credit: [PlaidResponses::creditLiability('acc-main-card')]));
+        $before = $this->linkSnapshot($id);
+
+        $item = $this->listedItem($this->owner, $id);
+        $this->assertSame('waiting', $item['liabilities']['state']);
+        $this->assertSame(LiabilityStatus::WAITING_HISTORY_MESSAGE, $item['liabilities']['message']);
+        $this->assertSame("Liability details will appear after this link's transactions have downloaded", rtrim(LiabilityStatus::WAITING_HISTORY_MESSAGE, '.'));
+        $this->assertFalse($item['liabilities']['consent_offered'], 'no action');
+        $this->startConsent($id)->assertStatus(409)->assertJsonPath('error', 'waiting');
+        $this->assertNull($this->stepOf($id), 'no step was started');
+
+        // Even a link the bank reports as consented is not asked while it downloads.
+        $this->recordConsent([$id]);
+        for ($hour = 0; $hour < 3; $hour++) {
+            $this->runLiabilityCheck();
+            $this->travel(1)->hours();
+        }
+        $this->assertSame([], $this->liabilityRequests($this->plaid), 'no request');
+        $this->assertSame(0, DB::table('plaid_liability_checks')->count(), 'and no check row');
+        $this->assertSame('waiting', $this->listedItem($this->owner, $id)['liabilities']['state']);
+        $this->recordConsent([$id], 'transactions');
+        $this->assertSame($before['transactions'], $this->linkSnapshot($id)['transactions']);
+
+        // The history completes.
+        $this->syncAgain($id, $this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-main-3', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')], $this->accountList('main'));
+        $item = $this->listedItem($this->owner, $id);
+        $this->assertSame('not_consented', $item['liabilities']['state']);
+        $this->assertTrue($item['liabilities']['consent_offered'], 'the action is offered now');
+        $this->assertSame([], $this->liabilityRequests($this->plaid), 'completing the history asked nothing');
+    }
+
+    #[Test]
+    public function a_link_that_needs_attention_offers_repair_and_hides_consent_and_after_repair_and_a_download_it_offers_consent_and_the_checks_stay_within_their_limits(): void
+    {
+        $this->useScript();
+        $id = $this->linkWithTransactions($this->owner, $this->plaid, 'main');
+        $this->predateLiabilities($id);
+
+        // A real ITEM_LOGIN_REQUIRED on the next download.
+        $this->downloadsFailWith($this->loginRequired());
+        $this->requestSync($id);
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $item = $this->listedItem($this->owner, $id);
+        $this->assertSame(['needs_attention', 'ITEM_LOGIN_REQUIRED'], [$item['status'], $item['attention_reason']], 'premise: a real login failure');
+        $this->assertSame(['paused', false], [$item['liabilities']['state'], $item['liabilities']['consent_offered']], 'consent is hidden');
+        $this->assertSame(LiabilityStatus::PAUSED_LINK_MESSAGE, $item['liabilities']['message']);
+        $this->startConsent($id)->assertStatus(409)->assertJsonPath('error', 'needs_repair');
+        $this->assertNull($this->stepOf($id), 'no step was taken');
+
+        // Repair is offered: the update-mode token is issued.
+        $this->tokenAnswers($this->tokenOk('link-sandbox-repair-1'));
+        $response = $this->actingAs($this->owner, 'api')->postJson($this->api('/link-token'), ['item_id' => $id, 'mode' => 'repair']);
+        $response->assertOk();
+        $this->assertSame('link-sandbox-repair-1', $response->json('link_token'));
+        $this->assertArrayNotHasKey('additional_consented_products', $this->standInCalls(self::TOKEN_PATH)[0]['body'], 'repair asks for no product');
+
+        // Repaired, then a successful download: consent is offered again.
+        $this->travel(1)->minutes();
+        $this->actingAs($this->owner, 'api')->postJson($this->api('/items/'.$id.'/repaired'), ['mode' => 'repair'])->assertOk();
+        $this->useScript();
+        $this->runQueuedSync($this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-main-3', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')], $this->accountList('main'));
+        $item = $this->listedItem($this->owner, $id);
+        $this->assertSame('active', $item['status']);
+        $this->assertSame(['not_consented', true], [$item['liabilities']['state'], $item['liabilities']['consent_offered']]);
+
+        // The step, then checks within their limits.
+        $this->useStandIn();
+        $this->tokenAnswers($this->tokenOk());
+        $this->itemAnswers($this->itemReports());
+        $this->assertConsentAnswer($this->completeConsent($this->owner, $id), 'granted', ConsentCatalog::GRANTED);
+        $this->useScript();
+        $this->answerCardOfEachLink($this->plaid);
+        $start = Carbon::now();
+        for ($minute = 0; $minute < 26 * 60; $minute += 5) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+            $this->runLiabilityCheck();
+        }
+        $times = $this->liabilityRequestTimes($this->plaid);
+        $this->assertSame([$start->getTimestamp(), $start->getTimestamp() + 86400], $times, 'one request at the next run and one a day later');
+        $this->assertNotNull($this->accountOf($this->listedItem($this->owner, $id), $this->owner, 'acc-main-card')['liability']);
+    }
+
+    #[Test]
+    public function a_link_whose_bank_permission_expires_pauses_its_detail_and_its_checks_and_resumes_after_repair_and_a_new_expiry(): void
+    {
+        $this->useScript();
+        $id = $this->linkWithTransactions($this->owner, $this->plaid, 'main');
+        $this->predateLiabilities($id);
+
+        // A real health check reports liabilities and a permission that ends in an hour.
+        $this->plaid->routeAlways(self::ITEM_PATH, fn () => PlaidResponses::itemGet(
+            consentExpiresAt: Carbon::now()->addHour()->toIso8601ZuluString(),
+            lastSuccess: Carbon::now()->subMinutes(10)->toIso8601ZuluString(),
+            institutionId: 'ins_fixture_1',
+            consentedProducts: ['liabilities', 'transactions'],
+        ));
+        $this->plaid->routeAlways('/institutions/get_by_id', fn () => PlaidResponses::institution(products: ['liabilities', 'transactions']));
+        $this->answerCardOfEachLink($this->plaid);
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame('liabilities,transactions', $this->recordOf($id)[0], 'premise: the health check recorded the product');
+        $this->assertSame('expiring_soon', $this->listedItem($this->owner, $id)['connection_health']['consent_state']);
+        $this->runLiabilityCheck();
+        $this->assertCount(1, $this->liabilityRequests($this->plaid), 'premise: the detail was asked for and stored');
+        $card = $this->accountOf($this->listedItem($this->owner, $id), $this->owner, 'acc-main-card')['liability'];
+        $this->assertNotNull($card, 'premise: stored detail');
+
+        // Two hours on: the permission has run out.
+        $this->travel(2)->hours();
+        $item = $this->listedItem($this->owner, $id);
+        $this->assertSame(['needs_attention', 'consent_expired'], [$item['status'], $item['attention_reason']], 'spec 140\'s computed overlay, unchanged');
+        $this->assertSame('expired', $item['connection_health']['consent_state']);
+        $this->assertSame('paused', $item['liabilities']['state']);
+        $this->assertSame(LiabilityStatus::PAUSED_LINK_MESSAGE, $item['liabilities']['message']);
+        $this->assertFalse($item['liabilities']['consent_offered']);
+        $this->assertSame($card, $this->accountOf($item, $this->owner, 'acc-main-card')['liability'], 'the stored detail is still served');
+        $asked = count($this->liabilityRequests($this->plaid));
+        $expiredAt = Carbon::now();
+        for ($hour = 1; $hour <= 24; $hour++) {
+            $this->travelTo($expiredAt->copy()->addHours($hour));
+            $this->runLiabilityCheck();
+        }
+        $this->assertCount($asked, $this->liabilityRequests($this->plaid), 'no request over the next 24 hours');
+        $this->assertSame('paused', $this->listedItem($this->owner, $id)['liabilities']['state']);
+
+        // Repaired through the real endpoints, then a health check with a new expiry.
+        $this->useStandIn();
+        $this->tokenAnswers($this->tokenOk('link-sandbox-repair-2'));
+        $this->actingAs($this->owner, 'api')->postJson($this->api('/link-token'), ['item_id' => $id, 'mode' => 'repair'])->assertOk();
+        $this->actingAs($this->owner, 'api')->postJson($this->api('/items/'.$id.'/repaired'), ['mode' => 'repair'])->assertOk();
+        $this->useScript();
+        $this->runQueuedSync($this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-main-3', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')], $this->accountList('main'));
+        $this->assertSame('awaiting_check', $this->listedItem($this->owner, $id)['connection_health']['consent_state'], 'the overlay ends through awaiting_check');
+        $this->assertNotSame('paused', $this->listedItem($this->owner, $id)['liabilities']['state'], 'the link is no longer paused');
+
+        $this->plaid->routeAlways(self::ITEM_PATH, fn () => PlaidResponses::itemGet(
+            consentExpiresAt: Carbon::now()->addDays(90)->toIso8601ZuluString(),
+            lastSuccess: Carbon::now()->subMinutes(10)->toIso8601ZuluString(),
+            institutionId: 'ins_fixture_1',
+            consentedProducts: ['liabilities', 'transactions'],
+        ));
+        $dueAt = DB::table('plaid_item_health_polls')->min('next_check_at');
+        if ($dueAt !== null && Carbon::parse($dueAt)->isFuture()) {
+            $this->travelTo(Carbon::parse($dueAt)->addMinute());
+        }
+        $this->assertSame(0, $this->runHealthCheck());
+        $item = $this->listedItem($this->owner, $id);
+        $this->assertSame('ok', $item['connection_health']['consent_state']);
+        $this->assertSame('active', $item['status']);
+        $this->assertNotSame('paused', $item['liabilities']['state']);
+
+        // The next due run asks once, within the limits.
+        $this->assertSame(0, $this->runLiabilityCheck());
+        $this->assertCount($asked + 1, $this->liabilityRequests($this->plaid), 'one request');
+        $this->assertSame(0, $this->runLiabilityCheck());
+        $this->assertCount($asked + 1, $this->liabilityRequests($this->plaid), 'and not a second in the same run window');
+        $this->assertSame('current', $this->listedItem($this->owner, $id)['liabilities']['state']);
+    }
 }

@@ -323,4 +323,44 @@ class LiabilityCallsBudgetTest extends TestCase
         $this->runLiabilityCheck();
         $this->assertCount(2, $this->liabilityRequests($this->plaid), 'one at +24 h + 1 s');
     }
+
+    #[Test]
+    public function a_bank_fetch_and_its_follow_up_downloads_on_a_consented_link_add_no_liability_request_to_the_routine_one(): void
+    {
+        $ids = [$this->linkCardLink($this->user, $this->plaid, 'f'), $this->linkCardLink($this->user, $this->plaid, 'g')];
+        foreach (['f', 'g'] as $key) {
+            $this->keysByToken[$this->accessTokenFor($key)] = $key;
+        }
+        $this->recordConsent($ids);
+        $this->workDueJobs();
+        $start = Carbon::now();
+        $this->calls = [];
+        $this->assertSame(0, $this->runLiabilityCheck());
+
+        for ($minute = 1; $minute <= self::DAY_MINUTES; $minute++) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+            if ($minute === 30) {
+                // The owner asks the bank for new transactions on the first link only.
+                $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$ids[0].'/bank-fetch'))->assertStatus(202);
+            }
+            $this->assertSame(0, Artisan::call('plaid:sync-items'));
+            if ($minute % 5 === 0) {
+                $this->assertSame(0, $this->runLiabilityCheck());
+            }
+            $this->workDueJobs();
+        }
+        $this->assertNoFailedJobs();
+
+        $this->assertCount(1, $this->plaid->bodiesFor('/transactions/refresh'), 'premise: Plaid was asked to fetch once');
+        $fetch = DB::table('plaid_bank_fetches')->where('plaid_item_id', $ids[0])->first();
+        $this->assertSame(['ended', 'found'], [$fetch->state, $fetch->outcome], 'premise: the fetch ran its course through a follow-up download');
+        $minutesOf = fn (string $key) => array_map(fn (Carbon $at) => (int) (($at->getTimestamp() - $start->getTimestamp()) / 60), $this->times('/transactions/sync', $key));
+        $this->assertContains(31, $minutesOf('f'), 'premise: the follow-up download ran a minute after Plaid accepted the fetch');
+        $this->assertNotContains(31, $minutesOf('g'), 'and the control link had none');
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+
+        $asked = fn (string $key) => array_map(fn (Carbon $at) => $at->getTimestamp() - $start->getTimestamp(), $this->times(self::LIABILITIES_PATH, $key));
+        $this->assertSame([0, 86400], $asked('g'), 'the control link: the first request and the routine one a day later');
+        $this->assertSame($asked('g'), $asked('f'), 'the fetched link was asked at exactly the same moments: no extra liability request');
+    }
 }

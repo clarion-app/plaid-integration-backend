@@ -240,4 +240,112 @@ class LiabilityRemovalTest extends TestCase
         $this->assertSame($scripted, $plaid->requestCount(), 'and neither call reached Plaid');
         $this->assertSame(3, PlaidLiability::where('plaid_item_id', $a)->count(), 'the rows are still there');
     }
+
+    // ---- journeys from earlier state: predated, consented through the steps ----
+
+    /**
+     * A link made before the feature that took the consent step through the
+     * real endpoints (the local stand-in answers its two calls) and has been
+     * asked for its liabilities once: its detail is stored. Returns
+     * [plaid transport, owner, link id]. The scripted transport is bound again
+     * afterwards.
+     */
+    private function predatedThenConsented(): array
+    {
+        $plaid = $this->scriptPlaidRoutes();
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $itemId = $this->linkWithLiabilityAccounts($owner, $plaid);
+        $this->predateLiabilities($itemId);
+        $plaid->route('/item/remove', PlaidResponses::itemRemove());
+
+        $server = $this->startPlaidStandIn();
+        $server->scriptFor('/link/token/create', ['mode' => 'ok_json', 'body' => PlaidResponses::linkTokenCreate('link-sandbox-consent-1')['body']]);
+        $server->scriptFor('/item/get', ['mode' => 'item_get', 'consented_products' => ['liabilities', 'transactions']]);
+        $server->bind($this->app);
+        $this->assertSame('granted', $this->completeConsent($owner, $itemId)->json('consent.outcome'), 'premise: the step was granted');
+        $plaid->bind($this->app);
+
+        $plaid->route(self::LIABILITIES_PATH, $this->answer());
+        $this->runLiabilityCheck();
+        $this->assertCount(1, $this->liabilityRequests($plaid), 'premise: the first request was made');
+        $this->assertSame(3, DB::table('plaid_liabilities')->count(), 'premise: its detail was stored');
+
+        return [$plaid, $owner, $itemId];
+    }
+
+    #[Test]
+    public function a_link_removed_with_its_data_while_a_later_request_is_answered_is_stopped_writes_nothing_and_loses_its_earlier_liabilities(): void
+    {
+        [$plaid, $owner, $itemId] = $this->predatedThenConsented();
+        $received = DB::table('plaid_liability_checks')->where('plaid_item_id', $itemId)->value('received_at');
+        $this->travel(25)->hours();
+
+        $during = [];
+        $plaid->route(self::LIABILITIES_PATH, function () use ($owner, $itemId, &$during) {
+            $during[] = $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$itemId.'?keep_data=false'))->getStatusCode();
+            $this->workQueueOnce();
+
+            return $this->answer();
+        });
+        $this->runLiabilityCheck();
+
+        $this->assertSame([202], $during, 'premise: the removal was accepted while Plaid was answering');
+        $this->assertCount(2, $this->liabilityRequests($plaid), 'premise: the second request was made');
+        $this->assertNoFailedJobs();
+        $check = PlaidLiabilityCheck::where('plaid_item_id', $itemId)->sole();
+        $this->assertSame(['idle', 'stopped'], [$check->state, $check->outcome]);
+        $this->assertSame($received, DB::table('plaid_liability_checks')->where('plaid_item_id', $itemId)->value('received_at'), 'the answer was not recorded as received');
+        $this->assertTrue(PlaidItem::withTrashed()->findOrFail($itemId)->trashed(), 'the link is gone');
+        $this->assertSame(0, PlaidLiability::where('plaid_item_id', $itemId)->count(), 'no live liability row');
+        $rows = PlaidLiability::withTrashed()->where('plaid_item_id', $itemId)->get();
+        $this->assertCount(3, $rows, 'the answer wrote no new row and revived none');
+        foreach ($rows as $row) {
+            $this->assertNotNull($row->deleted_at, 'the earlier row '.$row->id.' is soft-deleted');
+        }
+        $this->assertSame([], $this->listItems($owner), 'nothing is listed');
+        $this->travel(3)->days();
+        $this->runLiabilityCheck();
+        $this->assertCount(2, $this->liabilityRequests($plaid), 'never asked again');
+    }
+
+    #[Test]
+    public function a_link_removed_with_its_data_kept_while_a_later_request_is_answered_is_stopped_keeps_its_earlier_detail_and_is_never_asked_again(): void
+    {
+        [$plaid, $owner, $itemId] = $this->predatedThenConsented();
+        $card = $this->accountOf($this->listedItem($owner, $itemId), $owner, 'acc-card')['liability'];
+        $this->assertIsArray($card, 'premise: the card has detail');
+        $this->travel(25)->hours();
+
+        $during = [];
+        $plaid->route(self::LIABILITIES_PATH, function () use ($owner, $itemId, &$during) {
+            $during[] = $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$itemId.'?keep_data=true'))->getStatusCode();
+            $this->workQueueOnce();
+
+            return $this->answer();
+        });
+        $this->runLiabilityCheck();
+
+        $this->assertSame([202], $during, 'premise: the removal was accepted while Plaid was answering');
+        $this->assertCount(2, $this->liabilityRequests($plaid));
+        $this->assertNoFailedJobs();
+        $this->assertSame('disconnected', PlaidItemSyncState::where('plaid_item_id', $itemId)->sole()->status, 'premise: the removal finished');
+        $check = PlaidLiabilityCheck::where('plaid_item_id', $itemId)->sole();
+        $this->assertSame(['idle', 'stopped'], [$check->state, $check->outcome]);
+        $this->assertSame(3, PlaidLiability::where('plaid_item_id', $itemId)->count(), 'the earlier rows are kept');
+
+        $show = $this->actingAs($owner, 'api')->getJson($this->api('/items/'.$itemId))->assertOk();
+        $this->assertSame(LiabilityStatus::STATE_REMOVED, $show->json('data.liabilities.state'));
+        $this->assertSame(LiabilityStatus::REMOVED_MESSAGE, $show->json('data.liabilities.message'));
+        $this->assertSame($card, $this->accountOf($show->json('data'), $owner, 'acc-card')['liability'], 'the earlier detail is served as it was');
+        $this->assertNull($show->json('data.liabilities.next_check_at'));
+
+        for ($day = 0; $day < 3; $day++) {
+            $this->travel(1)->days();
+            $this->runLiabilityCheck();
+            $this->runHealthCheck();
+        }
+        $this->assertCount(2, $this->liabilityRequests($plaid), 'no further request');
+        $this->assertSame(3, PlaidLiability::where('plaid_item_id', $itemId)->count());
+    }
 }
