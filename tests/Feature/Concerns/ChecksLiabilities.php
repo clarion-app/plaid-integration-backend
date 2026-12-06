@@ -25,18 +25,15 @@ trait ChecksLiabilities
 
     /**
      * A link with a credit card, a student loan, a mortgage and a checking
-     * account, made through POST /items and its queued first download with
-     * the history complete. Returns the link's id.
+     * account, made through POST /items and its queued first download. With
+     * $historyComplete false the download ends at INITIAL_UPDATE_COMPLETE
+     * (history still downloading). Returns the link's id.
      */
-    protected function linkWithLiabilityAccounts(User $user, ScriptedPlaidTransport $plaid): string
+    protected function linkWithLiabilityAccounts(User $user, ScriptedPlaidTransport $plaid, bool $historyComplete = true): string
     {
-        $accounts = PlaidResponses::liabilityAccountList();
-
-        return $this->linkAndSync(
+        $response = $this->postItem(
             $user,
             $plaid,
-            [PlaidResponses::transaction('tx-liab-1', 'acc-card')],
-            $accounts,
             $this->linkRequestBody('ins_fixture_1', 'First Platypus Bank', [
                 ['id' => 'acc-card', 'mask' => '4444', 'type' => 'credit', 'subtype' => 'credit card'],
                 ['id' => 'acc-student', 'mask' => '5555', 'type' => 'loan', 'subtype' => 'student'],
@@ -44,6 +41,118 @@ trait ChecksLiabilities
                 ['id' => 'acc-checking', 'mask' => '7777', 'type' => 'depository', 'subtype' => 'checking'],
             ]),
         );
+        $response->assertStatus(201);
+        $itemId = (string) $response->json('data.id');
+
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(
+                added: [PlaidResponses::transaction('tx-liab-1', 'acc-card')],
+                nextCursor: 'cursor-liab-1',
+                updateStatus: $historyComplete ? 'HISTORICAL_UPDATE_COMPLETE' : 'INITIAL_UPDATE_COMPLETE',
+            ),
+        ], PlaidResponses::liabilityAccountList());
+
+        return $itemId;
+    }
+
+    /**
+     * A link of its own (own access token, Plaid item and masks) whose
+     * accounts are $accounts, a list of [suffix, type, subtype]; the Plaid
+     * account id of each is "acc-{$key}-{suffix}". Made through POST /items
+     * and its queued first download.
+     *
+     * @param list<array{0: string, 1: string, 2: string}> $accounts
+     */
+    protected function linkAccountsLink(User $user, ScriptedPlaidTransport $plaid, string $key, array $accounts, bool $historyComplete = true): string
+    {
+        $specs = [];
+        $list = [];
+        foreach ($accounts as [$suffix, $type, $subtype]) {
+            $id = 'acc-'.$key.'-'.$suffix;
+            $mask = $this->maskFor($key.'-'.$suffix);
+            $specs[] = ['id' => $id, 'mask' => $mask, 'type' => $type, 'subtype' => $subtype];
+            $list[] = PlaidResponses::account($id, name: 'Fixture '.$suffix, mask: $mask, type: $type, subtype: $subtype);
+        }
+
+        $response = $this->postItem(
+            $user,
+            $plaid,
+            $this->linkRequestBody('ins_fixture_1', 'First Platypus Bank', $specs, 'public-sandbox-'.$key),
+            'item-'.$key,
+            $this->accessTokenFor($key),
+        );
+        $response->assertStatus(201);
+        $itemId = (string) $response->json('data.id');
+
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(
+                added: [PlaidResponses::transaction('tx-'.$key, $specs[0]['id'])],
+                nextCursor: 'cursor-'.$key,
+                updateStatus: $historyComplete ? 'HISTORICAL_UPDATE_COMPLETE' : 'INITIAL_UPDATE_COMPLETE',
+            ),
+        ], $list);
+
+        return $itemId;
+    }
+
+    /** A link of its own with one credit card, "acc-{$key}-card". */
+    protected function linkCardLink(User $user, ScriptedPlaidTransport $plaid, string $key, bool $historyComplete = true): string
+    {
+        return $this->linkAccountsLink($user, $plaid, $key, [['card', 'credit', 'credit card']], $historyComplete);
+    }
+
+    /**
+     * Answer every /liabilities/get from a callable(array $requestBody):
+     * array|Throwable, noting the clock at each request.
+     */
+    protected function answerLiabilitiesWith(ScriptedPlaidTransport $plaid, callable $answer): void
+    {
+        $plaid->routeAlways(self::LIABILITIES_PATH, function ($request) use ($answer) {
+            $this->liabilityRequestLog[] = Carbon::now()->getTimestamp();
+
+            return $answer(json_decode((string) $request->getBody(), true) ?? []);
+        });
+    }
+
+    /** @return list<array> the bodies of every /liabilities/get sent so far */
+    protected function liabilityRequests(ScriptedPlaidTransport $plaid): array
+    {
+        return $plaid->bodiesFor(self::LIABILITIES_PATH);
+    }
+
+    /** @return list<string> the access tokens the liability requests carried, in order */
+    protected function liabilityRequestTokens(ScriptedPlaidTransport $plaid): array
+    {
+        return array_map(fn (array $body) => (string) ($body['access_token'] ?? ''), $this->liabilityRequests($plaid));
+    }
+
+    /** GET /items as $user: the list of links. */
+    protected function listItems(User $user): array
+    {
+        return $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk()->json('data');
+    }
+
+    /** One link of GET /items by id. */
+    protected function listedItem(User $user, string $itemId): array
+    {
+        foreach ($this->listItems($user) as $item) {
+            if ($item['id'] === $itemId) {
+                return $item;
+            }
+        }
+        $this->fail("item {$itemId} is not listed");
+    }
+
+    /** One account of a listed link by its Plaid account id. */
+    protected function accountOf(array $item, User $user, string $plaidAccountId): array
+    {
+        $id = \ClarionApp\PlaidIntegration\Support\DeterministicId::account((string) $user->id, $plaidAccountId);
+        foreach ($item['accounts'] as $account) {
+            if ($account['id'] === $id) {
+                return $account;
+            }
+        }
+        $this->fail("account {$plaidAccountId} is not on the link");
     }
 
     /**
@@ -140,5 +249,65 @@ trait ChecksLiabilities
                 ->map(fn ($row) => (array) $row)
                 ->all(),
         ];
+    }
+
+    /**
+     * The SQL statements run while $work executes (the cache lock table's
+     * lottery statements and schema probes left out).
+     *
+     * @return list<string>
+     */
+    protected function sqlDuring(callable $work): array
+    {
+        $statements = [];
+        DB::listen(function ($query) use (&$statements) {
+            $sql = (string) $query->sql;
+            if (str_contains($sql, 'cache_locks') || str_contains($sql, '"cache"') || str_contains($sql, 'sqlite_master')) {
+                return;
+            }
+            $statements[] = $sql;
+        });
+        $work();
+
+        return $statements;
+    }
+
+    /**
+     * How many of the statements read $table (a select naming it).
+     *
+     * @param list<string> $statements
+     */
+    protected function readsFrom(array $statements, string $table): int
+    {
+        return count(array_filter($statements, fn (string $sql) => str_starts_with(ltrim(strtolower($sql)), 'select') && str_contains($sql, '"'.$table.'"')));
+    }
+
+    /**
+     * Put the record of the given links in the state a health check leaves
+     * it in when Plaid reports the product (the health path itself is pinned
+     * by the consented-products tests).
+     *
+     * @param list<string> $itemIds
+     */
+    protected function recordConsent(array $itemIds, string $list = 'liabilities,transactions'): void
+    {
+        DB::table('plaid_items')->whereIn('id', $itemIds)->update([
+            'consented_products'    => $list,
+            'consented_products_at' => Carbon::now(),
+        ]);
+    }
+
+    /** The key of a link made by linkAccountsLink(), from its access token. */
+    protected function linkKeyOfToken(string $token): string
+    {
+        return substr($token, strlen(self::SENTINEL_ACCESS_TOKEN) + 1);
+    }
+
+    /** Answer every /liabilities/get with the card of the link whose token the request carries. */
+    protected function answerCardOfEachLink(ScriptedPlaidTransport $plaid): void
+    {
+        $this->answerLiabilitiesWith($plaid, fn (array $body) => PlaidResponses::liabilitiesGet(
+            credit: [PlaidResponses::creditLiability('acc-'.$this->linkKeyOfToken((string) ($body['access_token'] ?? '')).'-card')],
+        ));
     }
 }

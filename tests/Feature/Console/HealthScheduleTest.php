@@ -103,7 +103,7 @@ class HealthScheduleTest extends TestCase
     }
 
     #[Test]
-    public function the_schedule_is_the_three_earlier_events_unchanged_plus_check_recurring(): void
+    public function the_schedule_is_the_four_earlier_events_unchanged_plus_check_liabilities(): void
     {
         $seen = array_map(fn (Event $event) => [
             preg_replace("/^.*artisan'? /", '', (string) $event->command),
@@ -118,7 +118,8 @@ class HealthScheduleTest extends TestCase
             ['plaid:check-health', '*/5 * * * *', true, 10, true],
             ['plaid:tend-logos', '* * * * *', true, (int) config('plaid-integration.logo_tend_mutex_minutes'), false],
             ['plaid:check-recurring', '*/5 * * * *', true, (int) config('plaid-integration.recurring_mutex_minutes'), true],
-        ], $seen, 'the same three events, in the same order, with the same cron expressions and mutexes, then the recurring command');
+            ['plaid:check-liabilities', '*/5 * * * *', true, (int) config('plaid-integration.liabilities_mutex_minutes'), true],
+        ], $seen, 'the same four events, in the same order, with the same cron expressions and mutexes, then the liabilities command');
     }
 
     #[Test]
@@ -139,6 +140,26 @@ class HealthScheduleTest extends TestCase
 
         $recurring = array_filter($this->events(), fn (Event $e) => str_contains((string) $e->command, ' plaid:check-recurring'));
         $this->assertCount(1, $recurring, 'the recurring command is scheduled exactly once');
+    }
+
+    #[Test]
+    public function the_liabilities_command_runs_every_five_minutes_in_the_background_with_its_own_mutex_after_the_recurring_command(): void
+    {
+        $index = $this->indexOf('plaid:check-liabilities');
+        $this->assertNotNull($index, 'plaid:check-liabilities is scheduled');
+
+        $event = $this->events()[$index];
+        $this->assertSame('*/5 * * * *', $event->expression);
+        $this->assertTrue($event->withoutOverlapping, 'it never overlaps itself');
+        $this->assertSame(10, config('plaid-integration.liabilities_mutex_minutes'), 'premise: the default mutex is ten minutes');
+        $this->assertSame(10, $event->expiresAt);
+        $this->assertNotSame(1440, $event->expiresAt, 'not the 24-hour default');
+        $this->assertTrue($event->runInBackground, 'a slow run cannot delay the other minute events');
+
+        $this->assertGreaterThan($this->indexOf('plaid:check-recurring'), $index, 'registered after the recurring command');
+
+        $liabilities = array_filter($this->events(), fn (Event $e) => str_contains((string) $e->command, ' plaid:check-liabilities'));
+        $this->assertCount(1, $liabilities, 'the liabilities command is scheduled exactly once');
     }
 
     /** @return array<string, array{0: string, 1: mixed}> */

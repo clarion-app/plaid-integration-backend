@@ -30,7 +30,7 @@ class ItemsAndTransactionsReadTest extends TestCase
     private const ITEM_KEYS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
         'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts', 'connection_health', 'institution',
-        'bank_fetch',
+        'bank_fetch', 'consented_products', 'consented_products_at', 'liabilities',
     ];
 
     private const BANK_FETCH_KEYS = [
@@ -48,7 +48,7 @@ class ItemsAndTransactionsReadTest extends TestCase
         'id', 'name', 'official_name', 'mask', 'type', 'subtype', 'currency_code',
         'current_balance', 'available_balance', 'balance_updated_at', 'closed', 'disconnected',
         'credit_limit', 'credit_utilization',
-        'balance_source', 'balance_realtime_at', 'realtime_balance',
+        'balance_source', 'balance_realtime_at', 'realtime_balance', 'liability',
     ];
 
     private const REALTIME_BALANCE_KEYS = [
