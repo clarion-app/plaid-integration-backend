@@ -112,6 +112,11 @@ class TransactionSyncer
                 // Only a page that inserted, changed, deleted or restored a
                 // row dates the link's last change, with the run's start,
                 // never moved backward (spec 142 R4 rule 2, R6).
+                // Each changing page also counts one change for the recurring
+                // check's owed rule b (spec 143 R3), under the same lock.
+                if ($changed) {
+                    $locked->transactions_change_seq = (int) $locked->transactions_change_seq + 1;
+                }
                 if ($changed && ($locked->transactions_changed_at === null || $locked->transactions_changed_at->lessThan($runStart))) {
                     $locked->transactions_changed_at = $runStart;
                 }

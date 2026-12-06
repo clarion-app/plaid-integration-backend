@@ -89,6 +89,8 @@ class CheckRecurringStreamsCommand extends Command
     {
         $gate = $now->copy()->startOfSecond()->subSeconds(RecurringCheckClaims::intervalSeconds());
 
+        $daily = $now->copy()->startOfSecond()->subSeconds(RecurringCheckClaims::dailySeconds());
+
         return DB::table('plaid_items as i')
             ->join('plaid_item_sync_states as s', 's.plaid_item_id', '=', 'i.id')
             ->leftJoin('plaid_recurring_checks as c', 'c.plaid_item_id', '=', 'i.id')
@@ -106,9 +108,14 @@ class CheckRecurringStreamsCommand extends Command
                 ->whereNull('k.deleted_at'))
             // The interval gate: never requested, or more than the interval ago.
             ->where(fn ($q) => $q->whereNull('c.requested_at')->orWhere('c.requested_at', '<', $gate))
-            // Rule a: never received (and not waiting on a later download).
-            ->whereNull('c.received_at')
-            ->where(fn ($q) => $q->whereNull('c.outcome')->orWhere('c.outcome', '!=', 'not_ready'))
+            // Owed: a never received (not waiting on a later download), b
+            // changed since, d daily.
+            ->where(fn ($q) => $q
+                ->where(fn ($a) => $a->whereNull('c.received_at')
+                    ->where(fn ($o) => $o->whereNull('c.outcome')->orWhere('c.outcome', '!=', 'not_ready')))
+                ->orWhereColumn('s.transactions_change_seq', '>', DB::raw('COALESCE(c.seen_change_seq, 0)'))
+                ->orWhereNull('c.requested_at')
+                ->orWhere('c.requested_at', '<=', $daily))
             ->orderByRaw('CASE WHEN c.requested_at IS NULL THEN 0 ELSE 1 END')
             ->orderBy('c.requested_at')
             ->orderBy('i.created_at')

@@ -23,7 +23,7 @@ use Illuminate\Support\Facades\DB;
  * instance for the same reason. Unchanged streams are not saved, so an
  * unchanged answer publishes nothing.
  *
- * Not built yet (later phases): vanished marks, the memo and the not-ready,
+ * Not built yet (later phases): the memo and the not-ready,
  * unavailable and link branches of a failure, the broadcast.
  */
 final class RecurringStreamWriter
@@ -37,16 +37,22 @@ final class RecurringStreamWriter
     {
         $now = $now->copy()->startOfSecond();
 
-        DB::transaction(fn () => $this->write($itemId, $attemptId, $answer, $error, $now));
+        $userId = DB::transaction(fn () => $this->write($itemId, $attemptId, $answer, $error, $now));
+
+        // After the commit; a stale record returned null and announces nothing.
+        if ($userId !== null) {
+            RecurringBroadcast::send($userId, $itemId);
+        }
     }
 
-    private function write(string $itemId, string $attemptId, ?array $answer, ?PlaidError $error, Carbon $now): void
+    /** @return ?string the owner's id when something was recorded, null for a stale record */
+    private function write(string $itemId, string $attemptId, ?array $answer, ?PlaidError $error, Carbon $now): ?string
     {
         // 1. Sync state, then the check row; a stale attempt writes nothing.
         $state = PlaidItemSyncState::where('plaid_item_id', $itemId)->lockForUpdate()->first();
         $check = PlaidRecurringCheck::where('plaid_item_id', $itemId)->lockForUpdate()->first();
         if ($check === null || $check->attempt_id !== $attemptId || $check->state !== 'requesting') {
-            return;
+            return null;
         }
 
         // 2. The link is going or gone: nothing else is written.
@@ -55,20 +61,20 @@ final class RecurringStreamWriter
             || $item->trashed() || $item->disconnected_at !== null) {
             $check->forceFill(['state' => 'idle', 'outcome' => 'stopped'])->save();
 
-            return;
+            return (string) $check->user_id;
         }
 
         if ($error !== null) {
             $this->fail($check, OnDemandCatalog::classify($error, OnDemandCatalog::ACTION_RECURRING_STREAMS)['message'], $error->errorCode);
 
-            return;
+            return (string) $item->user_id;
         }
 
         $streams = $answer === null ? null : RecurringAnswer::parse($answer, (string) $item->user_id);
         if ($streams === null) {
             $this->fail($check, OnDemandCatalog::PLAIN_MESSAGES[OnDemandCatalog::ACTION_RECURRING_STREAMS], PlaidError::CODE_SERVER);
 
-            return;
+            return (string) $item->user_id;
         }
 
         // 3. Success.
@@ -88,6 +94,8 @@ final class RecurringStreamWriter
             'received_at'     => $now,
             'seen_change_seq' => (int) $check->claimed_change_seq,
         ])->save();
+
+        return (string) $item->user_id;
     }
 
     private function fail(PlaidRecurringCheck $check, string $message, string $code): void
@@ -103,17 +111,13 @@ final class RecurringStreamWriter
     /** @param array<string, array<string, mixed>> $streams keyed by Plaid stream id */
     private function apply(PlaidItem $item, array $streams, Carbon $now): void
     {
-        if ($streams === []) {
-            return;
-        }
-
         $userId = (string) $item->user_id;
         $ids = [];
         foreach ($streams as $plaidId => $value) {
             $ids[$plaidId] = DeterministicId::recurringStream($userId, (string) $plaidId);
         }
 
-        $existing = PlaidRecurringStream::withTrashed()
+        $existing = $ids === [] ? collect() : PlaidRecurringStream::withTrashed()
             ->where('user_id', $userId)
             ->whereIn('id', array_values($ids))
             ->lockForUpdate()
@@ -147,6 +151,23 @@ final class RecurringStreamWriter
                 $stream->deleted_at = null;
             }
 
+            ChangeWriter::saveIfChanged($stream);
+        }
+
+        // Vanished: a live stream of this link the answer no longer carries.
+        // Queried by link id; values and membership are kept. No locking
+        // read: the sync-state lock held here already serialises every writer
+        // of this link's streams, and a range lock on the link index deadlocks
+        // two links' records (and MariaDB refuses a locking read of a row this
+        // transaction just changed, error 1020).
+        $vanished = PlaidRecurringStream::query()
+            ->where('plaid_item_id', (string) $item->id)
+            ->whereNotIn('id', array_values($ids))
+            ->whereNull('ended_at')
+            ->get();
+        foreach ($vanished as $stream) {
+            $stream->ended_at = $now;
+            $stream->end_reason = 'vanished';
             ChangeWriter::saveIfChanged($stream);
         }
     }

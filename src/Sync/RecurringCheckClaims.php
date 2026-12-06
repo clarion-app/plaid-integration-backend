@@ -84,8 +84,12 @@ final class RecurringCheckClaims
                 return null;
             }
 
-            // 7. Owed: rule a, never received (b to d come with their phases).
-            $owed = $check->received_at === null && $check->outcome !== 'not_ready';
+            // 7. Owed: a never received, b changed since, d daily (c, a later
+            // download after "not ready", comes with its phase).
+            $owed = ($check->received_at === null && $check->outcome !== 'not_ready')
+                || (int) $state->transactions_change_seq > (int) $check->seen_change_seq
+                || $check->requested_at === null
+                || $now->getTimestamp() >= $check->requested_at->getTimestamp() + self::dailySeconds();
             if (!$owed) {
                 return null;
             }
@@ -106,6 +110,11 @@ final class RecurringCheckClaims
     public static function intervalSeconds(): int
     {
         return (int) config('plaid-integration.recurring_min_interval_minutes', 60) * 60;
+    }
+
+    public static function dailySeconds(): int
+    {
+        return (int) config('plaid-integration.recurring_daily_check_hours', 24) * 3600;
     }
 
     public static function inProgressBound(): int
