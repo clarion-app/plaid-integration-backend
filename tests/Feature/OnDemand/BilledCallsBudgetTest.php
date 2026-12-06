@@ -61,6 +61,12 @@ class BilledCallsBudgetTest extends TestCase
         });
         $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
         $this->plaid->routeAlways('/item/remove', fn () => PlaidResponses::itemRemove());
+        // Spec 143 T048: recurring streams succeed for every link, one stream of the link's own.
+        $this->plaid->routeAlways('/transactions/recurring/get', function (RequestInterface $request) {
+            $body = json_decode((string) $request->getBody(), true) ?? [];
+
+            return PlaidResponses::recurringGet([], [PlaidResponses::stream(['stream_id' => 'STREAM-'.md5((string) ($body['access_token'] ?? ''))])]);
+        });
     }
 
     private function workDueJobs(): void
@@ -80,6 +86,8 @@ class BilledCallsBudgetTest extends TestCase
         $this->assertSame(0, Artisan::call('plaid:sync-items'));
         if ($minute % 5 === 0) {
             $this->assertSame(0, $this->runHealthCheck());
+            // Spec 143 T048: the recurring-streams command runs on its five-minute schedule too.
+            $this->assertSame(0, $this->runRecurringCheck());
         }
         $this->assertSame(0, Artisan::call('plaid:tend-logos'));
         $this->workDueJobs();
@@ -145,6 +153,7 @@ class BilledCallsBudgetTest extends TestCase
         $this->assertContains('/item/get', $simulated, 'premise: the health command ran');
         $this->assertContains('/link/token/create', $simulated, 'premise: the repair asked for its token');
         $this->assertContains('/item/remove', $simulated, 'premise: the removal revoked the link');
+        $this->assertContains('/transactions/recurring/get', $simulated, 'premise: the recurring-streams command ran and asked');
         $this->assertGreaterThanOrEqual(1, count(array_filter($this->syncCalls, fn ($c2) => $c2['at']->between($this->failFrom, $this->failUntil))), 'premise: a download met the transient failure');
         $this->assertSame(0, $this->callsTo('/transactions/refresh'), 'no /transactions/refresh in a day');
         $this->assertSame(0, $this->callsTo(self::BALANCE_PATH), 'no /accounts/balance/get in a day');

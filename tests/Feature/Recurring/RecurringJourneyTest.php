@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\ChecksRecurring;
 use Tests\Support\Fixtures\PlaidResponses;
+use Tests\Support\RecordingMultiChain;
 use Tests\Support\ScriptedPlaidTransport;
 use Tests\TestCase;
 
@@ -566,5 +567,248 @@ class RecurringJourneyTest extends TestCase
                 $this->assertStringNotContainsString($forbidden, $text, "{$name} must not carry '{$forbidden}'");
             }
         }
+    }
+
+    // ---- Later downloads (spec 143 T045: G2, SC-002, SC-003, FR-009/010, US2 scenarios 1-4, QS §3) ----
+
+    /** @var array<string, array{0: string, 1: array}> plaid stream id => [direction, stream] as Plaid currently answers */
+    private array $answered = [];
+
+    private string $linkId = '';
+    private Carbon $lastAsk;
+    private int $changeCount = 0;
+
+    /** The first answer, as the map the later steps edit. */
+    private function startLater(): RecordingMultiChain
+    {
+        $bridge = $this->enableRecordingBridge();
+        $this->linkId = $this->linkAndAskOnce();
+        [$inflow, $outflow] = $this->firstAnswer();
+        $this->answered = [];
+        foreach ($inflow as $stream) {
+            $this->answered[$stream['stream_id']] = ['in', $stream];
+        }
+        foreach ($outflow as $stream) {
+            $this->answered[$stream['stream_id']] = ['out', $stream];
+        }
+        $this->lastAsk = Carbon::now();
+
+        return $bridge;
+    }
+
+    /** @param array<string, mixed> $overrides nested objects (amounts) replace only the keys named */
+    private function edit(string $plaidId, array $overrides): void
+    {
+        $stream = $this->answered[$plaidId][1];
+        foreach ($overrides as $key => $value) {
+            $stream[$key] = is_array($value) && !array_is_list($value) && is_array($stream[$key] ?? null)
+                ? array_replace($stream[$key], $value)
+                : $value;
+        }
+        $this->answered[$plaidId][1] = $stream;
+    }
+
+    /**
+     * One later cycle: a download that brings a changed transaction (through
+     * the production enqueue path and a real worker), then the next run after
+     * the hour, with Plaid now answering `$this->answered`. Returns the time
+     * the run was made.
+     */
+    private function changeThenAsk(RecordingMultiChain $bridge): Carbon
+    {
+        $this->changeCount++;
+        $this->downloadAgain($this->linkId, $this->plaid, [
+            PlaidResponses::transaction('txn-extra-'.$this->changeCount, 'acc-1', amount: 5, date: '2026-12-0'.min(9, $this->changeCount), name: 'EXTRA '.$this->changeCount, merchantName: null),
+        ], cursor: 'cursor-later-'.$this->changeCount);
+        $this->travelTo($this->lastAsk->copy()->addSeconds(3601));
+
+        $inflow = [];
+        $outflow = [];
+        foreach ($this->answered as [$direction, $stream]) {
+            $direction === 'in' ? $inflow[] = $stream : $outflow[] = $stream;
+        }
+        $this->answerStreams($this->plaid, $inflow, $outflow);
+        $bridge->reset();
+        $before = count($this->streamRequests($this->plaid));
+
+        $this->runRecurringCheck();
+
+        $this->assertCount($before + 1, $this->streamRequests($this->plaid), 'the change owed exactly one request, asked right after the hour');
+
+        return $this->lastAsk = Carbon::now();
+    }
+
+    /** @return list<string> the ids of the streams published since the bridge was last reset */
+    private function publishedStreamIds(RecordingMultiChain $bridge): array
+    {
+        $ids = array_values(array_unique(array_column(array_column($bridge->payloadsFor('plaid_recurring_streams'), 'tableData'), 'id')));
+        sort($ids);
+
+        return $ids;
+    }
+
+    /** @return array<string, array> the served streams by Plaid stream id, asserting every id ever shown is still listed (SC-003) */
+    private function listedByPlaidId(array &$everShown): array
+    {
+        $uid = (string) $this->owner->id;
+        $rows = $this->streamsByPlaidId($this->owner, $this->recurringList($this->owner)->assertOk()->json('data'));
+        $byPlaidId = [];
+        foreach (array_unique(array_merge(array_keys($this->answered), array_keys($everShown))) as $plaidId) {
+            $plaidId = (string) $plaidId;
+            if (isset($rows[$this->streamUuid($uid, $plaidId)])) {
+                $byPlaidId[$plaidId] = $rows[$this->streamUuid($uid, $plaidId)];
+                $everShown[$plaidId] = true;
+            }
+        }
+        foreach (array_keys($everShown) as $plaidId) {
+            $this->assertArrayHasKey((string) $plaidId, $byPlaidId, "{$plaidId} was shown before and is still listed");
+        }
+
+        return $byPlaidId;
+    }
+
+    #[Test]
+    public function a_later_download_and_a_run_after_the_hour_add_a_stream_and_update_only_the_one_that_changed(): void
+    {
+        $bridge = $this->startLater();
+        $uid = (string) $this->owner->id;
+        $everShown = [];
+        $this->listedByPlaidId($everShown);
+        $this->assertCount(8, $everShown, 'premise: the first answer showed eight streams');
+
+        $this->answered['PLAID-STREAM-GYM'] = ['out', PlaidResponses::stream([
+            'stream_id' => 'PLAID-STREAM-GYM', 'account_id' => 'acc-1', 'description' => 'NEW GYM', 'merchant_name' => 'New Gym',
+            'average_amount' => ['amount' => 30], 'last_amount' => ['amount' => 30], 'transaction_ids' => [],
+        ])];
+        $this->edit('PLAID-STREAM-RENT', ['average_amount' => ['amount' => 1250], 'last_amount' => ['amount' => 1250]]);
+
+        $this->changeThenAsk($bridge);
+
+        $rows = $this->listedByPlaidId($everShown);
+        $this->assertCount(9, $rows, 'the new stream appears');
+        $this->assertSame('NEW GYM', $rows['PLAID-STREAM-GYM']['description']);
+        $this->assertSame('active', $rows['PLAID-STREAM-GYM']['state']);
+        $this->assertSame('1250.0000', $rows['PLAID-STREAM-RENT']['average_amount'], 'the changed amount is the new value');
+        $this->assertSame('1250.0000', $rows['PLAID-STREAM-RENT']['last_amount']);
+        $this->assertSame('2500.5000', $rows['PLAID-STREAM-SALARY']['average_amount'], 'an untouched stream is as before');
+
+        $expected = [$this->streamUuid($uid, 'PLAID-STREAM-GYM'), $this->streamUuid($uid, 'PLAID-STREAM-RENT')];
+        sort($expected);
+        $this->assertSame($expected, $this->publishedStreamIds($bridge), 'only the new and the changed stream are published');
+    }
+
+    #[Test]
+    public function a_stream_reported_inactive_is_ended_keeping_its_values_and_an_omitted_one_is_ended_as_vanished_and_never_deleted(): void
+    {
+        $bridge = $this->startLater();
+        $uid = (string) $this->owner->id;
+        $everShown = [];
+        $this->listedByPlaidId($everShown);
+
+        // Inactive: ended/inactive, last date and amounts kept, no next date.
+        $this->edit('PLAID-STREAM-RENT', ['is_active' => false]);
+        $inactiveAt = $this->changeThenAsk($bridge);
+        $rows = $this->listedByPlaidId($everShown);
+        $rent = $rows['PLAID-STREAM-RENT'];
+        $this->assertSame('ended', $rent['state']);
+        $this->assertSame('inactive', $rent['end_reason']);
+        $this->assertSame($inactiveAt->toIso8601ZuluString(), $rent['ended_at'], 'ended when the run learnt of it');
+        $this->assertSame('2026-11-03', $rent['last_date'], 'the last date is kept');
+        $this->assertSame('1200.0000', $rent['average_amount'], 'the amounts are kept');
+        $this->assertSame('1200.0000', $rent['last_amount']);
+        $this->assertNull($rent['predicted_next_date'], 'no next date for an ended stream');
+        $this->assertSame([$this->streamUuid($uid, 'PLAID-STREAM-RENT')], $this->publishedStreamIds($bridge), 'only that stream is published');
+
+        // Omitted: ended/vanished, values and membership kept, the row not deleted.
+        unset($this->answered['PLAID-STREAM-COFFEE-A']);
+        $vanishedAt = $this->changeThenAsk($bridge);
+        $rows = $this->listedByPlaidId($everShown);
+        $coffee = $rows['PLAID-STREAM-COFFEE-A'];
+        $this->assertSame('ended', $coffee['state']);
+        $this->assertSame('vanished', $coffee['end_reason']);
+        $this->assertSame($vanishedAt->toIso8601ZuluString(), $coffee['ended_at']);
+        $this->assertSame('4.5000', $coffee['average_amount'], 'values kept');
+        $this->assertSame('2026-11-10', $coffee['last_date']);
+        $this->assertNull($coffee['predicted_next_date']);
+        $stored = DB::table('plaid_recurring_streams')->where('plaid_stream_id', 'PLAID-STREAM-COFFEE-A')->first();
+        $this->assertNotNull($stored, 'the row is still there');
+        $this->assertNull($stored->deleted_at, 'not deleted, not even soft-deleted');
+        $this->assertCount(3, $this->recurringDetail($this->owner, $coffee['id'])->assertOk()->json('data.transactions'), 'its membership is kept');
+        $this->assertSame([$this->streamUuid($uid, 'PLAID-STREAM-COFFEE-A')], $this->publishedStreamIds($bridge));
+
+        // Still absent from the next answer: unchanged and not published (something else changes so a run is owed).
+        $this->edit('PLAID-STREAM-SALARY', ['last_amount' => ['amount' => -2600]]);
+        $this->changeThenAsk($bridge);
+        $again = $this->listedByPlaidId($everShown)['PLAID-STREAM-COFFEE-A'];
+        $this->assertSame($coffee, $again, 'a vanished stream still absent is exactly as it was');
+        $this->assertSame([$this->streamUuid($uid, 'PLAID-STREAM-SALARY')], $this->publishedStreamIds($bridge), 'only the stream that changed is published');
+        $this->assertSame('2600.0000', $this->listedByPlaidId($everShown)['PLAID-STREAM-SALARY']['last_amount']);
+    }
+
+    #[Test]
+    public function an_ended_stream_reported_active_is_active_again_and_one_reported_inactive_again_keeps_its_first_ended_at(): void
+    {
+        $bridge = $this->startLater();
+        $uid = (string) $this->owner->id;
+        $everShown = [];
+        $before = $this->listedByPlaidId($everShown);
+        $refund = $before['PLAID-STREAM-REFUND'];
+        $this->assertSame('ended', $refund['state'], 'premise: ended on the first answer');
+        $firstEndedAt = $refund['ended_at'];
+
+        // Reported inactive again on a later answer: the first ended_at stays and the row is not saved.
+        $this->changeThenAsk($bridge);
+        $same = $this->listedByPlaidId($everShown)['PLAID-STREAM-REFUND'];
+        $this->assertSame($firstEndedAt, $same['ended_at'], 'the first ended_at is kept');
+        $this->assertSame('inactive', $same['end_reason']);
+        $this->assertNotContains($this->streamUuid($uid, 'PLAID-STREAM-REFUND'), $this->publishedStreamIds($bridge), 'nothing changed on it, so nothing is published for it');
+
+        // Reported active, with new current values: active again.
+        $this->edit('PLAID-STREAM-REFUND', ['is_active' => true, 'last_date' => '2026-12-01', 'predicted_next_date' => '2027-01-01', 'last_amount' => ['amount' => -45], 'average_amount' => ['amount' => -42]]);
+        $this->changeThenAsk($bridge);
+        $back = $this->listedByPlaidId($everShown)['PLAID-STREAM-REFUND'];
+        $this->assertSame('active', $back['state']);
+        $this->assertNull($back['ended_at'], 'ended_at is cleared');
+        $this->assertNull($back['end_reason'], 'end_reason is cleared');
+        $this->assertSame('2027-01-01', $back['predicted_next_date'], 'the next date is shown again');
+        $this->assertSame('2026-12-01', $back['last_date']);
+        $this->assertSame('45.0000', $back['last_amount']);
+        $this->assertSame('42.0000', $back['average_amount']);
+        $this->assertSame([$this->streamUuid($uid, 'PLAID-STREAM-REFUND')], $this->publishedStreamIds($bridge));
+
+        // A vanished stream that Plaid names again is active again too.
+        unset($this->answered['PLAID-STREAM-EUR']);
+        $this->changeThenAsk($bridge);
+        $this->assertSame('vanished', $this->listedByPlaidId($everShown)['PLAID-STREAM-EUR']['end_reason'], 'premise: vanished');
+        $this->answered['PLAID-STREAM-EUR'] = ['out', PlaidResponses::stream([
+            'stream_id' => 'PLAID-STREAM-EUR', 'account_id' => 'acc-2', 'description' => 'EURO STREAMING', 'merchant_name' => 'Euro Streaming',
+            'average_amount' => ['amount' => 9.99, 'iso_currency_code' => 'EUR'], 'last_amount' => ['amount' => 10.49, 'iso_currency_code' => 'EUR'],
+            'last_date' => '2026-10-20', 'transaction_ids' => ['txn-eur-1'],
+        ])];
+        $this->changeThenAsk($bridge);
+        $eur = $this->listedByPlaidId($everShown)['PLAID-STREAM-EUR'];
+        $this->assertSame('active', $eur['state']);
+        $this->assertNull($eur['ended_at']);
+        $this->assertNull($eur['end_reason']);
+    }
+
+    #[Test]
+    public function an_answer_identical_to_the_previous_one_publishes_no_stream_and_only_moves_the_links_received_time(): void
+    {
+        $bridge = $this->startLater();
+        $everShown = [];
+        $before = $this->listedByPlaidId($everShown);
+
+        $at = $this->changeThenAsk($bridge);
+
+        $this->assertSame([], $this->publishedStreamIds($bridge), 'no stream is published for an identical answer');
+        $items = $bridge->payloadsFor('plaid_items');
+        $this->assertCount(1, $items, 'the link is published once: its received time moved');
+        $this->assertArrayHasKey('recurring_received_at', $items[0]['tableData']);
+        $this->assertNotNull($items[0]['tableData']['recurring_received_at']);
+        $this->assertSame($before, $this->listedByPlaidId($everShown), 'every served stream is as it was');
+        $link = $this->recurringList($this->owner)->assertOk()->json('links.0');
+        $this->assertSame($at->toIso8601ZuluString(), $link['received_at'], 'the link shows the new time');
+        $this->assertSame('current', $link['state']);
     }
 }
