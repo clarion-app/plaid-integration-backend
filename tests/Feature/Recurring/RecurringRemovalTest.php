@@ -214,4 +214,127 @@ class RecurringRemovalTest extends TestCase
         $this->assertNotSame([], $asked, 'premise: the daily check did run and asked for the link that is still live');
         $this->assertSame([], array_values(array_diff($asked, [$this->accessTokenFor('keeper')])), 'no request is ever made for the removed link');
     }
+
+    // ---- Journeys on a link that predates the feature (Phase 8, T094) ----
+
+    /**
+     * A link made through POST /items, put in the state it had before the
+     * feature, asked once at the first run after the upgrade (two streams
+     * stored), then given a change that is owed an hour later. Returns the
+     * moment the owed request may be made.
+     *
+     * @return array{owner: \ClarionApp\Backend\Models\User, plaid: \Tests\Support\ScriptedPlaidTransport, itemId: string, askAt: Carbon}
+     */
+    private function predatedLinkWithEarlierStreams(): array
+    {
+        $plaid = $this->scriptPlaidRoutes();
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $itemId = $this->linkTwoAccounts($owner, $plaid, [
+            PlaidResponses::transaction('pr-t1', 'acc-1', amount: 20, date: '2026-11-01', name: 'EARLIER BILL'),
+            PlaidResponses::transaction('pr-t2', 'acc-1', amount: 20, date: '2026-12-01', name: 'EARLIER BILL'),
+        ]);
+        $this->predateRecurring($itemId);
+        $plaid->route('/item/remove', PlaidResponses::itemRemove());
+        $this->answerStreams($plaid, [], [
+            PlaidResponses::stream(['stream_id' => 'PR-OUT', 'account_id' => 'acc-1', 'description' => 'EARLIER BILL', 'average_amount' => ['amount' => 20], 'last_amount' => ['amount' => 20], 'transaction_ids' => ['pr-t1', 'pr-t2']]),
+            PlaidResponses::stream(['stream_id' => 'PR-OLD', 'account_id' => 'acc-2', 'description' => 'EARLIER OLD', 'is_active' => false, 'transaction_ids' => []]),
+        ]);
+
+        $this->travel(5)->minutes();
+        $this->runRecurringCheck();
+        $firstAsk = Carbon::now();
+        $this->assertCount(1, $this->streamRequests($plaid), 'premise: asked once at the first run after the upgrade');
+        $this->assertSame(2, DB::table('plaid_recurring_streams')->count(), 'premise: two streams stored');
+        $this->assertNotNull(PlaidItem::findOrFail($itemId)->recurring_received_at);
+
+        $this->travelTo($firstAsk->copy()->addMinutes(30));
+        $this->syncAgain($itemId, $plaid, [PlaidResponses::syncPage(
+            added: [PlaidResponses::transaction('pr-t3', 'acc-1', amount: 20, date: '2026-12-04', name: 'EARLIER BILL')],
+            nextCursor: 'cursor-pr-2',
+        )], $this->twoAccounts());
+        $this->assertSame(1, (int) DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('transactions_change_seq'), 'premise: a change is owed');
+        $this->travelTo($firstAsk->copy()->addSeconds(3601));
+
+        return ['owner' => $owner, 'plaid' => $plaid, 'itemId' => $itemId, 'askAt' => $firstAsk];
+    }
+
+    #[Test]
+    public function a_predated_link_removed_with_its_data_while_its_next_request_is_answered_is_stopped_writes_nothing_and_loses_its_earlier_streams(): void
+    {
+        ['owner' => $owner, 'plaid' => $plaid, 'itemId' => $itemId] = $this->predatedLinkWithEarlierStreams();
+        $before = DB::table('plaid_recurring_streams')->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+
+        $during = [];
+        $plaid->route(self::STREAMS_PATH, function () use ($owner, $itemId, &$during) {
+            $during[] = $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$itemId.'?keep_data=false'))->getStatusCode();
+            $this->workQueueOnce();
+
+            return PlaidResponses::recurringGet([], [
+                PlaidResponses::stream(['stream_id' => 'PR-OUT', 'account_id' => 'acc-1', 'description' => 'CHANGED BY ANSWER', 'average_amount' => ['amount' => 99], 'transaction_ids' => ['pr-t1']]),
+                PlaidResponses::stream(['stream_id' => 'PR-NEW', 'account_id' => 'acc-1', 'description' => 'NEW IN ANSWER', 'transaction_ids' => []]),
+            ]);
+        });
+
+        $this->runRecurringCheck();
+
+        $this->assertSame([202], $during, 'premise: the removal was accepted while the request was in flight');
+        $this->assertCount(2, $this->streamRequests($plaid), 'premise: the second request was made');
+        $this->assertNoFailedJobs();
+        $check = PlaidRecurringCheck::where('plaid_item_id', $itemId)->sole();
+        $this->assertSame(['idle', 'stopped'], [$check->state, $check->outcome]);
+
+        $after = DB::table('plaid_recurring_streams')->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+        $this->assertCount(2, $after, 'no stream was added by the answer');
+        foreach ($after as $i => $row) {
+            $this->assertNotNull($row['deleted_at'], 'each earlier stream is soft-deleted by the removal');
+            unset($row['deleted_at'], $row['updated_at'], $before[$i]['deleted_at'], $before[$i]['updated_at']);
+            $this->assertSame($before[$i], $row, 'the answer changed nothing in it');
+        }
+        $this->assertTrue(PlaidItem::withTrashed()->findOrFail($itemId)->trashed(), 'the removal went through');
+        $this->assertSame([], $this->recurringList($owner)->assertOk()->json('data'));
+        $this->recurringDetail($owner, $this->streamUuid($owner, 'PR-OUT'))->assertStatus(404);
+    }
+
+    #[Test]
+    public function a_predated_link_removed_with_its_data_kept_while_its_next_request_is_answered_is_stopped_keeps_its_streams_and_is_never_asked_again(): void
+    {
+        ['owner' => $owner, 'plaid' => $plaid, 'itemId' => $itemId] = $this->predatedLinkWithEarlierStreams();
+        $before = DB::table('plaid_recurring_streams')->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+
+        $during = [];
+        $plaid->route(self::STREAMS_PATH, function () use ($owner, $itemId, &$during) {
+            $during[] = $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$itemId.'?keep_data=true'))->getStatusCode();
+            $this->workQueueOnce();
+
+            return PlaidResponses::recurringGet([], [
+                PlaidResponses::stream(['stream_id' => 'PR-OUT', 'account_id' => 'acc-1', 'description' => 'CHANGED BY ANSWER', 'average_amount' => ['amount' => 99], 'transaction_ids' => ['pr-t1']]),
+                PlaidResponses::stream(['stream_id' => 'PR-NEW', 'account_id' => 'acc-1', 'description' => 'NEW IN ANSWER', 'transaction_ids' => []]),
+            ]);
+        });
+
+        $this->runRecurringCheck();
+
+        $this->assertSame([202], $during, 'premise: the removal was accepted while the request was in flight');
+        $this->assertNoFailedJobs();
+        $this->assertSame('disconnected', PlaidItemSyncState::where('plaid_item_id', $itemId)->sole()->status, 'premise: the removal finished');
+        $check = PlaidRecurringCheck::where('plaid_item_id', $itemId)->sole();
+        $this->assertSame(['idle', 'stopped'], [$check->state, $check->outcome]);
+        $this->assertSame($before, DB::table('plaid_recurring_streams')->orderBy('id')->get()->map(fn ($r) => (array) $r)->all(), 'the earlier streams are exactly as they were: kept, none added, none changed');
+
+        $list = $this->recurringList($owner)->assertOk();
+        $this->assertCount(2, $list->json('data'));
+        foreach ($list->json('data') as $row) {
+            $this->assertTrue($row['link_removed']);
+        }
+        $link = array_column($list->json('links'), null, 'item_id')[$itemId];
+        $this->assertSame(['removed', self::REMOVED_SENTENCE], [$link['state'], $link['message']]);
+
+        $asked = count($this->streamRequests($plaid));
+        $this->travel(3)->days();
+        $this->runRecurringCheck();
+        $this->travel(3)->days();
+        $this->runRecurringCheck();
+        $this->assertCount($asked, $this->streamRequests($plaid), 'no further request, whatever the day brings');
+    }
 }

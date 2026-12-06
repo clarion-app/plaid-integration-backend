@@ -5,6 +5,7 @@ namespace Tests\Feature\Recurring;
 use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Test;
@@ -810,5 +811,237 @@ class RecurringJourneyTest extends TestCase
         $link = $this->recurringList($this->owner)->assertOk()->json('links.0');
         $this->assertSame($at->toIso8601ZuluString(), $link['received_at'], 'the link shows the new time');
         $this->assertSame('current', $link['state']);
+    }
+
+    // ---- Journeys from earlier state (Phase 8, T092, T093) ----
+
+    /** Answer each link's streams request with one stream of its own account, told apart by the access token. */
+    private function answerOneStreamPerLink(): void
+    {
+        $this->answerStreamsWith($this->plaid, function (array $body) {
+            $key = substr((string) ($body['access_token'] ?? ''), strlen($this->accessTokenFor('')));
+
+            return PlaidResponses::recurringGet([], [PlaidResponses::stream([
+                'stream_id' => 'UP-'.$key, 'account_id' => 'acc-'.$key, 'description' => 'BILL '.$key, 'transaction_ids' => [],
+            ])]);
+        });
+    }
+
+    /** A download of a one-account link (made by linkForRecurring) that brings one new transaction. */
+    private function changingDownload(string $itemId, string $key, int $n): void
+    {
+        $this->syncAgain($itemId, $this->plaid, [
+            PlaidResponses::syncPage(
+                added: [PlaidResponses::transaction('tx-'.$key.'-new-'.$n, 'acc-'.$key, amount: 3, date: '2026-12-04', name: 'NEW '.$n)],
+                nextCursor: 'cursor-'.$key.'-new-'.$n,
+                updateStatus: 'HISTORICAL_UPDATE_COMPLETE',
+            ),
+        ], [PlaidResponses::account('acc-'.$key, mask: $this->maskFor($key))]);
+    }
+
+    /**
+     * Run the command every five minutes from $from + 5 minutes to $from + 70
+     * minutes and return the offsets (in five-minute steps) at which the
+     * number of requests went up.
+     *
+     * @return list<int>
+     */
+    private function ticksThatAsked(Carbon $from): array
+    {
+        $asked = [];
+        for ($step = 1; $step <= 14; $step++) {
+            $before = count($this->streamRequests($this->plaid));
+            $this->travelTo($from->copy()->addMinutes(5 * $step));
+            $this->runRecurringCheck();
+            if (count($this->streamRequests($this->plaid)) > $before) {
+                $asked[] = $step;
+            }
+        }
+
+        return $asked;
+    }
+
+    #[Test]
+    public function two_links_made_before_the_feature_are_asked_once_each_at_the_first_runs_and_then_follow_the_hourly_cadence(): void
+    {
+        $ids = [];
+        foreach (['upa', 'upb'] as $key) {
+            $ids[$key] = $this->linkForRecurring($this->owner, $this->plaid, $key);
+            $this->predateRecurring($ids[$key]);
+        }
+        $this->answerOneStreamPerLink();
+        $this->assertSame([], $this->streamRequests($this->plaid), 'premise: nothing has asked for streams');
+
+        $this->travel(5)->minutes();
+        $this->runRecurringCheck();
+        $this->assertEqualsCanonicalizing([$this->accessTokenFor('upa'), $this->accessTokenFor('upb')], $this->streamRequestTokens($this->plaid), 'one request for each link at the first run');
+        $firstAsk = Carbon::now();
+        $this->assertSame(2, DB::table('plaid_recurring_streams')->count(), 'each link got its stream');
+
+        $this->travel(5)->minutes();
+        $this->runRecurringCheck();
+        $this->assertCount(2, $this->streamRequests($this->plaid), 'the second run asks nothing: nothing changed');
+
+        // Both links download something new within the hour.
+        $this->travelTo($firstAsk->copy()->addMinutes(10));
+        $this->changingDownload($ids['upa'], 'upa', 1);
+        $this->changingDownload($ids['upb'], 'upb', 1);
+        $this->assertCount(2, $this->streamRequests($this->plaid), 'premise: downloads ask nothing themselves');
+
+        // Nothing inside the hour; both asked once at the first run after it (+65 min is step 13).
+        $this->assertSame([13], $this->ticksThatAsked($firstAsk), 'asked at the first run after the hour and at no other');
+        $this->assertCount(4, $this->streamRequests($this->plaid));
+        $this->assertEqualsCanonicalizing(
+            [$this->accessTokenFor('upa'), $this->accessTokenFor('upb')],
+            array_slice($this->streamRequestTokens($this->plaid), 2),
+            'once for each link'
+        );
+
+        // Only one link changes in the next hour: only that one is asked, once, after the hour.
+        $secondAsk = $firstAsk->copy()->addMinutes(65);
+        $this->travelTo($secondAsk->copy()->addMinutes(20));
+        $this->changingDownload($ids['upa'], 'upa', 2);
+        $this->assertSame([13], $this->ticksThatAsked($secondAsk), 'asked once, at the first run after the hour from the second ask');
+        $this->assertCount(5, $this->streamRequests($this->plaid));
+        $this->assertSame($this->accessTokenFor('upa'), $this->streamRequestTokens($this->plaid)[4], 'only the link that changed');
+        $this->assertNoFailedJobs();
+    }
+
+    #[Test]
+    public function a_link_still_downloading_its_first_history_at_the_upgrade_is_asked_nothing_until_it_completes_and_then_exactly_once(): void
+    {
+        $slow = $this->linkForRecurring($this->owner, $this->plaid, 'slow', historyComplete: false);
+        $quick = $this->linkForRecurring($this->owner, $this->plaid, 'quick');
+        $this->predateRecurring($slow);
+        $this->predateRecurring($quick);
+        $this->answerOneStreamPerLink();
+
+        $this->travel(5)->minutes();
+        $this->runRecurringCheck();
+        $this->travel(2)->hours();
+        $this->runRecurringCheck();
+        $this->assertSame([$this->accessTokenFor('quick')], $this->streamRequestTokens($this->plaid), 'only the link whose history is complete was asked, once');
+
+        $links = array_column($this->recurringList($this->owner)->assertOk()->json('links'), null, 'item_id');
+        $this->assertSame(['waiting', self::NOT_YET_SENTENCE], [$links[$slow]['state'], $links[$slow]['message']]);
+        $this->assertNull($links[$slow]['received_at']);
+
+        // Its history completes through a real download.
+        $this->syncAgain($slow, $this->plaid, [
+            PlaidResponses::syncPage(nextCursor: 'cursor-slow-done', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        ], [PlaidResponses::account('acc-slow', mask: $this->maskFor('slow'))]);
+        $this->assertCount(1, $this->streamRequests($this->plaid), 'premise: the download asked nothing');
+
+        $this->runRecurringCheck();
+        $this->assertSame([$this->accessTokenFor('quick'), $this->accessTokenFor('slow')], $this->streamRequestTokens($this->plaid), 'exactly one request for it, at the first run after it completed');
+
+        $this->travel(5)->minutes();
+        $this->runRecurringCheck();
+        $this->travel(10)->minutes();
+        $this->runRecurringCheck();
+        $this->assertCount(2, $this->streamRequests($this->plaid), 'and not again');
+        $links = array_column($this->recurringList($this->owner)->assertOk()->json('links'), null, 'item_id');
+        $this->assertSame('current', $links[$slow]['state']);
+    }
+
+    #[Test]
+    public function a_failed_link_with_a_pending_retry_keeps_its_retry_and_its_ladder_while_its_streams_are_requested(): void
+    {
+        $itemId = $this->linkTwoAccounts($this->owner, $this->plaid, $this->heldTransactions());
+        $this->answerStreams($this->plaid, [], [PlaidResponses::stream(['stream_id' => 'RT-OUT', 'account_id' => 'acc-1', 'description' => 'RETRY BILL', 'transaction_ids' => ['txn-rent-1']])]);
+        $this->runRecurringCheck();
+        $firstAsk = Carbon::now();
+        $this->assertCount(1, $this->streamRequests($this->plaid), 'premise: the first request');
+
+        // A download brings a change, the next one fails the way Plaid fails.
+        $this->travelTo($firstAsk->copy()->addMinutes(61));
+        $this->downloadAgain($itemId, $this->plaid, [PlaidResponses::transaction('txn-rt-new', 'acc-1', amount: 5, date: '2026-12-04', name: 'RT NEW')], cursor: 'cursor-rt-1');
+        $this->syncAgain($itemId, $this->plaid, [PlaidResponses::error('API_ERROR', 'INTERNAL_SERVER_ERROR', status: 500)], $this->twoAccounts());
+        $state = fn () => DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->first();
+        $failedAt = Carbon::now();
+        $this->assertSame('failed', $state()->status, 'premise: the download failed');
+        $this->assertSame(1, (int) $state()->retry_count);
+        $this->assertSame($failedAt->copy()->addMinutes(1)->getTimestamp(), Carbon::parse((string) $state()->next_retry_at)->getTimestamp(), 'premise: the first rung of the ladder');
+        $before = (array) $state();
+        $asks = count($this->streamRequests($this->plaid));
+
+        $this->runRecurringCheck();
+
+        $this->assertCount($asks + 1, $this->streamRequests($this->plaid), 'the failed link is asked for its streams');
+        $this->assertSame('ok', DB::table('plaid_recurring_checks')->where('plaid_item_id', $itemId)->value('outcome'));
+        $this->assertSame($before, (array) $state(), 'the link row is exactly as the failed download left it: same retry time, same count, same message');
+        $this->assertSame(0, DB::table('jobs')->count(), 'nothing was queued by the streams request');
+
+        // The retry falls due when it would have, and the ladder goes on from where it was.
+        $this->travelTo(Carbon::parse((string) $before['next_retry_at']));
+        $this->plaid->route('/transactions/sync', PlaidResponses::error('API_ERROR', 'INTERNAL_SERVER_ERROR', status: 500));
+        $this->assertSame(0, Artisan::call('plaid:sync-items'));
+        $this->assertSame(1, DB::table('jobs')->count(), 'the sweep queued the retry at its time');
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $this->assertSame(2, (int) $state()->retry_count, 'the second failure is the second rung');
+        $this->assertSame(Carbon::now()->addMinutes(5)->getTimestamp(), Carbon::parse((string) $state()->next_retry_at)->getTimestamp(), 'five minutes: the next rung');
+
+        $this->travelTo(Carbon::parse((string) $state()->next_retry_at));
+        $this->plaid->route('/transactions/sync', PlaidResponses::syncPage(nextCursor: 'cursor-rt-2'));
+        $this->plaid->route('/accounts/get', PlaidResponses::accountsGet($this->twoAccounts()));
+        $this->assertSame(0, Artisan::call('plaid:sync-items'));
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $this->assertSame(['active', 0, null], [$state()->status, (int) $state()->retry_count, $state()->next_retry_at], 'the retry succeeded and cleared the ladder');
+    }
+
+    #[Test]
+    public function a_bank_fetch_whose_follow_up_download_changes_rows_makes_the_next_allowed_check_ask_exactly_once(): void
+    {
+        $itemId = $this->linkTwoAccounts($this->owner, $this->plaid, $this->heldTransactions());
+        $this->answerStreams($this->plaid, [], [PlaidResponses::stream(['stream_id' => 'BF-OUT', 'account_id' => 'acc-1', 'description' => 'FETCH BILL', 'transaction_ids' => ['txn-rent-1']])]);
+        $this->runRecurringCheck();
+        $firstAsk = Carbon::now();
+        $this->assertCount(1, $this->streamRequests($this->plaid), 'premise: the first request');
+
+        // The fetch: asked a minute later so the first download started before Plaid accepted it.
+        $this->travel(1)->minutes();
+        $this->plaid->route('/transactions/refresh', PlaidResponses::transactionsRefresh());
+        $this->plaid->route('/transactions/sync',
+            PlaidResponses::syncPage(nextCursor: 'cursor-bf-1'),
+            PlaidResponses::syncPage(added: [PlaidResponses::transaction('txn-bf-new', 'acc-1', amount: 8, date: '2026-12-05', name: 'FETCH ARRIVAL')], nextCursor: 'cursor-bf-2'),
+        );
+        $this->plaid->routeAlways('/transactions/sync', fn () => PlaidResponses::syncPage(nextCursor: 'cursor-bf-quiet'));
+        $this->plaid->routeAlways('/accounts/get', fn () => PlaidResponses::accountsGet($this->twoAccounts()));
+        $this->actingAs($this->owner, 'api')->postJson($this->api('/items/'.$itemId.'/bank-fetch'))
+            ->assertStatus(202)->assertJsonPath('data.bank_fetch.state', 'in_progress');
+        $accepted = Carbon::now();
+        $seq = fn () => (int) DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('transactions_change_seq');
+        $seqBefore = $seq();
+
+        // The sweep's follow-ups, each minute for 15 minutes; the command runs each minute too.
+        $downloads = [];
+        for ($minute = 1; $minute <= 15; $minute++) {
+            $this->travelTo($accepted->copy()->addMinutes($minute));
+            $this->assertSame(0, Artisan::call('plaid:sync-items'));
+            if (DB::table('jobs')->count() > 0) {
+                $downloads[] = $minute;
+                for ($i = 0; $i < 5 && DB::table('jobs')->count() > 0; $i++) {
+                    $this->workQueueOnce();
+                }
+            }
+            $this->runRecurringCheck();
+        }
+        $this->assertNoFailedJobs();
+        $this->assertSame([1, 3], $downloads, 'premise: the follow-ups of spec 142 stop once one finds a row');
+        $this->assertSame($seqBefore + 1, $seq(), 'premise: only the follow-up that brought a row moved the counter');
+        $this->assertCount(1, $this->streamRequests($this->plaid), 'nothing is asked inside the hour, however the follow-ups went');
+
+        // The next allowed check: the first run strictly after an hour from the first request.
+        $this->travelTo($firstAsk->copy()->addSeconds(3600));
+        $this->runRecurringCheck();
+        $this->assertCount(1, $this->streamRequests($this->plaid), 'not at exactly the hour');
+        $this->travelTo($firstAsk->copy()->addSeconds(3601));
+        $this->runRecurringCheck();
+        $this->assertCount(2, $this->streamRequests($this->plaid), 'asked at the next allowed check');
+        $this->travelTo($firstAsk->copy()->addSeconds(3601 + 3601));
+        $this->runRecurringCheck();
+        $this->assertCount(2, $this->streamRequests($this->plaid), 'and exactly once: the change is no longer owed');
     }
 }
