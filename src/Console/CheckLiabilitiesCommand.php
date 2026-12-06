@@ -114,8 +114,9 @@ class CheckLiabilitiesCommand extends Command
             ->whereRaw(ConsentedProducts::containsSql('i.consented_products', 'liabilities'))
             // The interval gate: never requested, or more than the interval ago.
             ->where(fn ($q) => $q->whereNull('c.requested_at')->orWhere('c.requested_at', '<', $gate))
-            // Owed: never received, a consent confirmed since the last request, or the routine check after a day.
+            // Owed: never received, the last request failed, a consent confirmed since the last request, or the routine check after a day.
             ->where(fn ($q) => $q->whereNull('c.received_at')
+                ->orWhere('c.outcome', 'failed')
                 ->orWhere('c.received_at', '<=', $daily)
                 ->orWhere(fn ($b) => $b->whereNotNull('g.confirmed_at')
                     ->where(fn ($r) => $r->whereNull('c.requested_at')->orWhereColumn('g.confirmed_at', '>', 'c.requested_at'))))

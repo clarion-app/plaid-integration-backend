@@ -106,10 +106,12 @@ final class LiabilityCheckClaims
             }
 
             // 7. Owed: a never received, b consent confirmed since the last request,
+            // c the last request failed (the interval gate above spaces the retry),
             // or d the routine check once a day has passed.
             $owed = $check->received_at === null
                 || self::consentSince($grantedAt, $check->requested_at)
-                || $now->getTimestamp() >= $check->received_at->getTimestamp() + self::dailySeconds();
+                || $check->outcome === 'failed'
+                || ($check->received_at !== null && $now->getTimestamp() >= $check->received_at->getTimestamp() + self::dailySeconds());
             if (!$owed) {
                 return null;
             }

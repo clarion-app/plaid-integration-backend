@@ -46,16 +46,22 @@ final class LiabilityWriter
     {
         $now = $now->copy()->startOfSecond();
 
-        DB::transaction(fn () => $this->write($itemId, $attemptId, $answer, $error, $now));
+        $userId = DB::transaction(fn () => $this->write($itemId, $attemptId, $answer, $error, $now));
+
+        // After the commit; a stale record returned null and announces nothing.
+        if ($userId !== null) {
+            LiabilityBroadcast::send($userId, $itemId);
+        }
     }
 
-    private function write(string $itemId, string $attemptId, ?array $answer, ?PlaidError $error, Carbon $now): void
+    /** @return ?string the owner's id when something was recorded, null for a stale record */
+    private function write(string $itemId, string $attemptId, ?array $answer, ?PlaidError $error, Carbon $now): ?string
     {
         // 1. Sync state, then the check row; a stale attempt writes nothing.
         $state = PlaidItemSyncState::where('plaid_item_id', $itemId)->lockForUpdate()->first();
         $check = PlaidLiabilityCheck::where('plaid_item_id', $itemId)->lockForUpdate()->first();
         if ($check === null || $check->attempt_id !== $attemptId || $check->state !== 'requesting') {
-            return;
+            return null;
         }
 
         // 2. The link is going or gone: nothing else is written.
@@ -64,7 +70,7 @@ final class LiabilityWriter
             || $item->trashed() || $item->disconnected_at !== null) {
             $check->forceFill(['state' => 'idle', 'outcome' => 'stopped'])->save();
 
-            return;
+            return $item !== null ? (string) $item->user_id : null;
         }
 
         if ($error !== null) {
@@ -75,14 +81,14 @@ final class LiabilityWriter
                 $error->errorCode,
             );
 
-            return;
+            return (string) $item->user_id;
         }
 
         $parsed = $answer === null ? null : LiabilityAnswer::parse($answer, (string) $item->user_id);
         if ($parsed === null) {
             $this->fail($check, OnDemandCatalog::PLAIN_MESSAGES[OnDemandCatalog::ACTION_LIABILITIES], PlaidError::CODE_SERVER);
 
-            return;
+            return (string) $item->user_id;
         }
 
         // 3. Success.
@@ -96,6 +102,8 @@ final class LiabilityWriter
             'received_at'     => $now,
         ])->save();
         ActionMemos::forget($itemId, OnDemandCatalog::ACTION_LIABILITIES);
+
+        return (string) $item->user_id;
     }
 
     private function fail(PlaidLiabilityCheck $check, string $message, string $code): void
