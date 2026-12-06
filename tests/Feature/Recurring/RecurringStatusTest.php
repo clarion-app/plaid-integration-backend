@@ -140,7 +140,7 @@ class RecurringStatusTest extends TestCase
         $this->assertNull($seen['received_at']);
 
         $after = $this->linksOf($owner)[$itemId] ?? [];
-        $this->assertSame(['current', null], [$after['state'] ?? null, $after['message'] ?? 'missing'], 'the answer replaced the sentence');
+        $this->assertSame(['current', null], [$after['state'] ?? null, array_key_exists('message', $after) ? $after['message'] : 'missing'], 'the answer replaced the sentence');
     }
 
     #[Test]

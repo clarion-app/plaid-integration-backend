@@ -6,13 +6,14 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
- * One RecurringLink of contracts/api.md. SHAPE-ONLY STUB until Phase 3's
- * implementation: empty.
+ * One RecurringLink of contracts/api.md: it wraps the array that
+ * RecurringStatus::view() builds, so the states and sentences have one
+ * source.
  */
 class RecurringLinkResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        return [];
+        return (array) $this->resource;
     }
 }

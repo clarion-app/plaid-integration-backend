@@ -9,6 +9,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\Concerns\GeneratesApiDescription;
 use Tests\Feature\Concerns\ChecksRecurring;
 use Tests\Feature\Concerns\SeedsLogoRows;
 use Tests\Support\Fixtures\PlaidResponses;
@@ -24,7 +25,7 @@ use Tests\TestCase;
  */
 class RecurringEligibilityTest extends TestCase
 {
-    use ChecksRecurring, SeedsLogoRows;
+    use ChecksRecurring, GeneratesApiDescription, SeedsLogoRows;
 
     private const T0 = '2026-12-05 09:00:00';
 
@@ -62,7 +63,6 @@ class RecurringEligibilityTest extends TestCase
         $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$ids['disconnected'].'?keep_data=true'))->assertStatus(202);
         $this->workQueueOnce();
         $this->assertNoFailedJobs();
-        $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$ids['removing'].'?keep_data=true'))->assertStatus(202);
 
         DB::table('plaid_items')->where('id', $ids['ended'])->update(['disconnected_at' => Carbon::now()]);
         // A link this node made but holds no token for (R4 row 5).
@@ -88,6 +88,11 @@ class RecurringEligibilityTest extends TestCase
         ])->save();
         $ids['peer'] = (string) $peer->id;
         $this->peerTransaction((string) $owner->id, null);
+
+        // The removal that is accepted but whose job has not run (`removing`). It
+        // is requested last: linking another link runs a real worker over the
+        // queue, which would run its job.
+        $this->actingAs($owner, 'api')->deleteJson($this->api('/items/'.$ids['removing'].'?keep_data=true'))->assertStatus(202);
 
         $this->assertSame('removing', PlaidItemSyncState::where('plaid_item_id', $ids['removing'])->sole()->status, 'premise');
         $this->assertSame('disconnected', PlaidItemSyncState::where('plaid_item_id', $ids['disconnected'])->sole()->status, 'premise');

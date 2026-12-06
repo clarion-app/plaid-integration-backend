@@ -23,6 +23,7 @@ class AssistantOffering
         ['plaidIntegration.links.list', 'GET', '/clarion-app/plaid-integration/items'],
         ['plaidIntegration.links.show', 'GET', '/clarion-app/plaid-integration/items/{id}'],
         ['plaidIntegration.links.refresh', 'POST', '/clarion-app/plaid-integration/items/{id}/refresh'],
+        ['plaidIntegration.recurring.list', 'GET', '/clarion-app/plaid-integration/recurring'],
     ];
 
     /**
@@ -44,6 +45,8 @@ class AssistantOffering
         '/api/clarion-app/plaid-integration/accounts/*/realtime-balance*',
         '/clarion-app/plaid-integration/logos/*',
         '/api/clarion-app/plaid-integration/logos/*',
+        '/clarion-app/plaid-integration/recurring/*',
+        '/api/clarion-app/plaid-integration/recurring/*',
     ];
 
     public function __invoke(OpenApi $openApi): void

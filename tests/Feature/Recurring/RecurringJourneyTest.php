@@ -391,7 +391,8 @@ class RecurringJourneyTest extends TestCase
             $keys[] = (string) $key;
         });
         foreach ($keys as $key) {
-            $this->assertDoesNotMatchRegularExpression('/total|sum|combined|overall|net_|count/i', $key, "no key may be a total: {$key}");
+            // "count" as a word of the key: contracts/api.md's own keys include account_id, account_name and account_mask.
+            $this->assertDoesNotMatchRegularExpression('/total|sum|combined|overall|net_|(^|_)count(_|$)/i', $key, "no key may be a total: {$key}");
         }
         foreach ([2500.5 + 1200 + 9.99, 1200 + 9.99, 2500.5 + 9.99] as $sum) {
             $this->assertStringNotContainsString((string) $sum, json_encode($body), 'no sum of amounts appears');
