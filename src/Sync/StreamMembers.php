@@ -92,6 +92,46 @@ final class StreamMembers
             ->orderByDesc('id')
             ->get();
 
+        // The same rule as resolve(): a pending row whose posted replacement
+        // is held is not a member, so the list and the detail cannot disagree.
+        $superseded = [];
+        foreach ($rows as $row) {
+            if ($row->pending_transaction_id !== null && $row->pending_transaction_id !== '') {
+                $superseded[$row->user_id.'|'.$row->pending_transaction_id] = true;
+            }
+        }
+        $rows = $rows->reject(fn ($row) => isset($superseded[$row->user_id.'|'.$row->plaid_transaction_id]));
+
+        return self::pick($wanted, $rows);
+    }
+
+    /**
+     * The newest of a stream's already resolved members (resolve()) among its
+     * last $lastIds stored ids, by the rule newestFor() uses, with no query.
+     *
+     * @param Collection<int, PlaidTransaction> $members
+     */
+    public function newestAmong(PlaidRecurringStream $stream, Collection $members, int $lastIds = 5): ?PlaidTransaction
+    {
+        $last = array_slice($stream->memberIds(), -max(1, $lastIds));
+        if ($last === []) {
+            return null;
+        }
+
+        return self::pick([(string) $stream->id => [(string) $stream->user_id, $last]], $members)[(string) $stream->id] ?? null;
+    }
+
+    /**
+     * For each wanted stream, the newest row (date desc, then id desc) that
+     * matches one of its ids by plaid_transaction_id or pending_transaction_id.
+     *
+     * @param array<string, array{0: string, 1: list<string>}> $wanted stream id => [user id, ids]
+     * @param iterable<PlaidTransaction> $rows
+     *
+     * @return array<string, PlaidTransaction>
+     */
+    private static function pick(array $wanted, iterable $rows): array
+    {
         $byKey = [];
         foreach ($rows as $row) {
             foreach ([$row->plaid_transaction_id, $row->pending_transaction_id] as $key) {

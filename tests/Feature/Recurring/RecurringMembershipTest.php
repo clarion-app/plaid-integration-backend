@@ -287,4 +287,69 @@ class RecurringMembershipTest extends TestCase
         $this->assertSame($postedImage, $logo(), 'the posted replacement\'s logo, before the next streams request');
         $this->assertCount(1, $this->streamRequests($this->plaid));
     }
+
+    /** Spec 143 reconciliation: the detail's logo_id follows the same rule as the list's (API RecurringStream `logo_id`). */
+    #[Test]
+    public function the_detail_shows_the_same_logo_as_the_list_after_the_newest_pending_member_is_replaced(): void
+    {
+        $pendingUrl = 'https://logos.example.test/gym-pending.png';
+        $postedUrl = 'https://logos.example.test/gym-posted.png';
+        $pendingImage = (string) Str::uuid();
+        $postedImage = (string) Str::uuid();
+
+        $itemId = $this->linkTwoAccounts($this->owner, $this->plaid, [
+            PlaidResponses::transaction('gym-1', 'acc-1', amount: 30, date: '2026-11-01', name: 'GYM'),
+            PlaidResponses::transaction('gym-pending', 'acc-1', amount: 30, date: '2026-12-01', name: 'GYM', pending: true, logoUrl: $pendingUrl),
+        ]);
+        foreach ([$pendingUrl => $pendingImage, $postedUrl => $postedImage] as $url => $image) {
+            DB::table('plaid_merchant_logos')->updateOrInsert(['url' => $url], [
+                'id' => (string) Str::uuid(), 'status' => 'stored', 'attempts' => 0, 'image_id' => $image,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        $this->answerStreams($this->plaid, [], [$this->streamOf('GYM', ['gym-1', 'gym-pending'])]);
+        $this->runRecurringCheck();
+        $streamId = $this->streamUuid($this->owner, 'GYM');
+        $detailLogo = fn () => $this->recurringDetail($this->owner, $streamId)->assertOk()->json('data.logo_id');
+        $this->assertSame($pendingImage, $detailLogo(), 'premise: the pending member\'s logo in the detail while it is pending');
+
+        $this->download($itemId, added: [$this->posted($postedUrl)], removed: ['gym-pending']);
+
+        $listLogo = $this->streamsByPlaidId($this->owner, $this->recurringList($this->owner)->assertOk()->json('data'))[$streamId]['logo_id'];
+        $this->assertSame($postedImage, $listLogo, 'premise: the list shows the posted replacement\'s logo');
+        $this->assertSame($listLogo, $detailLogo(), 'the detail shows the list\'s logo: the posted replacement\'s, before the next streams request');
+        $this->assertCount(1, $this->streamRequests($this->plaid));
+    }
+
+    /** Spec 143 reconciliation: a superseded pending row lends its logo to neither the list nor the detail, even when it is dated later. */
+    #[Test]
+    public function while_both_rows_exist_the_list_and_the_detail_take_the_posted_rows_logo_even_if_the_pending_one_is_dated_later(): void
+    {
+        $pendingUrl = 'https://logos.example.test/gym-pending-late.png';
+        $postedUrl = 'https://logos.example.test/gym-posted-early.png';
+        $pendingImage = (string) Str::uuid();
+        $postedImage = (string) Str::uuid();
+
+        $itemId = $this->linkTwoAccounts($this->owner, $this->plaid, [
+            PlaidResponses::transaction('gym-1', 'acc-1', amount: 30, date: '2026-11-01', name: 'GYM'),
+            PlaidResponses::transaction('gym-pending', 'acc-1', amount: 30, date: '2026-12-03', name: 'GYM', pending: true, logoUrl: $pendingUrl),
+        ]);
+        foreach ([$pendingUrl => $pendingImage, $postedUrl => $postedImage] as $url => $image) {
+            DB::table('plaid_merchant_logos')->updateOrInsert(['url' => $url], [
+                'id' => (string) Str::uuid(), 'status' => 'stored', 'attempts' => 0, 'image_id' => $image,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        $this->answerStreams($this->plaid, [], [$this->streamOf('GYM', ['gym-1', 'gym-pending'])]);
+        $this->runRecurringCheck();
+
+        // The posted row arrives dated before the pending one; the pending one is not removed yet.
+        $this->download($itemId, added: [PlaidResponses::transaction('gym-posted', 'acc-1', amount: 30, date: '2026-12-01', name: 'GYM', pendingTransactionId: 'gym-pending', logoUrl: $postedUrl)]);
+        $this->assertSame(2, DB::table('plaid_transactions')->whereIn('plaid_transaction_id', ['gym-pending', 'gym-posted'])->whereNull('deleted_at')->count(), 'premise: both rows exist');
+
+        $streamId = $this->streamUuid($this->owner, 'GYM');
+        $listLogo = $this->streamsByPlaidId($this->owner, $this->recurringList($this->owner)->assertOk()->json('data'))[$streamId]['logo_id'];
+        $this->assertSame($postedImage, $listLogo, 'the list takes the posted row\'s logo, not the superseded pending row\'s');
+        $this->assertSame($postedImage, $this->recurringDetail($this->owner, $streamId)->assertOk()->json('data.logo_id'), 'the detail agrees');
+    }
 }

@@ -117,9 +117,10 @@ class RecurringController
             $member->setAttribute('served_logo_id', $logoIds[(string) $member->id] ?? null);
         }
 
-        // The stream's logo: its newest held member among its last five ids.
-        $lastFive = array_slice($stream->memberIds(), -5);
-        $newest = $members->first(fn ($m) => in_array($m->plaid_transaction_id, $lastFive, true));
+        // The stream's logo: the list's rule (its newest held member among its
+        // last five ids, a pending id followed to its posted replacement), so
+        // the detail and the list cannot disagree.
+        $newest = (new StreamMembers())->newestAmong($stream, $members);
         $stream->setAttribute('served_logo_id', $newest === null ? null : ($logoIds[(string) $newest->id] ?? null));
         $stream->setRelation('item', $item);
         $stream->setRelation('account', $account);

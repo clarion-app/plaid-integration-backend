@@ -11,8 +11,8 @@ use Illuminate\Support\Str;
 /**
  * The "not available" memo of an on-demand action (spec 142 R8): one row per
  * link and action. Callers hold the link's sync-state lock; the memo is the
- * next lock in the order (R11). Only BankFetchRequests and
- * RealtimeBalanceWriter write it.
+ * next lock in the order (R11). Only BankFetchRequests,
+ * RealtimeBalanceWriter and RecurringStreamWriter (spec 143) write it.
  */
 final class ActionMemos
 {

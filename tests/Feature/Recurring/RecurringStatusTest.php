@@ -146,6 +146,45 @@ class RecurringStatusTest extends TestCase
         $this->assertSame(['current', null], [$after['state'] ?? null, array_key_exists('message', $after) ? $after['message'] : 'missing'], 'the answer replaced the sentence');
     }
 
+    /**
+     * Spec 143 reconciliation: the screen and the claim share one in-progress
+     * bound (contracts/recurring-checks.md §Claim step 5: busy while
+     * now < requested_at + timeout + connect + 60 s), so from the bound's
+     * second on the screen no longer says "checking" for a request the claim
+     * already treats as dead.
+     */
+    #[Test]
+    public function the_screen_stops_saying_checking_at_the_same_second_the_claim_stops_treating_the_request_as_in_progress(): void
+    {
+        $plaid = $this->scriptPlaidRoutes();
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $itemId = $this->linkForRecurring($owner, $plaid, 'bound');
+
+        $plaid->route(self::STREAMS_PATH, PlaidResponses::error('INSTITUTION_ERROR', 'INSTITUTION_NOT_RESPONDING'));
+        $this->runRecurringCheck();
+        $this->assertSame('failed', $this->linksOf($owner)[$itemId]['state'] ?? null, 'premise: the first request failed');
+
+        $bound = (int) config('plaid-integration.recurring_http_timeout_seconds')
+            + (int) config('plaid-integration.recurring_http_connect_timeout_seconds') + 60;
+        $states = [];
+        $plaid->route(self::STREAMS_PATH, function () use ($owner, $itemId, $bound, &$states) {
+            $claimedAt = DB::table('plaid_recurring_checks')->where('plaid_item_id', $itemId)->value('requested_at');
+            $this->travelTo(\Illuminate\Support\Carbon::parse($claimedAt)->addSeconds($bound - 1));
+            $states['last second inside the bound'] = $this->linksOf($owner)[$itemId]['state'] ?? null;
+            $this->travelTo(\Illuminate\Support\Carbon::parse($claimedAt)->addSeconds($bound));
+            $states['the bound itself'] = $this->linksOf($owner)[$itemId]['state'] ?? null;
+
+            return PlaidResponses::recurringGet([], []);
+        });
+
+        $this->travel(61)->minutes();
+        $this->runRecurringCheck();
+
+        $this->assertCount(2, $this->streamRequests($plaid), 'premise: the second request was made');
+        $this->assertSame(['last second inside the bound' => 'checking', 'the bound itself' => 'failed'], $states);
+    }
+
     #[Test]
     public function stored_streams_and_transactions_are_served_while_plaid_is_unreachable_and_for_failed_and_attention_links(): void
     {

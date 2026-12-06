@@ -34,9 +34,6 @@ final class RecurringStatus
     public const PAUSED_KEYS_MESSAGE = 'Recurring payments are not updated while your Plaid keys are missing or differ from the ones this link was made with. They will be checked again once the original Plaid keys are restored in Plaid settings.';
     public const FAILED_MESSAGE = OnDemandCatalog::PLAIN_MESSAGES[OnDemandCatalog::ACTION_RECURRING_STREAMS];
 
-    /** Seconds added to the two HTTP timeouts before a requesting row reads as dead. */
-    private const IN_PROGRESS_MARGIN_SECONDS = 60;
-
     public static function view(
         PlaidItem $item,
         ?PlaidItemSyncState $state,
@@ -88,14 +85,11 @@ final class RecurringStatus
             return [self::STATE_UNAVAILABLE, $memo->message, $memo->kind, ItemResource::iso($retryAt)];
         }
 
-        // Row 5: a request in progress, within its bound.
-        if ($check !== null && $check->state === 'requesting' && $check->requested_at !== null) {
-            $bound = (int) config('plaid-integration.recurring_http_timeout_seconds', 30)
-                + (int) config('plaid-integration.recurring_http_connect_timeout_seconds', 10)
-                + self::IN_PROGRESS_MARGIN_SECONDS;
-            if ($now->getTimestamp() <= $check->requested_at->getTimestamp() + $bound) {
-                return [self::STATE_CHECKING, $check->message, null, null];
-            }
+        // Row 5: a request in progress, within the claim's own bound (the
+        // claim's busy gate), so the two never disagree.
+        if ($check !== null && $check->state === 'requesting' && $check->requested_at !== null
+            && $now->getTimestamp() < $check->requested_at->getTimestamp() + RecurringCheckClaims::inProgressBound()) {
+            return [self::STATE_CHECKING, $check->message, null, null];
         }
 
         // Row 6: nothing ever received, and nothing asked yet or the history still downloading.

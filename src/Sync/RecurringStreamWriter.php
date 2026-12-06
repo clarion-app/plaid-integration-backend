@@ -179,10 +179,13 @@ final class RecurringStreamWriter
             $ids[$plaidId] = DeterministicId::recurringStream($userId, (string) $plaidId);
         }
 
+        // No locking read: the sync-state lock held here already serialises
+        // every writer of this link's streams. A FOR UPDATE on ids that do not
+        // exist yet would take gap locks, and two links inserting their new
+        // streams into one gap would then deadlock (spec 143 reconciliation).
         $existing = $ids === [] ? collect() : PlaidRecurringStream::withTrashed()
             ->where('user_id', $userId)
             ->whereIn('id', array_values($ids))
-            ->lockForUpdate()
             ->get()
             ->keyBy('id');
 
