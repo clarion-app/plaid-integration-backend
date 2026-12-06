@@ -1044,5 +1044,215 @@ class PlaidClientTest extends TestCase
         $this->assertSame(['transactions'], $institution['body']['institution']['products']);
         $this->assertSame(['liabilities', 'transactions'], PlaidResponses::institution(products: ['liabilities', 'transactions'])['body']['institution']['products']);
     }
-}
 
+    // The two investments calls.
+
+    #[Test]
+    public function get_investment_holdings_posts_the_keys_and_the_access_token_and_no_options(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::investmentHoldings(
+            PlaidResponses::investmentAccountList(),
+            [PlaidResponses::investmentHolding('acc-brokerage', 'sec-1')],
+            [PlaidResponses::investmentSecurity('sec-1')],
+        )]);
+
+        $answer = $this->clientFor($this->sentinelCredentials($user))->getInvestmentHoldings(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/investments/holdings/get'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame('POST', $request['method']);
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+        ], $request['body'], 'no options and no account_ids: a closed account would turn the answer into an error');
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $this->assertSame('acc-brokerage', $answer['holdings'][0]['account_id'] ?? null, 'the decoded body is returned');
+        $transport->assertNoSecretInRequestsExcept([self::SENTINEL_CLIENT_ID, self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN]);
+    }
+
+    #[Test]
+    public function get_investment_transactions_posts_the_window_and_the_page_and_nothing_else(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([
+            PlaidResponses::investmentTransactions([], 0, [], []),
+            PlaidResponses::investmentTransactions([], 0, [], []),
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $client->getInvestmentTransactions(self::SENTINEL_ACCESS_TOKEN, '2024-12-06', '2026-12-06', 0);
+        config(['plaid-integration.investments_page_size' => 250]);
+        $client->getInvestmentTransactions(self::SENTINEL_ACCESS_TOKEN, '2026-11-06', '2026-12-06', 750);
+
+        $this->assertSame(['/investments/transactions/get', '/investments/transactions/get'], $transport->paths());
+        [$first, $second] = $transport->requests();
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+            'start_date'   => '2024-12-06',
+            'end_date'     => '2026-12-06',
+            'options'      => ['count' => 500, 'offset' => 0],
+        ], $first['body'], 'the page size is investments_page_size (500 by default); no async_update, no account_ids');
+        $this->assertSame(['count' => 250, 'offset' => 750], $second['body']['options'], 'the page size is read from config at each call');
+        $this->assertSame('2026-11-06', $second['body']['start_date']);
+        foreach ([$first, $second] as $request) {
+            $this->assertArrayNotHasKey('async_update', $request['body']['options']);
+            $this->assertArrayNotHasKey('account_ids', $request['body']['options']);
+            $this->assertArrayNotHasKey('account_ids', $request['body']);
+        }
+    }
+
+    #[Test]
+    public function the_two_investment_calls_keep_every_exact_key_number_the_exact_string_plaid_sent(): void
+    {
+        $user = $this->makeUser();
+        $holdings = PlaidResponses::investmentHoldings(
+            PlaidResponses::investmentAccountList(),
+            [PlaidResponses::investmentHolding('acc-brokerage', 'sec-1', [
+                'quantity' => '__Q__', 'institution_price' => '__P__', 'institution_value' => '__V__', 'cost_basis' => '__C__',
+            ])],
+            [PlaidResponses::investmentSecurity('sec-1')],
+        );
+        $holdings['body'] = strtr(json_encode($holdings['body']), [
+            '"__Q__"' => '0.0000000092', '"__P__"' => '0.12345678901', '"__V__"' => '1e-7', '"__C__"' => '-12.5',
+        ]);
+        $this->assertStringContainsString('"institution_value":1e-7', $holdings['body'], 'premise: the wire carries the exact token');
+
+        $transactions = PlaidResponses::investmentTransactions(
+            [PlaidResponses::investmentTransaction('itx-1', 'acc-brokerage', 'sec-1', '2026-12-01', [
+                'quantity' => '__Q__', 'price' => '__P__', 'fees' => '__F__', 'amount' => '__A__',
+            ])],
+            1,
+            [],
+            [],
+        );
+        $transactions['body'] = strtr(json_encode($transactions['body']), [
+            '"__Q__"' => '12345678901234567890123', '"__P__"' => '0.12345678905', '"__F__"' => '0', '"__A__"' => '0.000412',
+        ]);
+        $this->scriptPlaid([$holdings, $transactions]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $held = $client->getInvestmentHoldings(self::SENTINEL_ACCESS_TOKEN)['holdings'][0];
+        $this->assertSame('0.0000000092', $held['quantity']);
+        $this->assertSame('0.12345678901', $held['institution_price'], 'an 11-decimal price keeps every digit');
+        $this->assertSame('1e-7', $held['institution_value'], 'an exponent form stays text');
+        $this->assertSame('-12.5', $held['cost_basis']);
+
+        $made = $client->getInvestmentTransactions(self::SENTINEL_ACCESS_TOKEN, '2026-01-01', '2026-12-06', 0)['investment_transactions'][0];
+        $this->assertSame('12345678901234567890123', $made['quantity'], 'a 23-digit quantity keeps every digit');
+        $this->assertSame('0.12345678905', $made['price']);
+        $this->assertSame('0', $made['fees']);
+        $this->assertSame('0.000412', $made['amount'], 'amount stays exact through the money keys');
+    }
+
+    #[Test]
+    public function a_number_after_one_of_the_new_keys_stays_a_float_on_every_other_endpoint(): void
+    {
+        $user = $this->makeUser();
+        $extra = ['price' => 1.5, 'quantity' => 2.25, 'fees' => 0.5, 'institution_price' => 3.5, 'institution_value' => 4.5, 'cost_basis' => 5.5];
+        $answers = [
+            'sync'      => PlaidResponses::syncPage(),
+            'accounts'  => PlaidResponses::accountsGet([PlaidResponses::account('acc-1')]),
+            'liab'      => PlaidResponses::liabilitiesGet(),
+            'item'      => PlaidResponses::itemGet(),
+            'recurring' => PlaidResponses::recurringGet([], []),
+        ];
+        foreach ($answers as $label => $answer) {
+            $answers[$label]['body'] = $answer['body'] + $extra;
+        }
+        $this->scriptPlaid(array_values($answers));
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $bodies = [
+            'sync'      => $client->syncTransactions(self::SENTINEL_ACCESS_TOKEN, null),
+            'accounts'  => $client->getAccounts(self::SENTINEL_ACCESS_TOKEN),
+            'liab'      => $client->getLiabilities(self::SENTINEL_ACCESS_TOKEN),
+            'item'      => $client->getItem(self::SENTINEL_ACCESS_TOKEN),
+            'recurring' => $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN),
+        ];
+        foreach ($bodies as $label => $body) {
+            foreach ($extra as $key => $value) {
+                $this->assertArrayHasKey($key, $body, "{$label}: {$key}");
+                $this->assertSame($value, $body[$key], "{$label}: {$key} is decoded exactly as before (a float)");
+            }
+        }
+    }
+
+    #[Test]
+    public function the_investment_clients_carry_their_own_timeouts_and_default_to_thirty_and_one_hundred_fifty(): void
+    {
+        $this->assertSame(30, config('plaid-integration.investments_holdings_timeout_seconds'), 'the shipped default');
+        $this->assertSame(150, config('plaid-integration.investments_transactions_timeout_seconds'), 'the shipped default');
+        $this->assertSame(10, config('plaid-integration.investments_http_connect_timeout_seconds'), 'the shipped default');
+
+        $credential = $this->sentinelCredentials($this->makeUser());
+        $factory = $this->app->make(PlaidClientFactory::class);
+        $timeouts = function (PlaidClient $client): array {
+            $http = (new \ReflectionProperty(PlaidClient::class, 'http'))->getValue($client);
+
+            return [$http->getConfig('timeout'), $http->getConfig('connect_timeout')];
+        };
+
+        config([
+            'plaid-integration.http_timeout_seconds'                       => 45,
+            'plaid-integration.http_connect_timeout_seconds'               => 12,
+            'plaid-integration.liabilities_http_timeout_seconds'           => 25,
+        ]);
+        $this->assertEquals([30, 10], $timeouts($factory->forInvestmentHoldings($credential)));
+        $this->assertEquals([150, 10], $timeouts($factory->forInvestmentTransactions($credential)));
+
+        config([
+            'plaid-integration.investments_holdings_timeout_seconds'     => 22,
+            'plaid-integration.investments_transactions_timeout_seconds' => 90,
+            'plaid-integration.investments_http_connect_timeout_seconds' => 6,
+        ]);
+        $this->assertEquals([22, 6], $timeouts($factory->forInvestmentHoldings($credential)), 'read from config at each call');
+        $this->assertEquals([90, 6], $timeouts($factory->forInvestmentTransactions($credential)));
+
+        $this->assertEquals([45, 12], $timeouts($factory->forCredential($credential)), 'downloads keep theirs');
+        $this->assertEquals([25, 10], $timeouts($factory->forLiabilities($credential)), 'liabilities keep theirs');
+    }
+
+    #[Test]
+    public function the_investment_clients_use_a_container_bound_client_as_they_are(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([
+            PlaidResponses::investmentHoldings([], [], []),
+            PlaidResponses::investmentTransactions([], 0, [], []),
+        ]);
+        $factory = $this->app->make(PlaidClientFactory::class);
+        $credential = $this->sentinelCredentials($user);
+
+        $factory->forInvestmentHoldings($credential)->getInvestmentHoldings(self::SENTINEL_ACCESS_TOKEN);
+        $factory->forInvestmentTransactions($credential)->getInvestmentTransactions(self::SENTINEL_ACCESS_TOKEN, '2026-01-01', '2026-12-06', 0);
+
+        $this->assertSame(['/investments/holdings/get', '/investments/transactions/get'], $transport->paths(), 'the bound client carried both requests');
+    }
+
+    #[Test]
+    public function the_stand_in_investment_modes_answer_bodies_the_real_client_decodes_with_exact_numbers(): void
+    {
+        $server = $this->startPlaidStandIn();
+        $server->scriptFor('/investments/holdings/get', ['mode' => 'investment_holdings', 'odd_numbers' => true]);
+        $server->scriptFor('/investments/transactions/get', ['mode' => 'investment_transactions', 'total' => 3, 'odd_numbers' => true]);
+        $server->bind($this->app, 5.0);
+        $factory = $this->app->make(PlaidClientFactory::class);
+        $credential = $this->sentinelCredentials($this->makeUser());
+
+        $holdings = $factory->forInvestmentHoldings($credential)->getInvestmentHoldings(self::SENTINEL_ACCESS_TOKEN);
+        $transactions = $factory->forInvestmentTransactions($credential)->getInvestmentTransactions(self::SENTINEL_ACCESS_TOKEN, '2026-01-01', '2026-12-06', 0);
+
+        $this->assertSame(['/investments/holdings/get', '/investments/transactions/get'], array_map(fn (array $r) => $r['path'], $server->requests()), 'the real Guzzle client reached the stand-in');
+        $this->assertSame('0', $holdings['holdings'][0]['quantity']);
+        $this->assertSame('999999999999999999.9999995', $holdings['holdings'][1]['institution_value']);
+        $this->assertSame('1e-7', $transactions['investment_transactions'][0]['fees']);
+        $this->assertSame('-12.5', $transactions['investment_transactions'][0]['amount']);
+        $this->assertSame(3, $transactions['total_investment_transactions']);
+        $this->assertSame(0, $server->requests()[1]['body']['options']['offset'], 'the stand-in logs the request body');
+        $this->assertSame('2026-01-01', $server->requests()[1]['body']['start_date']);
+    }
+}

@@ -198,5 +198,63 @@ class DeterministicIdTest extends TestCase
         $this->assertNotSame($base, DeterministicId::transaction(self::USER_A, 'same-plaid-id'));
         $this->assertNotSame($base, DeterministicId::recurringStream(self::USER_A, 'same-plaid-id'));
     }
-}
 
+    // ---- Investments ----
+
+    /** @return array<string, array{0: string, 1: string}> method, namespace */
+    public static function investmentIds(): array
+    {
+        return [
+            'security'               => ['security', '5f1b7a8e-3c2d-4e6f-9a1b-145000000001'],
+            'investment account'     => ['investmentAccount', '5f1b7a8e-3c2d-4e6f-9a1b-145000000002'],
+            'investment transaction' => ['investmentTransaction', '5f1b7a8e-3c2d-4e6f-9a1b-145000000003'],
+            'investment receipt'     => ['investmentReceipt', '5f1b7a8e-3c2d-4e6f-9a1b-145000000004'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('investmentIds')]
+    #[Test]
+    public function an_investment_id_is_a_stable_v5_uuid_in_its_own_namespace(string $method, string $namespace): void
+    {
+        $id = DeterministicId::$method(self::USER_A, 'plaid-id-1');
+
+        $this->assertTrue(Uuid::isValid($id), "'{$id}' is not a UUID");
+        $fields = Uuid::fromString($id)->getFields();
+        $this->assertInstanceOf(FieldsInterface::class, $fields);
+        $this->assertSame(5, $fields->getVersion());
+        $this->assertSame(Uuid::RFC_4122, $fields->getVariant());
+        $this->assertSame(Uuid::uuid5($namespace, self::USER_A.':plaid-id-1')->toString(), $id, 'the name hashed is "{userId}:{plaidId}"');
+        $this->assertSame($id, DeterministicId::$method(self::USER_A, 'plaid-id-1'), 'the same inputs give the same id');
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('investmentIds')]
+    #[Test]
+    public function an_investment_id_differs_per_user_and_per_plaid_id(string $method, string $namespace): void
+    {
+        $base = DeterministicId::$method(self::USER_A, 'same-plaid-id');
+
+        $this->assertNotSame($base, DeterministicId::$method(self::USER_B, 'same-plaid-id'));
+        $this->assertNotSame($base, DeterministicId::$method(self::USER_A, 'other-plaid-id'));
+        $this->assertNotSame('', $namespace);
+    }
+
+    #[Test]
+    public function the_four_investment_ids_and_every_earlier_id_differ_for_the_same_inputs(): void
+    {
+        $ids = [
+            'security'               => DeterministicId::security(self::USER_A, 'same-plaid-id'),
+            'investmentAccount'      => DeterministicId::investmentAccount(self::USER_A, 'same-plaid-id'),
+            'investmentTransaction'  => DeterministicId::investmentTransaction(self::USER_A, 'same-plaid-id'),
+            'investmentReceipt'      => DeterministicId::investmentReceipt(self::USER_A, 'same-plaid-id'),
+            'account'                => DeterministicId::account(self::USER_A, 'same-plaid-id'),
+            'transaction'            => DeterministicId::transaction(self::USER_A, 'same-plaid-id'),
+            'liability'              => DeterministicId::liability(self::USER_A, 'same-plaid-id'),
+            'recurringStream'        => DeterministicId::recurringStream(self::USER_A, 'same-plaid-id'),
+        ];
+
+        $this->assertCount(8, array_unique($ids), 'no two kinds of id collide for the same user and Plaid id');
+        foreach ($ids as $kind => $id) {
+            $this->assertTrue(Uuid::isValid($id), $kind);
+        }
+    }
+}

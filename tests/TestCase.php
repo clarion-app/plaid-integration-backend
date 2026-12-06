@@ -79,6 +79,12 @@ abstract class TestCase extends BaseTestCase
 
         $app['config']->set('app.key', 'base64:'.base64_encode(random_bytes(32)));
 
+        // The spec 144 tests describe a world with one optional product at
+        // Link, so the suite starts with the investments switch off. Every
+        // investments new-link test turns it on itself, and the shipped
+        // default is pinned by loading config/plaid-integration.php.
+        $app['config']->set('plaid-integration.investments_on_new_links', false);
+
         // Disable bridge by default — tests opt in via enableRecordingBridge()
         $app['config']->set('eloquent-multichain-bridge.disabled', true);
 

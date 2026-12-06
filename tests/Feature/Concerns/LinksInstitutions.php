@@ -311,6 +311,66 @@ trait LinksInstitutions
     }
 
     /**
+     * Put one link in the state the investments migration leaves a link that
+     * already existed in: `consented_products` reads 'transactions', the
+     * owner's institution row for the link reads `supports_investments` null,
+     * and no investment-account, receipt, transaction, check, consent-step,
+     * `investments` memo or `investments` product-refusal row exists for the
+     * link or its owner, and the owner has no owner lock or security row.
+     *
+     * The helper asserts that it found state to remove (the link had some),
+     * unless the caller passes `allowEmpty: true` for a link that has none.
+     */
+    protected function predateInvestments(string $itemId, bool $allowEmpty = false): void
+    {
+        $item = \Illuminate\Support\Facades\DB::table('plaid_items')->where('id', $itemId)->first();
+        $this->assertNotNull($item, "predateInvestments: link {$itemId} does not exist");
+
+        \Illuminate\Support\Facades\DB::table('plaid_items')
+            ->where('id', $itemId)
+            ->update(['consented_products' => 'transactions', 'consented_products_at' => null]);
+
+        if ($item->institution_id !== null) {
+            \Illuminate\Support\Facades\DB::table('plaid_institutions')
+                ->where('user_id', $item->user_id)
+                ->where('institution_id', $item->institution_id)
+                ->update(['supports_investments' => null]);
+        }
+
+        $removed = 0;
+        foreach (['plaid_investment_accounts', 'plaid_investment_receipts', 'plaid_investment_transactions', 'plaid_investment_checks', 'plaid_consent_steps'] as $table) {
+            $query = \Illuminate\Support\Facades\DB::table($table)->where('plaid_item_id', $itemId);
+            if ($table === 'plaid_consent_steps') {
+                $query->where('product', 'investments');
+            }
+            $removed += $query->delete();
+        }
+        $removed += \Illuminate\Support\Facades\DB::table('plaid_action_memos')
+            ->where('plaid_item_id', $itemId)
+            ->where('action', 'investments')
+            ->delete();
+        $removed += \Illuminate\Support\Facades\DB::table('plaid_product_refusals')
+            ->where('user_id', $item->user_id)
+            ->whereIn('product', ['investments', 'investments:inferred'])
+            ->delete();
+        $removed += \Illuminate\Support\Facades\DB::table('plaid_investment_owner_locks')->where('user_id', $item->user_id)->delete();
+        $removed += \Illuminate\Support\Facades\DB::table('plaid_securities')->where('user_id', $item->user_id)->delete();
+
+        if (!$allowEmpty) {
+            $this->assertGreaterThan(0, $removed, "predateInvestments: link {$itemId} had no investment state to remove; pass allowEmpty: true for a link without any");
+        }
+    }
+
+    /** Run `plaid:check-investments` through Artisan, assert it exits 0 and return the exit code. */
+    protected function runInvestmentCheck(): int
+    {
+        $exit = \Illuminate\Support\Facades\Artisan::call('plaid:check-investments');
+        $this->assertSame(0, $exit, 'plaid:check-investments exits 0, whatever Plaid answered');
+
+        return $exit;
+    }
+
+    /**
      * The consent step as the owner does it: start it (POST /link-token) and,
      * after Link, finish it (POST /items/{id}/repaired), both on the HTTP
      * kernel. Returns the second response. Plaid's answers come from the

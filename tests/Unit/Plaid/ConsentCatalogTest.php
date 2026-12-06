@@ -80,4 +80,63 @@ class ConsentCatalogTest extends TestCase
         $this->assertSame(30, OnDemandCatalog::liabilityMemoHours('consent'));
         $this->assertSame(216, OnDemandCatalog::liabilityMemoHours('institution'));
     }
+
+    // ---- The sentences per product ----
+
+    private const INVESTMENT_GRANTED = 'Investment details added. They will appear within a few minutes.';
+    private const INVESTMENT_NOT_GRANTED = 'Plaid did not report investment details as granted for this link. You can try again.';
+    private const INVESTMENT_START_FAILED = 'Plaid could not start adding investment details. Please try again in a few minutes.';
+    private const INVESTMENT_NEEDS_REPAIR = 'Repair this link first, then add investment details.';
+
+    /** @return array<string, array{0: string, 1: string, 2: string}> table, liabilities constant, investments sentence */
+    public static function perProductTables(): array
+    {
+        return [
+            'granted'      => ['GRANTED_MESSAGES', 'GRANTED', self::INVESTMENT_GRANTED],
+            'not granted'  => ['NOT_GRANTED_MESSAGES', 'NOT_GRANTED', self::INVESTMENT_NOT_GRANTED],
+            'start failed' => ['START_FAILED_MESSAGES', 'START_FAILED', self::INVESTMENT_START_FAILED],
+            'needs repair' => ['NEEDS_REPAIR_MESSAGES', 'NEEDS_REPAIR', self::INVESTMENT_NEEDS_REPAIR],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('perProductTables')]
+    #[Test]
+    public function each_per_product_table_holds_exactly_liabilities_and_investments(string $table, string $liabilityConstant, string $investmentSentence): void
+    {
+        $class = new \ReflectionClass(ConsentCatalog::class);
+        $entries = $class->getConstant($table);
+
+        $this->assertIsArray($entries, $table);
+        $this->assertSame(['liabilities', 'investments'], array_keys($entries), "{$table}: exactly the two products");
+        $this->assertSame($class->getConstant($liabilityConstant), $entries['liabilities'], "{$table}: the liabilities entry is the existing constant");
+        $this->assertSame($investmentSentence, $entries['investments'], "{$table}: the investments entry is the agreed text");
+    }
+
+    #[Test]
+    public function the_unconfirmed_sentence_is_unchanged_and_product_neutral(): void
+    {
+        $this->assertSame(self::UNCONFIRMED, ConsentCatalog::UNCONFIRMED);
+        $this->assertStringNotContainsString('liabilit', strtolower(ConsentCatalog::UNCONFIRMED));
+        $this->assertStringNotContainsString('investment', strtolower(ConsentCatalog::UNCONFIRMED));
+        $this->assertFalse((new \ReflectionClass(ConsentCatalog::class))->hasConstant('UNCONFIRMED_MESSAGES'), 'one sentence for every product, not a table');
+    }
+
+    #[Test]
+    public function every_per_product_sentence_is_short_and_carries_no_plaid_text_or_placeholder(): void
+    {
+        $class = new \ReflectionClass(ConsentCatalog::class);
+
+        foreach (['GRANTED_MESSAGES', 'NOT_GRANTED_MESSAGES', 'START_FAILED_MESSAGES', 'NEEDS_REPAIR_MESSAGES'] as $table) {
+            $entries = $class->getConstant($table);
+            $this->assertIsArray($entries, $table);
+            foreach ($entries as $product => $sentence) {
+                $this->assertIsString($sentence, "{$table} {$product}");
+                $this->assertNotSame('', $sentence);
+                $this->assertLessThanOrEqual(255, mb_strlen($sentence), "{$table} {$product}");
+                $this->assertStringNotContainsString('Plaid said', $sentence);
+                $this->assertStringNotContainsString('{', $sentence, 'no placeholder of any kind');
+            }
+            $this->assertCount(2, array_unique($entries), "{$table}: the two products read differently");
+        }
+    }
 }

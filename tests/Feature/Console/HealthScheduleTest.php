@@ -514,6 +514,158 @@ class HealthScheduleTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
+    /** @return array<string, array{0: string, 1: mixed, 2?: array<string, mixed>}> key, bad value, other settings to set first */
+    public static function badInvestmentSettings(): array
+    {
+        return [
+            'investments_check_hours of 23'                       => ['investments_check_hours', 23],
+            'investments_min_interval_minutes of 59'              => ['investments_min_interval_minutes', 59],
+            'investments_max_requests_per_day of 0'               => ['investments_max_requests_per_day', 0],
+            'investments_max_requests_per_day of 5'               => ['investments_max_requests_per_day', 5],
+            'investments_plan_unavailable_hours of 23'            => ['investments_plan_unavailable_hours', 23],
+            'investments_institution_unavailable_days of 6'       => ['investments_institution_unavailable_days', 6],
+            'investments_history_months of 0'                     => ['investments_history_months', 0],
+            'investments_history_months of 25'                    => ['investments_history_months', 25],
+            'investments_read_overlap_days of 6'                  => ['investments_read_overlap_days', 6],
+            'investments_history_settle_days of 0'                => ['investments_history_settle_days', 0],
+            'investments_full_read_days of 29'                    => ['investments_full_read_days', 29],
+            'investments_page_size of 0'                          => ['investments_page_size', 0],
+            'investments_page_size of 501'                        => ['investments_page_size', 501],
+            'investments_pages_per_check of 0'                    => ['investments_pages_per_check', 0],
+            'investments_calls_per_run of 1'                      => ['investments_calls_per_run', 1],
+            'investments_run_seconds of 0'                        => ['investments_run_seconds', 0],
+            'investments_run_seconds of 281'                      => ['investments_run_seconds', 281],
+            'investments_mutex_minutes below the run and timeouts' => ['investments_mutex_minutes', 6, ['investments_run_seconds' => 240, 'investments_transactions_timeout_seconds' => 150, 'investments_http_connect_timeout_seconds' => 10]],
+            'investments_mutex_minutes of 0'                      => ['investments_mutex_minutes', 0],
+            'investments_holdings_timeout_seconds of 0'           => ['investments_holdings_timeout_seconds', 0],
+            'investments_holdings_timeout_seconds of 61'          => ['investments_holdings_timeout_seconds', 61],
+            'investments_transactions_timeout_seconds of 29'      => ['investments_transactions_timeout_seconds', 29],
+            'investments_transactions_timeout_seconds of 301'     => ['investments_transactions_timeout_seconds', 301],
+            'investments_http_connect_timeout_seconds of 0'       => ['investments_http_connect_timeout_seconds', 0],
+            'investments_http_connect_timeout_seconds above the smaller timeout' => ['investments_http_connect_timeout_seconds', 31, ['investments_holdings_timeout_seconds' => 30, 'investments_transactions_timeout_seconds' => 150]],
+            'investments_on_new_links as the string true'         => ['investments_on_new_links', 'true'],
+            'investments_on_new_links as the integer 1'           => ['investments_on_new_links', 1],
+            'investments_on_new_links as null'                    => ['investments_on_new_links', null],
+        ];
+    }
+
+    #[DataProvider('badInvestmentSettings')]
+    #[Test]
+    public function booting_with_an_investment_setting_outside_its_bounds_throws_and_names_the_key(string $key, mixed $value, array $others = []): void
+    {
+        $this->assertSame(24, config('plaid-integration.investments_check_hours'), 'premise: the investment settings exist at their defaults');
+        foreach ($others as $other => $otherValue) {
+            config(['plaid-integration.'.$other => $otherValue]);
+        }
+        config(['plaid-integration.'.$key => $value]);
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage($key);
+
+        $provider->boot();
+    }
+
+    #[Test]
+    public function the_investment_settings_exist_at_their_defaults(): void
+    {
+        $expected = [
+            'investments_check_hours'                  => 24,
+            'investments_min_interval_minutes'         => 60,
+            'investments_max_requests_per_day'         => 4,
+            'investments_plan_unavailable_hours'       => 24,
+            'investments_institution_unavailable_days' => 7,
+            'investments_history_months'               => 24,
+            'investments_read_overlap_days'            => 30,
+            'investments_history_settle_days'          => 7,
+            'investments_full_read_days'               => 30,
+            'investments_page_size'                    => 500,
+            'investments_pages_per_check'              => 20,
+            'investments_calls_per_run'                => 30,
+            'investments_run_seconds'                  => 240,
+            'investments_mutex_minutes'                => 10,
+            'investments_holdings_timeout_seconds'     => 30,
+            'investments_transactions_timeout_seconds' => 150,
+            'investments_http_connect_timeout_seconds' => 10,
+        ];
+        foreach ($expected as $key => $value) {
+            $this->assertArrayHasKey($key, config('plaid-integration'), "{$key} is a configuration key");
+            $this->assertSame($value, config('plaid-integration.'.$key), $key);
+        }
+    }
+
+    #[Test]
+    public function the_investment_boundaries_themselves_boot(): void
+    {
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+        $this->assertSame(24, config('plaid-integration.investments_check_hours'), 'premise: the investment settings exist at their defaults');
+
+        // The low edge of each guarded range is accepted; one step beyond is refused above.
+        config([
+            'plaid-integration.investments_check_hours'                  => 24,
+            'plaid-integration.investments_min_interval_minutes'         => 60,
+            'plaid-integration.investments_max_requests_per_day'         => 1,
+            'plaid-integration.investments_plan_unavailable_hours'       => 24,
+            'plaid-integration.investments_institution_unavailable_days' => 7,
+            'plaid-integration.investments_history_months'               => 1,
+            'plaid-integration.investments_read_overlap_days'            => 7,
+            'plaid-integration.investments_history_settle_days'          => 1,
+            'plaid-integration.investments_full_read_days'               => 30,
+            'plaid-integration.investments_page_size'                    => 1,
+            'plaid-integration.investments_pages_per_check'              => 1,
+            'plaid-integration.investments_calls_per_run'                => 2,
+            'plaid-integration.investments_run_seconds'                  => 1,
+            'plaid-integration.investments_holdings_timeout_seconds'     => 1,
+            'plaid-integration.investments_transactions_timeout_seconds' => 30,
+            'plaid-integration.investments_http_connect_timeout_seconds' => 1,
+            'plaid-integration.investments_mutex_minutes'                => 1,
+        ]);
+        $provider->boot();
+
+        // The high edge; the mutex must cover (240 + 300 + 60) / 60 = 10 minutes.
+        config([
+            'plaid-integration.investments_max_requests_per_day'         => 4,
+            'plaid-integration.investments_history_months'               => 24,
+            'plaid-integration.investments_page_size'                    => 500,
+            'plaid-integration.investments_run_seconds'                  => 280,
+            'plaid-integration.investments_holdings_timeout_seconds'     => 60,
+            'plaid-integration.investments_transactions_timeout_seconds' => 300,
+            'plaid-integration.investments_http_connect_timeout_seconds' => 60,
+            'plaid-integration.investments_mutex_minutes'                => 11,
+        ]);
+        $provider->boot();
+
+        $this->addToAssertionCount(1);
+        $this->assertSame(60, config('plaid-integration.investments_http_connect_timeout_seconds'), 'premise: the override reached the guard');
+    }
+
+    #[Test]
+    public function both_boolean_values_of_the_investments_switch_boot(): void
+    {
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+        $this->assertSame(24, config('plaid-integration.investments_check_hours'), 'premise: the investment settings exist');
+
+        foreach ([true, false] as $value) {
+            config(['plaid-integration.investments_on_new_links' => $value]);
+            $provider->boot();
+            $this->assertSame($value, config('plaid-integration.investments_on_new_links'), 'the override reached the guard');
+        }
+
+        $this->addToAssertionCount(1);
+    }
+
+    #[Test]
+    public function the_shipped_investments_switch_is_on(): void
+    {
+        // The suite starts with the switch off, so the shipped default is read from the file itself.
+        $shipped = require dirname(__DIR__, 3).'/config/plaid-integration.php';
+
+        $this->assertIsArray($shipped);
+        $this->assertArrayHasKey('investments_on_new_links', $shipped, 'the key ships in the package configuration');
+        $this->assertTrue($shipped['investments_on_new_links'], 'a PHP boolean, on from deployment');
+        $this->assertFalse(config('plaid-integration.investments_on_new_links'), 'premise: the suite baseline is off');
+    }
+
     #[Test]
     public function the_package_still_has_exactly_sixteen_routes_all_behind_auth(): void
     {

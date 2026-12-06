@@ -65,6 +65,54 @@
  *                       joined form passes 255 characters) and `omit` (list of
  *                       dotted paths left out of the body, for example
  *                       `item.billed_products`).
+ *   investment_holdings 200 with a Plaid-shaped /investments/holdings/get
+ *                       body: three investment accounts (acc-brokerage,
+ *                       acc-401k, acc-crypto). The brokerage holds a duplicate
+ *                       lot of one security, a cash position, a security with
+ *                       no name and no ticker and a holding whose security is
+ *                       absent from `securities`; the crypto account holds a
+ *                       holding in an unofficial currency. Every licensed and
+ *                       sensitive field is present. Options: `count`
+ *                       (holdings per account, generated), `long_text`,
+ *                       `odd_numbers` (exact tokens `0`, `-12.5`, `1e-7`, the
+ *                       money carry `999999999999999999.9999995`, an
+ *                       11-decimal price, a 23-digit quantity, a boolean and
+ *                       an array), `bad_dates`, `only_accounts` (the accounts
+ *                       covered), `empty_for` (covered accounts with no
+ *                       holdings), `other_type_holdings` (holdings for
+ *                       acc-checking and for the closed brokerage account
+ *                       acc-closed), `long_currency` (a 40-character
+ *                       multibyte currency code).
+ *   investment_transactions
+ *                       200 with a Plaid-shaped /investments/transactions/get
+ *                       body that honours `start_date`, `end_date`,
+ *                       `options.count` and `options.offset` and reports
+ *                       `total_investment_transactions`. Entry n is dated
+ *                       `anchor` (default: the request's end_date) minus
+ *                       floor((n - 1) / ceil(total / 700)) days, newest first.
+ *                       Options: `total` (entries in the full history, 250),
+ *                       `anchor`, `seed` (shifts which security an entry
+ *                       names), `shift_after_page` (N: from the Nth
+ *                       transactions call on, one entry sits in front of the
+ *                       rest, moving every later offset and the total),
+ *                       `duplicate_across_pages` (true: the first entry of a
+ *                       page repeats the last of the page before, the first
+ *                       time that page is served; "always": every time),
+ *                       `not_ready_until` (N: the first N calls answer an
+ *                       ITEM_ERROR PRODUCT_NOT_READY body), `fail_on_page`
+ *                       ({page, error_type, error_code, status, times?}: a
+ *                       Plaid error body on that page), `sleep_per_page`
+ *                       (milliseconds), `long_text`, `odd_numbers`,
+ *                       `bad_dates`, `skipped_entries` (four entries counted
+ *                       in the total: an unknown account, acc-checking, an
+ *                       unreadable id, an unreadable date), `grow_between_calls`
+ *                       (N: from the second call on, N newer entries exist),
+ *                       `shrink_between_calls` (from the second call on, the
+ *                       newest entry is gone), `total_raw` (the literal JSON
+ *                       value of the total), `recent_only_until` (N: the first
+ *                       N calls see only the last 30 days and their total),
+ *                       `long_currency`.
+ *   Call counts for these modes live in PLAID_STANDIN_CONTROL . '.calls'.
  */
 
 $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
@@ -133,6 +181,17 @@ switch ($mode) {
     case 'liabilities':
         $status = 200;
         $response = liabilitiesBody($behaviour);
+        break;
+
+    case 'investment_holdings':
+        $status = 200;
+        $response = investmentHoldingsBody($behaviour);
+        break;
+
+    case 'investment_transactions':
+        $served = investmentTransactionsAnswer($behaviour, $path, $body, $echo);
+        $status = $served['status'];
+        $response = $served['response'];
         break;
 
     case 'item_get':
@@ -464,4 +523,334 @@ function unwrapRaw(mixed $value): mixed
     }
 
     return array_map('unwrapRaw', $value);
+}
+
+
+/** The `account` objects of the investment modes. */
+function investmentStandInAccounts(): array
+{
+    $account = static fn (string $id, string $name, string $type, ?string $subtype, ?string $iso, ?string $unofficial, float $current): array => [
+        'account_id' => $id,
+        'balances'   => ['available' => null, 'current' => $current, 'limit' => null, 'iso_currency_code' => $iso, 'unofficial_currency_code' => $unofficial],
+        'mask'       => '0000',
+        'name'       => $name,
+        'official_name' => null,
+        'type'       => $type,
+        'subtype'    => $subtype,
+    ];
+
+    return [
+        'acc-brokerage' => $account('acc-brokerage', 'Fixture Brokerage', 'investment', 'brokerage', 'USD', null, 25000.5),
+        'acc-401k'      => $account('acc-401k', 'Fixture 401k', 'investment', '401k', 'USD', null, 98000.0),
+        'acc-crypto'    => $account('acc-crypto', 'Fixture Crypto', 'investment', 'crypto exchange', null, 'BTC', 0.5),
+        'acc-checking'  => $account('acc-checking', 'Fixture Checking', 'depository', 'checking', 'USD', null, 110.0),
+        'acc-closed'    => $account('acc-closed', 'Fixture Closed Brokerage', 'investment', 'brokerage', 'USD', null, 0.0),
+    ];
+}
+
+/** One security object with every licensed and sensitive field present. */
+function investmentStandInSecurity(string $id, ?string $name, ?string $ticker, string $type, array $options, ?string $unofficial = null): array
+{
+    $long = ($options['long_text'] ?? false) === true;
+    $text = static fn (?string $seed): ?string => $seed !== null && $long ? mb_substr(str_repeat($seed.' é€漢 ', 200), 0, 600) : $seed;
+    $currency = ($options['long_currency'] ?? false) === true ? str_repeat('€漢', 20) : 'USD';
+
+    return [
+        'security_id'              => $id,
+        'name'                     => $text($name),
+        'ticker_symbol'            => $text($ticker),
+        'type'                     => $text($type),
+        'subtype'                  => 'SENTINEL-SECURITY-SUBTYPE',
+        'is_cash_equivalent'       => false,
+        'close_price'              => 777.123,
+        'close_price_as_of'        => '2026-12-04',
+        'update_datetime'          => '2026-12-04T21:00:00Z',
+        'iso_currency_code'        => $unofficial === null ? $currency : null,
+        'unofficial_currency_code' => $unofficial,
+        'isin'                     => 'SENTINEL-ISIN',
+        'cusip'                    => 'SENTINEL-CUSIP',
+        'sedol'                    => 'SENTINEL-SEDOL',
+        'institution_security_id'  => 'SENTINEL-INSTITUTION-SECURITY',
+        'institution_id'           => 'SENTINEL-INSTITUTION-ID',
+        'proxy_security_id'        => 'SENTINEL-PROXY-SECURITY',
+        'figi'                     => 'SENTINEL-FIGI',
+        'cfi_code'                 => 'SENTINEL-CFI',
+        'market_identifier_code'   => 'SENTINEL-MIC',
+        'sector'                   => 'SENTINEL-SECTOR',
+        'industry'                 => 'SENTINEL-INDUSTRY',
+        'option_contract'          => ['contract_type' => 'call', 'strike_price' => 100],
+        'fixed_income'             => ['face_value' => 1000],
+    ];
+}
+
+/** One holding with every licensed and sensitive field present. */
+function investmentStandInHolding(string $account, ?string $security, float $quantity, float $price, array $options, ?string $unofficial = null): array
+{
+    $currency = ($options['long_currency'] ?? false) === true ? str_repeat('€漢', 20) : 'USD';
+
+    return [
+        'account_id'                 => $account,
+        'security_id'                => $security,
+        'quantity'                   => $quantity,
+        'institution_price'          => $price,
+        'institution_price_as_of'    => '2026-12-04',
+        'institution_price_datetime' => '2026-12-04T21:00:00Z',
+        'institution_value'          => round($quantity * $price, 4),
+        'cost_basis'                 => round($quantity * $price * 0.8, 4),
+        'iso_currency_code'          => $unofficial === null ? $currency : null,
+        'unofficial_currency_code'   => $unofficial,
+        'vested_quantity'            => 99.5,
+        'vested_value'               => 99999.5,
+        'tax_lots'                   => [['quantity' => 1, 'sentinel' => 'SENTINEL-TAX-LOT']],
+    ];
+}
+
+/** Swap each {"__raw": token} wrapper for its exact JSON token and encode. */
+function investmentStandInEncode(array $body): string
+{
+    $tokens = [];
+    $walk = static function (mixed $value) use (&$walk, &$tokens): mixed {
+        if (!is_array($value)) {
+            return $value;
+        }
+        if (count($value) === 1 && array_key_exists('__raw', $value)) {
+            $placeholder = '__RAW_'.count($tokens).'__';
+            $tokens['"'.$placeholder.'"'] = (string) $value['__raw'];
+
+            return $placeholder;
+        }
+
+        return array_map($walk, $value);
+    };
+
+    return strtr((string) json_encode($walk($body), JSON_UNESCAPED_UNICODE), $tokens);
+}
+
+/** The /investments/holdings/get body for the investment_holdings mode, as JSON text. */
+function investmentHoldingsBody(array $options): string
+{
+    $accounts = investmentStandInAccounts();
+    $odd = ($options['odd_numbers'] ?? false) === true;
+    $badDates = ($options['bad_dates'] ?? false) === true;
+    $count = isset($options['count']) ? (int) $options['count'] : null;
+    $covered = (array) ($options['only_accounts'] ?? ['acc-brokerage', 'acc-401k', 'acc-crypto']);
+    $empty = (array) ($options['empty_for'] ?? []);
+
+    $securities = [
+        'sec-fund'   => investmentStandInSecurity('sec-fund', 'Fixture Index Fund', 'FIXF', 'etf', $options),
+        'sec-cash'   => investmentStandInSecurity('sec-cash', 'U S Dollar', 'CUR:USD', 'cash', $options),
+        'sec-btc'    => investmentStandInSecurity('sec-btc', 'Bitcoin', 'BTC', 'cryptocurrency', $options, 'BTC'),
+        'sec-noname' => investmentStandInSecurity('sec-noname', null, null, 'other', $options),
+    ];
+
+    $holdings = [];
+    if ($count === null) {
+        $holdings[] = investmentStandInHolding('acc-brokerage', 'sec-fund', 10.0, 100.0, $options);
+        $holdings[] = investmentStandInHolding('acc-brokerage', 'sec-fund', 2.5, 101.0, $options);
+        $holdings[] = investmentStandInHolding('acc-brokerage', 'sec-cash', 500.0, 1.0, $options);
+        $holdings[] = investmentStandInHolding('acc-brokerage', 'sec-noname', 1.0, 5.0, $options);
+        $holdings[] = investmentStandInHolding('acc-brokerage', 'sec-absent', 3.0, 7.0, $options);
+        $holdings[] = investmentStandInHolding('acc-401k', 'sec-fund', 40.0, 100.0, $options);
+        $holdings[] = investmentStandInHolding('acc-crypto', 'sec-btc', 0.5, 90000.0, $options, 'BTC');
+    } else {
+        foreach (['acc-brokerage', 'acc-401k', 'acc-crypto'] as $account) {
+            for ($i = 0; $i < $count; $i++) {
+                $id = 'sec-gen-'.($i % 50);
+                $securities[$id] ??= investmentStandInSecurity($id, 'Generated '.($i % 50), 'GEN'.($i % 50), 'equity', $options);
+                $holdings[] = investmentStandInHolding($account, $id, 1.0 + $i, 10.0, $options);
+            }
+        }
+    }
+
+    if (($options['other_type_holdings'] ?? false) === true) {
+        $holdings[] = investmentStandInHolding('acc-checking', 'sec-fund', 1.0, 100.0, $options);
+        $holdings[] = investmentStandInHolding('acc-closed', 'sec-fund', 1.0, 100.0, $options);
+        $covered[] = 'acc-checking';
+        $covered[] = 'acc-closed';
+    }
+
+    $holdings = array_values(array_filter($holdings, static fn (array $h): bool => in_array($h['account_id'], $covered, true) && !in_array($h['account_id'], $empty, true)));
+
+    if ($odd) {
+        $first = array_keys(array_filter($holdings, static fn (array $h): bool => $h['account_id'] === 'acc-brokerage'));
+        $odds = [
+            ['quantity' => ['__raw' => '0'], 'institution_price' => ['__raw' => '0.12345678901'], 'institution_value' => ['__raw' => '-12.5']],
+            ['quantity' => ['__raw' => '12345678901234567890123'], 'institution_price' => ['__raw' => '1e-7'], 'institution_value' => ['__raw' => '999999999999999999.9999995']],
+            ['quantity' => [1, 2], 'institution_price' => true, 'cost_basis' => true],
+        ];
+        foreach ($odds as $n => $replacement) {
+            if (isset($first[$n])) {
+                $holdings[$first[$n]] = array_replace($holdings[$first[$n]], $replacement);
+            }
+        }
+    }
+    if ($badDates) {
+        $first = array_keys(array_filter($holdings, static fn (array $h): bool => $h['account_id'] === 'acc-brokerage'));
+        foreach (['2026-02-30', '1899-12-31', '2200-01-01', 'soon'] as $n => $date) {
+            if (isset($first[$n])) {
+                $holdings[$first[$n]]['institution_price_as_of'] = $date;
+            }
+        }
+    }
+
+    $answer = [
+        'accounts'                     => array_values(array_intersect_key($accounts, array_flip($covered))),
+        'holdings'                     => $holdings,
+        'securities'                   => array_values($securities),
+        'item'                         => ['item_id' => 'item-standin-0001', 'institution_id' => 'ins_fixture_1', 'available_products' => [], 'billed_products' => ['transactions', 'investments'], 'consent_expiration_time' => null, 'error' => null, 'update_type' => 'background', 'webhook' => ''],
+        'is_investments_fallback_item' => false,
+        'request_id'                   => 'req-standin-holdings-get',
+    ];
+
+    return investmentStandInEncode($answer);
+}
+
+/** Count one call and return its number (1-based), under a lock. */
+function investmentStandInCount(string $key): int
+{
+    $file = (string) getenv('PLAID_STANDIN_CONTROL').'.calls';
+    $handle = fopen($file, 'c+');
+    if ($handle === false) {
+        return 1;
+    }
+    flock($handle, LOCK_EX);
+    $counts = json_decode((string) stream_get_contents($handle), true);
+    $counts = is_array($counts) ? $counts : [];
+    $counts[$key] = ((int) ($counts[$key] ?? 0)) + 1;
+    ftruncate($handle, 0);
+    rewind($handle);
+    fwrite($handle, json_encode($counts));
+    fflush($handle);
+    flock($handle, LOCK_UN);
+    fclose($handle);
+
+    return $counts[$key];
+}
+
+/** @return array{status: int, response: string} */
+function investmentTransactionsAnswer(array $options, string $path, array $body, string $echo): array
+{
+    $call = investmentStandInCount('calls:'.$path);
+    $count = max(1, (int) ($body['options']['count'] ?? 100));
+    $offset = max(0, (int) ($body['options']['offset'] ?? 0));
+    $page = intdiv($offset, $count) + 1;
+    $endDate = (string) ($body['end_date'] ?? date('Y-m-d'));
+    $startDate = (string) ($body['start_date'] ?? '1900-01-01');
+    $error = static function (string $type, string $code, int $status) use ($echo): array {
+        return ['status' => $status, 'response' => (string) json_encode(plaidError($type, $code, null, $echo, $status))];
+    };
+
+    if ($call <= (int) ($options['not_ready_until'] ?? 0)) {
+        return $error('ITEM_ERROR', 'PRODUCT_NOT_READY', 400);
+    }
+    $fail = $options['fail_on_page'] ?? null;
+    if (is_array($fail) && (int) ($fail['page'] ?? 0) === $page
+        && (!isset($fail['times']) || investmentStandInCount('fail:'.$path.':'.$page) <= (int) $fail['times'])) {
+        return $error((string) ($fail['error_type'] ?? 'ITEM_ERROR'), (string) ($fail['error_code'] ?? 'ITEM_LOGIN_REQUIRED'), (int) ($fail['status'] ?? 400));
+    }
+    if (isset($options['sleep_per_page'])) {
+        usleep(((int) $options['sleep_per_page']) * 1000);
+    }
+
+    $long = ($options['long_text'] ?? false) === true;
+    $odd = ($options['odd_numbers'] ?? false) === true;
+    $badDates = ($options['bad_dates'] ?? false) === true;
+    $currency = ($options['long_currency'] ?? false) === true ? str_repeat('€漢', 20) : 'USD';
+    $total = max(0, (int) ($options['total'] ?? 250));
+    $seed = (int) ($options['seed'] ?? 1);
+    $anchor = (string) ($options['anchor'] ?? $endDate);
+    $perDay = max(1, (int) ceil($total / 700));
+
+    $entry = static function (string $id, string $account, ?string $security, string $date) use ($long, $currency): array {
+        $name = $long ? mb_substr(str_repeat('BUY Fixture '.' é€漢 ', 200), 0, 600) : 'BUY Fixture Index Fund';
+
+        return [
+            'investment_transaction_id' => $id,
+            'account_id'                => $account,
+            'security_id'               => $security,
+            'date'                      => $date,
+            'transaction_datetime'      => $date.'T15:30:00Z',
+            'name'                      => $name,
+            'quantity'                  => 2.5,
+            'amount'                    => 252.5,
+            'price'                     => 101.0,
+            'fees'                      => 0.0,
+            'type'                      => $long ? mb_substr(str_repeat('buy é€漢', 20), 0, 40) : 'buy',
+            'subtype'                   => $long ? mb_substr(str_repeat('buy é€漢', 20), 0, 100) : 'buy',
+            'iso_currency_code'         => $currency,
+            'unofficial_currency_code'  => null,
+            'cancel_transaction_id'     => 'SENTINEL-CANCEL-TRANSACTION',
+        ];
+    };
+    $dateOf = static fn (int $n): string => date('Y-m-d', strtotime($anchor.' -'.intdiv($n - 1, $perDay).' days'));
+
+    $entries = [];
+    for ($n = 1; $n <= $total; $n++) {
+        $entries[] = $entry('itx-'.$n, $n % 2 === 0 ? 'acc-brokerage' : 'acc-401k', 'sec-gen-'.(($n + $seed) % 5), $dateOf($n));
+    }
+    if ($odd && isset($entries[0], $entries[1], $entries[2])) {
+        $entries[0] = array_replace($entries[0], ['quantity' => ['__raw' => '0'], 'price' => ['__raw' => '0.12345678901'], 'amount' => ['__raw' => '-12.5'], 'fees' => ['__raw' => '1e-7']]);
+        $entries[1] = array_replace($entries[1], ['quantity' => ['__raw' => '12345678901234567890123'], 'price' => ['__raw' => '1e-7'], 'amount' => ['__raw' => '999999999999999999.9999995']]);
+        $entries[2] = array_replace($entries[2], ['quantity' => [1, 2], 'price' => true, 'fees' => true]);
+    }
+    if ($badDates) {
+        foreach (['2026-02-30', '1899-12-31', '2200-01-01', 'soon'] as $n => $date) {
+            if (isset($entries[$n])) {
+                $entries[$n]['date'] = $date;
+            }
+        }
+    }
+    if (($options['skipped_entries'] ?? false) === true) {
+        array_unshift(
+            $entries,
+            $entry('itx-unknown-account', 'acc-unknown', 'sec-gen-1', $endDate),
+            $entry('itx-checking', 'acc-checking', 'sec-gen-1', $endDate),
+            $entry('itx bad id!', 'acc-brokerage', 'sec-gen-1', $endDate),
+            $entry('itx-bad-date', 'acc-brokerage', 'sec-gen-1', 'soon'),
+        );
+    }
+    if ($call >= 2 && isset($options['grow_between_calls'])) {
+        $grown = [];
+        for ($i = (int) $options['grow_between_calls']; $i >= 1; $i--) {
+            $grown[] = $entry('itx-grown-'.$i, 'acc-brokerage', 'sec-gen-1', $endDate);
+        }
+        array_unshift($entries, ...$grown);
+    }
+    if ($call >= 2 && ($options['shrink_between_calls'] ?? false) === true) {
+        array_shift($entries);
+    }
+    if (isset($options['shift_after_page']) && $call >= (int) $options['shift_after_page']) {
+        array_unshift($entries, $entry('itx-shifted-in', 'acc-brokerage', 'sec-gen-1', $endDate));
+    }
+
+    // The window: an unreadable date is always inside it (the answer must still count it).
+    $recentOnly = $call <= (int) ($options['recent_only_until'] ?? 0);
+    $from = $recentOnly ? max($startDate, date('Y-m-d', strtotime($endDate.' -30 days'))) : $startDate;
+    $entries = array_values(array_filter($entries, static fn (array $e): bool => !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $e['date'])
+        || ((string) $e['date'] >= $from && (string) $e['date'] <= $endDate)));
+
+    $matching = count($entries);
+    $pageRows = array_slice($entries, $offset, $count);
+    if (isset($options['duplicate_across_pages']) && $offset > 0 && $pageRows !== [] && isset($entries[$offset - 1])) {
+        $always = $options['duplicate_across_pages'] === 'always';
+        if ($always || investmentStandInCount('dup:'.$path.':'.$offset) === 1) {
+            $pageRows[0] = $entries[$offset - 1];
+        }
+    }
+
+    $accounts = investmentStandInAccounts();
+    $securities = [];
+    for ($i = 0; $i < 5; $i++) {
+        $securities[] = investmentStandInSecurity('sec-gen-'.$i, 'Generated '.$i, 'GEN'.$i, 'equity', $options);
+    }
+    $answer = [
+        'investment_transactions'       => $pageRows,
+        'total_investment_transactions' => array_key_exists('total_raw', $options) ? ['__raw' => json_encode($options['total_raw'])] : $matching,
+        'accounts'                      => [$accounts['acc-brokerage'], $accounts['acc-401k']],
+        'securities'                    => $securities,
+        'item'                          => ['item_id' => 'item-standin-0001', 'institution_id' => 'ins_fixture_1', 'available_products' => [], 'billed_products' => ['transactions', 'investments'], 'consent_expiration_time' => null, 'error' => null, 'update_type' => 'background', 'webhook' => ''],
+        'request_id'                    => 'req-standin-transactions-get',
+    ];
+
+    return ['status' => 200, 'response' => investmentStandInEncode($answer)];
 }

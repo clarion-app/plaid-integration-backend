@@ -678,6 +678,161 @@ final class PlaidResponses
         ];
     }
 
+    /**
+     * One security as /investments/holdings/get lists it. Every field Plaid
+     * sends is present, the licensed and the never-kept ones with a sentinel
+     * value, so a test can prove none of them is stored or served.
+     */
+    public static function investmentSecurity(string $securityId, array $overrides = []): array
+    {
+        return array_replace([
+            'security_id'             => $securityId,
+            'name'                    => 'Fixture Index Fund',
+            'ticker_symbol'           => 'FIXF',
+            'type'                    => 'etf',
+            'subtype'                 => 'SENTINEL-SECURITY-SUBTYPE',
+            'is_cash_equivalent'      => false,
+            'close_price'             => 777.123,
+            'close_price_as_of'       => '2026-12-04',
+            'update_datetime'         => '2026-12-04T21:00:00Z',
+            'iso_currency_code'       => 'USD',
+            'unofficial_currency_code' => null,
+            'isin'                    => 'SENTINEL-ISIN',
+            'cusip'                   => 'SENTINEL-CUSIP',
+            'sedol'                   => 'SENTINEL-SEDOL',
+            'institution_security_id' => 'SENTINEL-INSTITUTION-SECURITY',
+            'institution_id'          => 'SENTINEL-INSTITUTION-ID',
+            'proxy_security_id'       => 'SENTINEL-PROXY-SECURITY',
+            'figi'                    => 'SENTINEL-FIGI',
+            'cfi_code'                => 'SENTINEL-CFI',
+            'market_identifier_code'  => 'SENTINEL-MIC',
+            'sector'                  => 'SENTINEL-SECTOR',
+            'industry'                => 'SENTINEL-INDUSTRY',
+            'option_contract'         => ['contract_type' => 'call', 'expiration_date' => '2027-01-15', 'strike_price' => 100, 'underlying_security_ticker' => 'SENTINEL-UNDERLYING'],
+            'fixed_income'            => ['yield_rate' => ['percentage' => 4.5, 'type' => 'coupon'], 'maturity_date' => '2030-01-01', 'face_value' => 1000],
+        ], $overrides);
+    }
+
+    /**
+     * One holding as /investments/holdings/get lists it (a holding has no id
+     * of its own). A null $securityId sends `security_id: null`.
+     */
+    public static function investmentHolding(string $accountId, ?string $securityId, array $overrides = []): array
+    {
+        return array_replace([
+            'account_id'                 => $accountId,
+            'security_id'                => $securityId,
+            'quantity'                   => 12.5,
+            'institution_price'          => 101.25,
+            'institution_price_as_of'    => '2026-12-04',
+            'institution_price_datetime' => '2026-12-04T21:00:00Z',
+            'institution_value'          => 1265.625,
+            'cost_basis'                 => 1000.0,
+            'iso_currency_code'          => 'USD',
+            'unofficial_currency_code'   => null,
+            'vested_quantity'            => 99.5,
+            'vested_value'               => 99999.5,
+            'tax_lots'                   => [['quantity' => 1, 'cost_basis' => 1, 'acquisition_date' => '2020-01-01', 'sentinel' => 'SENTINEL-TAX-LOT']],
+        ], $overrides);
+    }
+
+    /**
+     * /investments/holdings/get.
+     *
+     * @param list<array> $accounts   account() results
+     * @param list<array> $holdings   investmentHolding() results
+     * @param list<array> $securities investmentSecurity() results
+     */
+    public static function investmentHoldings(array $accounts, array $holdings, array $securities): array
+    {
+        return self::ok([
+            'accounts'                    => $accounts,
+            'holdings'                    => $holdings,
+            'securities'                  => $securities,
+            'item'                        => self::investmentItem(),
+            'is_investments_fallback_item' => false,
+            'request_id'                  => 'req-investments-holdings-1',
+        ]);
+    }
+
+    /** One investment transaction as /investments/transactions/get lists it. */
+    public static function investmentTransaction(string $id, string $accountId, ?string $securityId, string $date, array $overrides = []): array
+    {
+        return array_replace([
+            'investment_transaction_id' => $id,
+            'account_id'                => $accountId,
+            'security_id'               => $securityId,
+            'date'                      => $date,
+            'transaction_datetime'      => $date.'T15:30:00Z',
+            'name'                      => 'BUY Fixture Index Fund',
+            'quantity'                  => 2.5,
+            'amount'                    => 252.5,
+            'price'                     => 101.0,
+            'fees'                      => 0.0,
+            'type'                      => 'buy',
+            'subtype'                   => 'buy',
+            'iso_currency_code'         => 'USD',
+            'unofficial_currency_code'  => null,
+            'cancel_transaction_id'     => 'SENTINEL-CANCEL-TRANSACTION',
+        ], $overrides);
+    }
+
+    /**
+     * /investments/transactions/get.
+     *
+     * @param list<array> $rows       investmentTransaction() results (this page)
+     * @param int         $total      total_investment_transactions
+     * @param list<array> $accounts   account() results
+     * @param list<array> $securities investmentSecurity() results
+     */
+    public static function investmentTransactions(array $rows, int $total, array $accounts, array $securities): array
+    {
+        return self::ok([
+            'investment_transactions'        => $rows,
+            'total_investment_transactions' => $total,
+            'accounts'                       => $accounts,
+            'securities'                     => $securities,
+            'item'                           => self::investmentItem(),
+            'request_id'                     => 'req-investments-transactions-1',
+        ]);
+    }
+
+    /**
+     * /accounts/get for a link with a brokerage account, a retirement
+     * account, a crypto account, a checking account and a credit card (Plaid
+     * account ids acc-brokerage, acc-401k, acc-crypto, acc-checking, acc-card).
+     */
+    public static function investmentAccounts(): array
+    {
+        return self::accountsGet(self::investmentAccountList());
+    }
+
+    /** @return list<array> the five account() results behind investmentAccounts() */
+    public static function investmentAccountList(): array
+    {
+        return [
+            self::account('acc-brokerage', name: 'Fixture Brokerage', mask: '8801', type: 'investment', subtype: 'brokerage', current: 25000.5, available: null),
+            self::account('acc-401k', name: 'Fixture 401k', mask: '8802', type: 'investment', subtype: '401k', current: 98000.0, available: null),
+            self::account('acc-crypto', name: 'Fixture Crypto', mask: '8803', type: 'investment', subtype: 'crypto exchange', current: 0.5, available: null, isoCurrencyCode: null, unofficialCurrencyCode: 'BTC'),
+            self::account('acc-checking', name: 'Fixture Checking', mask: '7777'),
+            self::account('acc-card', name: 'Fixture Card', mask: '4444', type: 'credit', subtype: 'credit card', current: 100.0, available: 900.0, limit: '1000'),
+        ];
+    }
+
+    private static function investmentItem(): array
+    {
+        return [
+            'item_id'                 => 'item-fixture-0001',
+            'institution_id'          => 'ins_fixture_1',
+            'available_products'      => [],
+            'billed_products'         => ['transactions', 'investments'],
+            'consent_expiration_time' => null,
+            'error'                   => null,
+            'update_type'             => 'background',
+            'webhook'                 => '',
+        ];
+    }
+
     private static function ok(array $body): array
     {
         return ['status' => 200, 'body' => $body];

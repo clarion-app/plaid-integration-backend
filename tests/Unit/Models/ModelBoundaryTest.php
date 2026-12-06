@@ -16,6 +16,11 @@ use ClarionApp\PlaidIntegration\Models\PlaidLogoImage;
 use ClarionApp\PlaidIntegration\Models\PlaidMerchantLogo;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitutionPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidConsentStep;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentCheck;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentReceipt;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentTransaction;
+use ClarionApp\PlaidIntegration\Models\PlaidSecurity;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
@@ -1373,6 +1378,338 @@ class ModelBoundaryTest extends TestCase
             $published[$data['institution_id']] = $data['supports_liabilities'];
         }
         $this->assertSame(['ins_flag_0' => true, 'ins_flag_1' => false, 'ins_flag_2' => null], $published);
+    }
+
+    // ---- Investments ----
+
+    private const SECURITY_FILLABLE = [
+        'user_id', 'plaid_security_id', 'name', 'ticker_symbol', 'type', 'currency_code', 'currency_is_official', 'described_at',
+    ];
+
+    private const INVESTMENT_ACCOUNT_FILLABLE = [
+        'user_id', 'plaid_item_id', 'plaid_account_id', 'holdings', 'holdings_count', 'holdings_truncated',
+    ];
+
+    private const RECEIPT_FILLABLE = [
+        'user_id', 'plaid_item_id', 'plaid_account_id', 'holdings_received_at', 'transactions_received_at',
+    ];
+
+    private const INVESTMENT_TRANSACTION_FILLABLE = [
+        'user_id', 'plaid_item_id', 'plaid_account_id', 'plaid_investment_transaction_id', 'security_id', 'date', 'type', 'subtype',
+        'name', 'quantity', 'price', 'amount', 'fees', 'currency_code', 'currency_is_official',
+    ];
+
+    /** @return array<string, array{0: class-string, 1: string, 2: bool}> model, stream, cuts text */
+    public static function bridgedInvestmentModels(): array
+    {
+        return [
+            'security'    => [PlaidSecurity::class, 'plaid_securities', true],
+            'account'     => [PlaidInvestmentAccount::class, 'plaid_investment_accounts', true],
+            'receipt'     => [PlaidInvestmentReceipt::class, 'plaid_investment_receipts', false],
+            'transaction' => [PlaidInvestmentTransaction::class, 'plaid_investment_transactions', true],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('bridgedInvestmentModels')]
+    #[Test]
+    public function an_investment_model_is_bridged_uuid_keyed_soft_deleted_timestamped_and_names_its_stream(string $class, string $stream, bool $cutsText): void
+    {
+        $uses = class_uses_recursive($class);
+        foreach ([EloquentMultiChainBridge::class, SoftDeletes::class, HasUuids::class] as $trait) {
+            $this->assertContains($trait, $uses, $class.' uses '.$trait);
+        }
+        if ($cutsText) {
+            $this->assertContains(CutsPlaidText::class, $uses, $class.' cuts its text');
+        } else {
+            $this->assertNotContains(CutsPlaidText::class, $uses, $class.' holds no Plaid text');
+        }
+
+        $model = new $class();
+        $this->assertSame($stream, $this->streamOf($model), 'the bridge stream');
+        $this->assertSame($stream, $model->getTable());
+        $this->assertSame('string', $model->getKeyType());
+        $this->assertFalse($model->getIncrementing());
+        $this->assertTrue($model->usesTimestamps());
+        $this->assertSame([], (new \ReflectionProperty($model, 'with'))->getValue($model), 'no $with: a relation never rides along into toArray()');
+        $this->assertSame([], (new \ReflectionProperty($model, 'appends'))->getValue($model), 'no $appends');
+    }
+
+    #[Test]
+    public function the_investment_models_fill_exactly_their_columns(): void
+    {
+        foreach ([
+            PlaidSecurity::class               => self::SECURITY_FILLABLE,
+            PlaidInvestmentAccount::class      => self::INVESTMENT_ACCOUNT_FILLABLE,
+            PlaidInvestmentReceipt::class      => self::RECEIPT_FILLABLE,
+            PlaidInvestmentTransaction::class  => self::INVESTMENT_TRANSACTION_FILLABLE,
+        ] as $class => $expected) {
+            $fillable = (new $class())->getFillable();
+            sort($expected);
+            sort($fillable);
+            $this->assertSame($expected, $fillable, $class);
+            foreach (['id', 'created_at', 'updated_at', 'deleted_at'] as $never) {
+                $this->assertNotContains($never, $fillable, "{$class}: {$never} is never mass-assigned");
+            }
+        }
+    }
+
+    #[Test]
+    public function the_investment_account_has_no_time_column_and_the_receipt_casts_both_times(): void
+    {
+        $this->assertNotContains('holdings_received_at', (new PlaidInvestmentAccount())->getFillable(), 'a time on the holdings row would republish the whole set at every check');
+        $this->assertNotContains('transactions_received_at', (new PlaidInvestmentAccount())->getFillable());
+
+        $receipt = new PlaidInvestmentReceipt();
+        $casts = $receipt->getCasts();
+        $this->assertSame('datetime', $casts['holdings_received_at'] ?? null);
+        $this->assertSame('datetime', $casts['transactions_received_at'] ?? null);
+
+        $receipt->setRawAttributes(['holdings_received_at' => '2026-12-10 09:00:00', 'transactions_received_at' => null], true);
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $receipt->holdings_received_at);
+        $this->assertNull($receipt->transactions_received_at, 'never received');
+    }
+
+    #[Test]
+    public function the_holdings_string_is_never_cast_and_the_bridge_publishes_it_as_it_is(): void
+    {
+        $account = new PlaidInvestmentAccount();
+        $this->assertArrayNotHasKey('holdings', $account->getCasts(), 'no cast on holdings: the bridge must publish the string');
+        $this->assertSame('boolean', $account->getCasts()['holdings_truncated'] ?? null);
+
+        $json = '[{"security_id":"11111111-1111-5111-8111-111111111111","quantity":"10.0000000000","price":"100.0000000000","price_as_of":"2026-12-04","value":"1000.000000","cost_basis":null,"currency_code":"USD","currency_is_official":true}]';
+        $account->setRawAttributes(['holdings' => $json, 'holdings_count' => '1', 'holdings_truncated' => 0], true);
+
+        $this->assertSame($json, $account->holdings);
+        $this->assertSame($json, $account->toArray()['holdings'], 'a peer binds each key as a column value');
+        $this->assertSame(1, $account->holdings_count);
+        $this->assertFalse($account->holdings_truncated);
+        $this->assertSame(2000, PlaidInvestmentAccount::MAX_HOLDINGS);
+        $this->assertSame(524288, PlaidInvestmentAccount::MAX_HOLDINGS_BYTES);
+    }
+
+    #[Test]
+    public function the_holdings_list_is_total_and_never_throws(): void
+    {
+        $account = new PlaidInvestmentAccount();
+        $entry = '{"security_id":"11111111-1111-5111-8111-111111111111","quantity":"10.0000000000","price":"100.0000000000","price_as_of":"2026-12-04","value":"1000.000000","cost_basis":null,"currency_code":"USD","currency_is_official":true}';
+
+        $account->setRawAttributes(['holdings' => '['.$entry.']'], true);
+        $list = $account->holdingList();
+        $this->assertCount(1, $list);
+        $this->assertSame('10.0000000000', $list[0]['quantity']);
+        $this->assertNull($list[0]['cost_basis']);
+        $this->assertSame('USD', $list[0]['currency_code']);
+        $this->assertTrue($list[0]['currency_is_official']);
+
+        foreach (['not json', '{"security_id":"x"}', '"text"', '7', 'null', '', '[1,"x",null]'] as $raw) {
+            $account->setRawAttributes(['holdings' => $raw], true);
+            $this->assertSame([], $account->holdingList(), 'malformed: '.var_export($raw, true));
+        }
+
+        $account->setRawAttributes(['holdings' => '[1,'.$entry.',"x"]'], true);
+        $this->assertCount(1, $account->holdingList(), 'a non-object entry is skipped');
+
+        $account->setRawAttributes(['holdings' => '[{"security_id":null,"quantity":12.5,"price":[1],"price_as_of":"soon","value":true,"cost_basis":"7","currency_code":null,"currency_is_official":false}]'], true);
+        $revalidated = $account->holdingList()[0];
+        $this->assertNull($revalidated['security_id']);
+        $this->assertNull($revalidated['quantity'], 'a float is not a decimal string');
+        $this->assertNull($revalidated['price'], 'an array is not a decimal string');
+        $this->assertNull($revalidated['value'], 'a boolean is not a decimal string');
+        $this->assertNull($revalidated['price_as_of'], 'an unreadable date is none');
+        $this->assertSame('7', $revalidated['cost_basis'], 'a decimal string is kept');
+
+        $account->setRawAttributes(['holdings' => null], true);
+        $this->assertSame([], $account->holdingList());
+    }
+
+    #[Test]
+    public function an_investment_transaction_casts_decimals_at_their_scale_and_leaves_the_date_a_plain_string(): void
+    {
+        $transaction = new PlaidInvestmentTransaction();
+        $casts = $transaction->getCasts();
+
+        foreach (['quantity', 'price'] as $column) {
+            $this->assertSame(PlainDecimalCast::class.':10', $casts[$column] ?? null, $column);
+        }
+        foreach (['amount', 'fees'] as $column) {
+            $this->assertSame(PlainDecimalCast::class.':6', $casts[$column] ?? null, $column);
+        }
+        $this->assertSame('boolean', $casts['currency_is_official'] ?? null);
+        $this->assertArrayNotHasKey('date', $casts, 'a plain Y-m-d string, as a bank transaction\'s date');
+
+        $transaction->setRawAttributes(['quantity' => '0.0000000092', 'price' => '101', 'amount' => '-252.5', 'fees' => '0', 'date' => '2026-12-01', 'currency_is_official' => 1], true);
+        $this->assertSame('0.0000000092', $transaction->quantity);
+        $this->assertSame('101.0000000000', $transaction->price);
+        $this->assertSame('-252.500000', $transaction->amount);
+        $this->assertSame('0.000000', $transaction->fees);
+        $this->assertSame('2026-12-01', $transaction->date);
+        $this->assertSame('2026-12-01', $transaction->toArray()['date']);
+        $this->assertTrue($transaction->currency_is_official);
+    }
+
+    #[Test]
+    public function a_security_casts_its_flag_and_time_and_the_investment_models_cut_every_string_at_its_length(): void
+    {
+        $casts = (new PlaidSecurity())->getCasts();
+        $this->assertSame('boolean', $casts['currency_is_official'] ?? null);
+        $this->assertSame('datetime', $casts['described_at'] ?? null);
+
+        $this->assertSame(['name' => 255, 'ticker_symbol' => 32, 'type' => 32, 'currency_code' => 16], $this->textBoundsOf(PlaidSecurity::class));
+        $this->assertSame(['type' => 16, 'subtype' => 48, 'name' => 255, 'currency_code' => 16], $this->textBoundsOf(PlaidInvestmentTransaction::class));
+        $this->assertSame([], $this->textBoundsOf(PlaidInvestmentAccount::class), 'the holdings string is bounded by the writer, not cut');
+
+        foreach ([PlaidSecurity::class, PlaidInvestmentTransaction::class] as $class) {
+            $model = new $class();
+            foreach ($this->textBoundsOf($class) as $column => $length) {
+                $model->{$column} = str_repeat('é', $length + 40);
+                $this->assertSame($length, mb_strlen((string) $model->{$column}), "{$class} {$column} is cut to {$length}");
+            }
+        }
+    }
+
+    #[Test]
+    public function the_investment_check_is_uuid_keyed_unbridged_never_soft_deleted_and_hides_its_fence(): void
+    {
+        $uses = class_uses_recursive(PlaidInvestmentCheck::class);
+
+        $this->assertContains(HasUuids::class, $uses);
+        $this->assertContains(CutsPlaidText::class, $uses);
+        $this->assertNotContains(SoftDeletes::class, $uses, 'a soft-deleted row would keep its unique key and block every later claim');
+        $this->assertNotContains(EloquentMultiChainBridge::class, $uses, 'per-node bookkeeping is never bridged');
+        $this->assertSame('plaid_investment_checks', (new PlaidInvestmentCheck())->getTable());
+
+        $this->assertEqualsCanonicalizing(['attempt_id', 'last_error_code'], array_values(array_intersect((new PlaidInvestmentCheck())->getHidden(), ['attempt_id', 'last_error_code'])));
+        $check = (new PlaidInvestmentCheck())->forceFill(['attempt_id' => 'SENTINEL-ATTEMPT', 'last_error_code' => 'SENTINEL_CODE', 'outcome' => 'ok']);
+        $this->assertStringNotContainsString('SENTINEL', json_encode($check->toArray()));
+    }
+
+    #[Test]
+    public function saving_an_investment_check_publishes_nothing_on_the_bridge(): void
+    {
+        $user = $this->makeUser();
+        $bridge = $this->enableRecordingBridge();
+
+        (new PlaidInvestmentCheck())->forceFill([
+            'plaid_item_id' => (string) Str::uuid(), 'user_id' => $user->id, 'state' => 'requesting',
+            'attempt_id' => (string) Str::uuid(), 'requested_at' => now(), 'progress_at' => now(), 'recent_requests' => (string) now()->getTimestamp(),
+        ])->save();
+
+        $this->assertSame(1, PlaidInvestmentCheck::count(), 'premise: the check row was written');
+        $this->assertSame([], $bridge->streams(), 'a per-node row publishes nothing');
+    }
+
+    #[Test]
+    public function an_investment_check_cuts_its_text_and_casts_its_instants_dates_and_counters(): void
+    {
+        $this->assertSame(
+            ['state' => 16, 'outcome' => 24, 'holdings_outcome' => 16, 'transactions_outcome' => 16, 'failed_part' => 16, 'message' => 255, 'last_error_code' => 64],
+            $this->textBoundsOf(PlaidInvestmentCheck::class)
+        );
+        $check = new PlaidInvestmentCheck();
+        foreach ($this->textBoundsOf(PlaidInvestmentCheck::class) as $column => $length) {
+            $check->{$column} = str_repeat('x', $length + 40);
+            $this->assertSame($length, mb_strlen((string) $check->{$column}), "{$column} is cut to {$length}");
+        }
+
+        $check = new PlaidInvestmentCheck();
+        $check->setRawAttributes([
+            'requested_at' => '2026-12-10 10:00:00', 'progress_at' => '2026-12-10 10:00:05', 'completed_at' => '2026-12-10 10:00:09',
+            'gap_noted_at' => '2026-12-10 10:00:10', 'first_complete_at' => '2026-12-10 10:00:11', 'last_full_read_at' => '2026-12-10 10:00:12',
+            'history_settled_at' => '2026-12-10 10:00:13', 'window_full' => 1, 'next_offset' => '500', 'window_total' => '1234', 'seen_count' => '500', 'incomplete_reads' => '2',
+        ], true);
+        foreach (['requested_at', 'progress_at', 'completed_at', 'gap_noted_at', 'first_complete_at', 'last_full_read_at', 'history_settled_at'] as $column) {
+            $this->assertInstanceOf(\Carbon\CarbonInterface::class, $check->{$column}, $column);
+        }
+        $this->assertTrue($check->window_full);
+        $this->assertSame(500, $check->next_offset);
+        $this->assertSame(1234, $check->window_total);
+        $this->assertSame(500, $check->seen_count);
+        $this->assertSame(2, $check->incomplete_reads);
+        $this->assertSame('2026-12-10', $check->forceFill(['complete_through' => '2026-12-10'])->getAttributes()['complete_through']);
+    }
+
+    #[Test]
+    public function a_new_investment_check_starts_idle_with_nothing_read(): void
+    {
+        $check = new PlaidInvestmentCheck();
+
+        $this->assertSame('idle', $check->state);
+        $this->assertFalse($check->window_full);
+        $this->assertSame(0, $check->next_offset);
+        $this->assertSame(0, $check->seen_count);
+        $this->assertSame(0, $check->incomplete_reads);
+        $this->assertSame('', $check->recent_requests);
+    }
+
+    #[Test]
+    public function an_item_relates_to_its_investment_check_account_rows_and_receipts(): void
+    {
+        $item = new PlaidItem();
+
+        $check = $item->investmentCheck();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasOne::class, $check);
+        $this->assertInstanceOf(PlaidInvestmentCheck::class, $check->getRelated());
+        $this->assertSame('plaid_item_id', $check->getForeignKeyName());
+
+        $rows = $item->investmentAccountRows();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasMany::class, $rows);
+        $this->assertInstanceOf(PlaidInvestmentAccount::class, $rows->getRelated());
+        $this->assertSame('plaid_item_id', $rows->getForeignKeyName());
+
+        $receipts = $item->investmentReceipts();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasMany::class, $receipts);
+        $this->assertInstanceOf(PlaidInvestmentReceipt::class, $receipts->getRelated());
+        $this->assertSame('plaid_item_id', $receipts->getForeignKeyName());
+
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidItem::class), 'the item stays bridged');
+        $this->assertFalse(method_exists(PlaidItem::class, 'investments'), 'the resource key investments is a status, never a relation');
+    }
+
+    #[Test]
+    public function an_institution_carries_a_nullable_boolean_supports_investments_and_stays_bridged(): void
+    {
+        $institution = new PlaidInstitution();
+
+        $this->assertContains('supports_investments', $institution->getFillable());
+        $this->assertSame('boolean', $institution->getCasts()['supports_investments'] ?? null);
+        $this->assertArrayNotHasKey('supports_investments', $this->textBoundsOf(PlaidInstitution::class), 'never text');
+
+        $institution->setRawAttributes(['supports_investments' => 1], true);
+        $this->assertTrue($institution->supports_investments);
+        $institution->setRawAttributes(['supports_investments' => 0], true);
+        $this->assertFalse($institution->supports_investments);
+        $institution->setRawAttributes(['supports_investments' => null], true);
+        $this->assertNull($institution->supports_investments, 'null stays null (not known)');
+
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidInstitution::class));
+        $this->assertContains('supports_liabilities', $institution->getFillable(), 'the earlier flag is untouched');
+    }
+
+    #[Test]
+    public function an_institution_publishes_supports_investments_as_a_boolean_or_null_never_a_string(): void
+    {
+        $bridge = $this->enableRecordingBridge();
+        $userId = $this->makeUser()->id;
+
+        foreach ([true, false, null] as $i => $flag) {
+            (new PlaidInstitution())->forceFill([
+                'id'                   => (string) Str::uuid(),
+                'user_id'              => $userId,
+                'institution_id'       => 'ins_inv_flag_'.$i,
+                'name'                 => 'Flag Bank '.$i,
+                'supports_investments' => $flag,
+            ])->save();
+        }
+
+        $payloads = $bridge->payloadsFor('plaid_institutions');
+        $this->assertCount(3, $payloads);
+        $published = [];
+        foreach ($payloads as $payload) {
+            $data = $payload['tableData'];
+            $this->assertArrayHasKey('supports_investments', $data);
+            $published[$data['institution_id']] = $data['supports_investments'];
+        }
+        $this->assertSame(['ins_inv_flag_0' => true, 'ins_inv_flag_1' => false, 'ins_inv_flag_2' => null], $published);
     }
 
     private function streamOf(object $model): ?string
