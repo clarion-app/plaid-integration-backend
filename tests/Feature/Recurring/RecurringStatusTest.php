@@ -7,19 +7,22 @@ use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\ChecksRecurring;
 use Tests\Feature\Concerns\SeedsLogoRows;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\Support\PlaidStandInServer;
+use Tests\Support\RecurringCases;
 use Tests\TestCase;
 
 /**
  * What the screen says per link, and that the stored streams are served
  * whatever Plaid or the link is doing (spec 143 G20, FR-006/007, US1
- * scenarios 4 and 6), through GET /recurring. The `unavailable`, `not_ready`
- * and `failed` states are pinned in Phase 6 (T072); a failure is used here
- * only to give a link a sentence to keep.
+ * scenarios 4 and 6), through GET /recurring. The `unavailable`, `not_ready`,
+ * `failed` and `paused`-after-an-error states are pinned by the tests at the
+ * end (spec 143 T072), each answer produced by the real Guzzle client against
+ * the local Plaid stand-in.
  */
 class RecurringStatusTest extends TestCase
 {
@@ -318,5 +321,72 @@ class RecurringStatusTest extends TestCase
         ksort($reads);
 
         return $reads;
+    }
+
+    public static function everyFailureCase(): array
+    {
+        return RecurringCases::names();
+    }
+
+    /** A link of its own whose first streams request meets the case's answer. */
+    private function linkAnsweredWith(array $case, string $key = 'fail'): array
+    {
+        $plaid = $this->scriptPlaidRoutes();
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $itemId = $this->linkForRecurring($owner, $plaid, $key);
+
+        if ($case['behaviour'] === null) {
+            PlaidStandInServer::bindRefused($this->app);
+        } else {
+            $server = $this->startPlaidStandIn();
+            $server->scriptFor(self::STREAMS_PATH, $case['behaviour']);
+            $server->bind($this->app, (float) ($case['timeout'] ?? 1.0));
+        }
+        $this->runRecurringCheck();
+
+        return [$owner, $itemId];
+    }
+
+    #[DataProvider('everyFailureCase')]
+    #[Test]
+    public function a_first_request_that_fails_shows_its_state_reason_sentence_and_times(string $name): void
+    {
+        $case = RecurringCases::table()[$name];
+
+        [$owner, $itemId] = $this->linkAnsweredWith($case);
+
+        $link = $this->linksOf($owner)[$itemId] ?? $this->fail('the link is listed');
+        $expectedNextCheck = $case['kind'] === 'unavailable' ? Carbon::now()->addSeconds(86401)->toIso8601ZuluString() : null;
+        $this->assertSame([
+            'item_id'          => $itemId,
+            'institution_name' => 'Fixture Bank fail',
+            'state'            => $case['state'],
+            'reason'           => $case['reason'],
+            'message'          => $case['message'],
+            'received_at'      => null,
+            'next_check_at'    => $expectedNextCheck,
+        ], $link, "the link says what {$name} means, with nothing of Plaid's text");
+        $this->assertSame([], $this->recurringList($owner)->json('data'), 'no stream was ever stored');
+        $this->assertLessThanOrEqual(255, mb_strlen((string) $link['message']));
+    }
+
+    #[Test]
+    public function a_link_error_while_the_link_is_usable_again_shows_the_links_own_sentence(): void
+    {
+        $case = RecurringCases::table()['link ITEM_LOGIN_REQUIRED'];
+        [$owner, $itemId] = $this->linkAnsweredWith($case, 'repair');
+        $this->assertSame(['paused', self::PAUSED_LINK_SENTENCE], [$this->linksOf($owner)[$itemId]['state'], $this->linksOf($owner)[$itemId]['message']], 'premise: the item error paused the link');
+        $check = DB::table('plaid_recurring_checks')->where('plaid_item_id', $itemId)->first();
+        $this->assertSame('link_error', $check->outcome, 'premise: the answer was recorded as the link\'s');
+
+        // The owner repaired the link: it can download again.
+        DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->update(['status' => 'active', 'attention_reason' => null]);
+
+        $link = $this->linksOf($owner)[$itemId];
+        $this->assertSame('failed', $link['state'], 'usable again, with the last answer still a failure');
+        $this->assertSame('Your institution needs you to sign in again. Use Repair to reconnect this link.', $link['message'], 'the link\'s own ErrorCatalog sentence');
+        $this->assertNull($link['reason']);
+        $this->assertNull($link['next_check_at']);
     }
 }

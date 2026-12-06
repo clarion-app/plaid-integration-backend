@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\Test;
 use Psr\Http\Message\RequestInterface;
 use Tests\Feature\Concerns\ChecksRecurring;
 use Tests\Support\Fixtures\PlaidResponses;
+use Tests\Support\PlaidStandInServer;
 use Tests\Support\ScriptedPlaidTransport;
 use Tests\TestCase;
 
@@ -24,7 +25,9 @@ use Tests\TestCase;
  * Everything is counted at the scripted Plaid transport, with the time each
  * request was made. The same day is first run for two other links without the
  * command (the baseline), so "downloads untouched" is a comparison, not a
- * number written into the test. The INVALID_PRODUCT part is added in T071.
+ * number written into the test. The same day is then run with Plaid saying
+ * INVALID_PRODUCT (the real client against the stand-in): one request per
+ * link, and the 25th hour asks again (spec 143 T071).
  */
 class RecurringCallsBudgetTest extends TestCase
 {
@@ -43,6 +46,11 @@ class RecurringCallsBudgetTest extends TestCase
 
     /** @var list<int> streams requests made by each run of the command */
     private array $perRun = [];
+
+    /** When set, the command's streams requests go to this stand-in (the real client), the rest to the scripted transport. */
+    private ?PlaidStandInServer $standIn = null;
+
+    private int $standInSeen = 0;
 
     protected function setUp(): void
     {
@@ -99,6 +107,28 @@ class RecurringCallsBudgetTest extends TestCase
         });
     }
 
+    /** `plaid:check-recurring`, against the stand-in when one is set (then the scripted transport is given back). */
+    private function runStreamsCheck(): void
+    {
+        if ($this->standIn === null) {
+            $this->runRecurringCheck();
+
+            return;
+        }
+
+        $this->standIn->bind($this->app);
+        $this->runRecurringCheck();
+        $this->plaid->bind($this->app);
+
+        $all = $this->standIn->requests();
+        foreach (array_slice($all, $this->standInSeen) as $request) {
+            if ($request['path'] === self::STREAMS_PATH) {
+                $this->log(self::STREAMS_PATH, $this->keysByToken[$request['body']['access_token'] ?? ''] ?? 'unknown');
+            }
+        }
+        $this->standInSeen = count($all);
+    }
+
     private function workDueJobs(): void
     {
         for ($guard = 0; $guard < 10; $guard++) {
@@ -140,7 +170,7 @@ class RecurringCallsBudgetTest extends TestCase
                 $this->assertSame(0, $this->runHealthCheck());
                 if ($withCommand) {
                     $before = count($this->calls[self::STREAMS_PATH][$a] ?? []) + count($this->calls[self::STREAMS_PATH][$b] ?? []);
-                    $this->runRecurringCheck();
+                    $this->runStreamsCheck();
                     $this->perRun[] = count($this->calls[self::STREAMS_PATH][$a] ?? []) + count($this->calls[self::STREAMS_PATH][$b] ?? []) - $before;
                 }
             }
@@ -205,5 +235,79 @@ class RecurringCallsBudgetTest extends TestCase
         $this->assertSame($baseline['sync'], [count($this->times('/transactions/sync', 'c')), count($this->times('/transactions/sync', 'd'))], '/transactions/sync counts equal the baseline day');
         $this->assertSame($baseline['accounts'], [count($this->times('/accounts/get', 'c')), count($this->times('/accounts/get', 'd'))], '/accounts/get counts equal the baseline day');
         $this->assertSame(0, DB::table('jobs')->where('payload', 'like', '%Recurring%')->count(), 'the command queued nothing of its own');
+    }
+
+    #[Test]
+    public function with_invalid_product_scripted_each_link_is_asked_exactly_once_in_24_hours_despite_hourly_changing_downloads_and_the_25th_hour_asks_again(): void
+    {
+        $this->standIn = $this->startPlaidStandIn();
+        $this->standIn->scriptFor(self::STREAMS_PATH, ['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'INVALID_INPUT', 'error_code' => 'INVALID_PRODUCT']);
+
+        $this->simulateDay('e', 'f', withCommand: true);
+
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        foreach (['e', 'f'] as $key) {
+            $this->assertGreaterThanOrEqual(20, count($this->times('/transactions/sync', $key)), "link {$key}: premise: the day downloaded hourly or more, each download bringing a row");
+            $times = $this->times(self::STREAMS_PATH, $key);
+            $this->assertCount(1, $times, "link {$key}: exactly one request in 24 hours, however many downloads changed rows");
+        }
+        $this->assertSame(
+            DB::table('plaid_action_memos')->where('action', 'recurring_streams')->count(),
+            2,
+            'premise: each link remembers the answer'
+        );
+        $firsts = ['e' => $this->times(self::STREAMS_PATH, 'e')[0], 'f' => $this->times(self::STREAMS_PATH, 'f')[0]];
+        $this->assertNoFailedJobs();
+
+        // The 24th hour is still held off (the memo lasts one second more than a day), the 25th asks again.
+        $last = max($firsts['e']->getTimestamp(), $firsts['f']->getTimestamp());
+        $this->travelTo(Carbon::createFromTimestamp($last + 86400));
+        $this->runStreamsCheck();
+        $this->assertSame(1, count($this->times(self::STREAMS_PATH, 'e')), 'link e: still held off at 24 hours');
+        $this->assertSame(1, count($this->times(self::STREAMS_PATH, 'f')), 'link f: still held off at 24 hours');
+
+        $this->travelTo(Carbon::createFromTimestamp($last + 25 * 3600));
+        $this->runStreamsCheck();
+        foreach (['e', 'f'] as $key) {
+            $times = $this->times(self::STREAMS_PATH, $key);
+            $this->assertCount(2, $times, "link {$key}: asked again at the 25th hour");
+            $this->assertGreaterThan(86400, $times[1]->getTimestamp() - $times[0]->getTimestamp(), "link {$key}: more than 24 hours apart");
+        }
+    }
+
+    #[Test]
+    public function the_memo_is_measured_from_the_claim_plus_one_second(): void
+    {
+        $this->linkPollable($this->user, $this->plaid, 'm', 'ins_m');
+        $this->keysByToken[$this->accessTokenFor('m')] = 'm';
+        $claimAt = Carbon::parse('2026-12-05 09:05:00.100000');
+        $answerAt = Carbon::parse('2026-12-05 09:05:00.900000');
+        $this->travelTo($claimAt);
+
+        // The first answer comes 0.8 s after the claim, inside the same second.
+        $this->plaid->route(self::STREAMS_PATH, function () use ($answerAt) {
+            $this->travelTo($answerAt);
+
+            return PlaidResponses::error('INVALID_INPUT', 'INVALID_PRODUCT');
+        });
+        $this->runRecurringCheck();
+        $this->assertCount(1, $this->plaid->bodiesFor(self::STREAMS_PATH), 'premise: the first request was made');
+
+        $memo = DB::table('plaid_action_memos')->where('action', 'recurring_streams')->first();
+        $this->assertNotNull($memo, 'premise: the answer was remembered');
+        $check = DB::table('plaid_recurring_checks')->first();
+        $this->assertSame('2026-12-05 09:05:00', (string) $check->requested_at, 'the claim stored its second');
+        $this->assertSame('2026-12-06 09:05:01', (string) $memo->retry_at, 'the memo is the claim\'s stored second + 24 h + 1 s');
+
+        // A day after the stored second, and every instant before one second more: nothing.
+        foreach (['2026-12-06 09:05:00.000000', '2026-12-06 09:05:00.100000', '2026-12-06 09:05:00.950000', '2026-12-06 09:05:00.999999'] as $at) {
+            $this->travelTo(Carbon::parse($at));
+            $this->runRecurringCheck();
+            $this->assertCount(1, $this->plaid->bodiesFor(self::STREAMS_PATH), "no second request at {$at}");
+        }
+
+        $this->travelTo(Carbon::parse('2026-12-06 09:05:01.000000'));
+        $this->runRecurringCheck();
+        $this->assertCount(2, $this->plaid->bodiesFor(self::STREAMS_PATH), 'one at +24 h + 1 s');
     }
 }

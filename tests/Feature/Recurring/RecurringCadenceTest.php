@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\ChecksRecurring;
 use Tests\Support\Fixtures\PlaidResponses;
+use Tests\Support\PlaidStandInServer;
 use Tests\Support\ScriptedPlaidTransport;
 use Tests\TestCase;
 
@@ -20,7 +21,9 @@ use Tests\TestCase;
  * not retried inside the hour. Links are made through POST /items and later
  * downloads through the production enqueue path and a real worker; Plaid
  * is scripted at the HTTP transport and requests are counted there. The
- * not-ready cadence (rule c) is pinned in T071.
+ * not-ready cadence (rule c, and rule d with no download) is pinned by the
+ * last three tests, where Plaid's answer comes from the real client against
+ * the local stand-in (spec 143 T071).
  */
 class RecurringCadenceTest extends TestCase
 {
@@ -32,6 +35,7 @@ class RecurringCadenceTest extends TestCase
     private ScriptedPlaidTransport $plaid;
     private string $itemId = '';
     private Carbon $t0;
+    private ?PlaidStandInServer $server = null;
 
     protected function setUp(): void
     {
@@ -78,6 +82,51 @@ class RecurringCadenceTest extends TestCase
     private function asked(): int
     {
         return count($this->streamRequests($this->plaid));
+    }
+
+    /** Script the stand-in's answer to the next streams requests. */
+    private function standInAnswers(array $behaviour): void
+    {
+        $this->server ??= $this->startPlaidStandIn();
+        $this->server->scriptFor(self::STREAMS_PATH, $behaviour);
+    }
+
+    private function standInSuccess(): void
+    {
+        $this->standInAnswers(['mode' => 'recurring_streams', 'transaction_ids' => ['txn-held-1', 'txn-held-2']]);
+    }
+
+    private function notReadyAnswer(): array
+    {
+        return ['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'PRODUCT_NOT_READY'];
+    }
+
+    /** Run the command with the real client bound to the stand-in, then give the scripted transport back for downloads. */
+    private function askViaStandIn(): void
+    {
+        $this->server->bind($this->app);
+        $this->runRecurringCheck();
+        $this->plaid->bind($this->app);
+    }
+
+    private function askedAtStandIn(): int
+    {
+        return count(array_filter($this->server->requests(), fn (array $r) => $r['path'] === self::STREAMS_PATH));
+    }
+
+    /** A link whose first streams request, at T0, was answered "not ready". */
+    private function linkAndAskNotReady(): void
+    {
+        $this->itemId = $this->linkTwoAccounts($this->owner, $this->plaid, $this->held());
+        $this->standInAnswers($this->notReadyAnswer());
+        $this->askViaStandIn();
+        $this->assertSame(1, $this->askedAtStandIn(), 'premise: the first request reached the stand-in');
+        $this->assertSame('not_ready', DB::table('plaid_recurring_checks')->where('plaid_item_id', $this->itemId)->value('outcome'), 'premise: Plaid said not ready');
+    }
+
+    private function checkRow(): object
+    {
+        return DB::table('plaid_recurring_checks')->where('plaid_item_id', $this->itemId)->first();
     }
 
     #[Test]
@@ -272,5 +321,72 @@ class RecurringCadenceTest extends TestCase
         $this->travelTo($claimedAt->copy()->addSeconds(3601 + 3601));
         $this->runRecurringCheck();
         $this->assertSame(2, $this->asked(), 'asked once');
+    }
+
+    #[Test]
+    public function after_not_ready_a_run_inside_the_hour_and_a_run_after_the_hour_with_no_later_download_ask_nothing_and_the_changes_before_it_are_not_owed_again(): void
+    {
+        $this->linkAndAskNotReady();
+        $check = $this->checkRow();
+        $this->assertGreaterThan(0, (int) $check->claimed_change_seq, 'premise: rows had been downloaded before the request');
+        $this->assertSame((int) $check->claimed_change_seq, (int) $check->seen_change_seq, 'a not-ready answer covers the changes before it');
+        $this->assertNull($check->received_at, 'nothing was ever received');
+        $this->standInSuccess();
+
+        // Every run from five minutes to a minute short of the day: nothing, the hour included.
+        foreach ([300, 1800, 3600, 3601, 3900, 7200, 43200, 86400 - 301, 86400 - 1] as $second) {
+            $this->travelTo($this->t0->copy()->addSeconds($second));
+            $this->askViaStandIn();
+        }
+        $this->assertSame(1, $this->askedAtStandIn(), 'with no later download nothing is asked before the daily check');
+        $this->assertSame(1, $this->asked(), 'and nothing reached the scripted transport');
+    }
+
+    #[Test]
+    public function after_not_ready_a_later_successful_download_and_the_hour_give_exactly_one_request(): void
+    {
+        $this->linkAndAskNotReady();
+        $this->standInSuccess();
+
+        // A successful download a minute later (it changes nothing), in a later second than the request.
+        $this->downloadAgain($this->itemId, $this->plaid, [], cursor: 'cursor-after-not-ready');
+        $this->assertSame((int) $this->checkRow()->claimed_change_seq, (int) DB::table('plaid_item_sync_states')->where('plaid_item_id', $this->itemId)->value('transactions_change_seq'), 'premise: the download changed nothing');
+
+        foreach ([300, 1800, 3600] as $second) {
+            $this->travelTo($this->t0->copy()->addSeconds($second));
+            $this->askViaStandIn();
+        }
+        $this->assertSame(1, $this->askedAtStandIn(), 'not inside the hour, +3600 s included');
+
+        $this->travelTo($this->t0->copy()->addSeconds(3601));
+        $this->askViaStandIn();
+        $this->assertSame(2, $this->askedAtStandIn(), 'asked once right after the hour: the later download owes it');
+        $this->assertSame('ok', $this->checkRow()->outcome);
+
+        foreach ([3601 + 3601, 86400 - 1] as $second) {
+            $this->travelTo($this->t0->copy()->addSeconds($second));
+            $this->askViaStandIn();
+        }
+        $this->assertSame(2, $this->askedAtStandIn(), 'and once is enough: nothing is owed after the answer');
+    }
+
+    #[Test]
+    public function not_ready_with_no_download_is_asked_once_at_the_daily_check(): void
+    {
+        $this->linkAndAskNotReady();
+        $this->standInSuccess();
+
+        $this->travelTo($this->t0->copy()->addSeconds(86400 - 1));
+        $this->askViaStandIn();
+        $this->assertSame(1, $this->askedAtStandIn(), 'a second short of 24 h: nothing');
+
+        $this->travelTo($this->t0->copy()->addSeconds(86400));
+        $this->askViaStandIn();
+        $this->assertSame(2, $this->askedAtStandIn(), 'at requested_at + 24 h: asked (rule d)');
+        $this->assertSame('ok', $this->checkRow()->outcome);
+
+        $this->travelTo($this->t0->copy()->addSeconds(86400 + 3601));
+        $this->askViaStandIn();
+        $this->assertSame(2, $this->askedAtStandIn(), 'exactly once');
     }
 }
