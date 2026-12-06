@@ -1,0 +1,83 @@
+<?php
+
+namespace Tests\Unit\Plaid;
+
+use ClarionApp\PlaidIntegration\Plaid\ConsentCatalog;
+use ClarionApp\PlaidIntegration\Plaid\ConsentProducts;
+use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
+use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\Test;
+use Tests\TestCase;
+
+/**
+ * The fixed sentences of the consent step, the product map of the update-mode request,
+ * and the memo periods OnDemandCatalog reads from config (never a literal).
+ */
+class ConsentCatalogTest extends TestCase
+{
+    private const GRANTED = 'Liability details added. They will appear within a few minutes.';
+    private const NOT_GRANTED = 'Plaid did not report liability details as granted for this link. You can try again.';
+    private const UNCONFIRMED = 'Clarion could not confirm the new permission with Plaid yet. It will check again automatically.';
+    private const START_FAILED = 'Plaid could not start adding liability details. Please try again in a few minutes.';
+    private const NEEDS_REPAIR = 'Repair this link first, then add liability details.';
+
+    #[Test]
+    public function the_five_consent_sentences_are_exactly_the_agreed_text(): void
+    {
+        $this->assertSame(self::GRANTED, ConsentCatalog::GRANTED);
+        $this->assertSame(self::NOT_GRANTED, ConsentCatalog::NOT_GRANTED);
+        $this->assertSame(self::UNCONFIRMED, ConsentCatalog::UNCONFIRMED);
+        $this->assertSame(self::START_FAILED, ConsentCatalog::START_FAILED);
+        $this->assertSame(self::NEEDS_REPAIR, ConsentCatalog::NEEDS_REPAIR);
+    }
+
+    #[Test]
+    public function every_consent_sentence_is_short_fixed_and_carries_no_plaid_text_or_placeholder(): void
+    {
+        foreach ([ConsentCatalog::GRANTED, ConsentCatalog::NOT_GRANTED, ConsentCatalog::UNCONFIRMED, ConsentCatalog::START_FAILED, ConsentCatalog::NEEDS_REPAIR] as $sentence) {
+            $this->assertIsString($sentence);
+            $this->assertNotSame('', $sentence);
+            $this->assertLessThanOrEqual(255, mb_strlen($sentence), $sentence);
+            $this->assertStringNotContainsString('Plaid said', $sentence);
+            $this->assertStringNotContainsString('{', $sentence, 'no placeholder of any kind');
+        }
+    }
+
+    #[Test]
+    public function the_consentable_products_and_their_update_mode_shape(): void
+    {
+        $this->assertSame(['liabilities'], ConsentProducts::CONSENTABLE);
+        $this->assertSame(['liabilities'], ConsentProducts::NEW_LINK_OPTIONAL);
+        $this->assertSame(['additional_consented_products' => ['liabilities']], ConsentProducts::updateShape('liabilities'));
+    }
+
+    #[Test]
+    public function an_unknown_product_has_no_update_shape(): void
+    {
+        foreach (['transactions', 'statements', '', 'LIABILITIES'] as $product) {
+            try {
+                ConsentProducts::updateShape($product);
+                $this->fail("updateShape('{$product}') must throw");
+            } catch (InvalidArgumentException $e) {
+                $this->assertInstanceOf(InvalidArgumentException::class, $e);
+            }
+        }
+    }
+
+    #[Test]
+    public function the_memo_periods_come_from_config_never_from_a_literal(): void
+    {
+        $this->assertSame(24, OnDemandCatalog::liabilityMemoHours('plan'), 'default 24 hours');
+        $this->assertSame(24, OnDemandCatalog::liabilityMemoHours('consent'), 'default 24 hours');
+        $this->assertSame(168, OnDemandCatalog::liabilityMemoHours('institution'), 'default 7 days');
+
+        config([
+            'plaid-integration.liabilities_plan_unavailable_hours'     => 30,
+            'plaid-integration.liabilities_institution_unavailable_days' => 9,
+        ]);
+
+        $this->assertSame(30, OnDemandCatalog::liabilityMemoHours('plan'));
+        $this->assertSame(30, OnDemandCatalog::liabilityMemoHours('consent'));
+        $this->assertSame(216, OnDemandCatalog::liabilityMemoHours('institution'));
+    }
+}

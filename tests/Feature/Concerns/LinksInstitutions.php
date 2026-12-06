@@ -266,4 +266,62 @@ trait LinksInstitutions
             }
         }
     }
+
+    /**
+     * Put one link in the state the liabilities migration leaves a link that
+     * already existed in: `consented_products` reads 'transactions',
+     * `consented_products_at` is null, the owner's institution row for the
+     * link reads `supports_liabilities` null, and no liability, check,
+     * consent-step, `liabilities` memo or product-refusal row exists for the
+     * link or its owner.
+     */
+    protected function predateLiabilities(string $itemId): void
+    {
+        $item = \Illuminate\Support\Facades\DB::table('plaid_items')->where('id', $itemId)->first();
+        $this->assertNotNull($item, 'premise: the link exists');
+
+        \Illuminate\Support\Facades\DB::table('plaid_items')
+            ->where('id', $itemId)
+            ->update(['consented_products' => 'transactions', 'consented_products_at' => null]);
+
+        if ($item->institution_id !== null) {
+            \Illuminate\Support\Facades\DB::table('plaid_institutions')
+                ->where('user_id', $item->user_id)
+                ->where('institution_id', $item->institution_id)
+                ->update(['supports_liabilities' => null]);
+        }
+
+        foreach (['plaid_liabilities', 'plaid_liability_checks', 'plaid_consent_steps'] as $table) {
+            \Illuminate\Support\Facades\DB::table($table)->where('plaid_item_id', $itemId)->delete();
+        }
+        \Illuminate\Support\Facades\DB::table('plaid_action_memos')
+            ->where('plaid_item_id', $itemId)
+            ->where('action', 'liabilities')
+            ->delete();
+        \Illuminate\Support\Facades\DB::table('plaid_product_refusals')->where('user_id', $item->user_id)->delete();
+    }
+
+    /** Run `plaid:check-liabilities` through Artisan, assert it exits 0 and return the exit code. */
+    protected function runLiabilityCheck(): int
+    {
+        $exit = \Illuminate\Support\Facades\Artisan::call('plaid:check-liabilities');
+        $this->assertSame(0, $exit, 'plaid:check-liabilities exits 0, whatever Plaid answered');
+
+        return $exit;
+    }
+
+    /**
+     * The consent step as the owner does it: start it (POST /link-token) and,
+     * after Link, finish it (POST /items/{id}/repaired), both on the HTTP
+     * kernel. Returns the second response. Plaid's answers come from the
+     * caller's script.
+     */
+    protected function completeConsent(User $user, string $itemId, string $product = 'liabilities'): TestResponse
+    {
+        $this->actingAs($user, 'api')
+            ->postJson($this->api('/link-token'), ['item_id' => $itemId, 'mode' => 'consent', 'product' => $product]);
+
+        return $this->actingAs($user, 'api')
+            ->postJson($this->api('/items/'.$itemId.'/repaired'), ['mode' => 'consent', 'product' => $product]);
+    }
 }

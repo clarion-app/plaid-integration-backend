@@ -712,4 +712,337 @@ class PlaidClientTest extends TestCase
         $this->assertCount(1, $answer['inflow_streams'] ?? [], 'the keyed path answers from its own list');
         $this->assertSame(['/item/get', '/transactions/recurring/get'], array_map(fn (array $r) => $r['path'], $server->requests()));
     }
+
+    // The liabilities call and the link token's product arguments.
+
+    private const LIABILITIES_USER = '8a6f2c1e-0d4b-4f7a-9c3e-144000000042';
+
+    #[Test]
+    public function get_liabilities_posts_the_keys_and_the_access_token_and_nothing_else(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::liabilitiesGet([PlaidResponses::creditLiability('acc-card')])]);
+
+        $answer = $this->clientFor($this->sentinelCredentials($user))->getLiabilities(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/liabilities/get'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame('POST', $request['method']);
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+        ], $request['body'], 'no options and no account_ids');
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $this->assertSame('acc-card', $answer['liabilities']['credit'][0]['account_id'] ?? null, 'the decoded body is returned');
+        $transport->assertNoSecretInRequestsExcept([self::SENTINEL_CLIENT_ID, self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN]);
+    }
+
+    #[Test]
+    public function get_liabilities_keeps_every_number_the_exact_string_plaid_sent(): void
+    {
+        $user = $this->makeUser();
+        $answer = PlaidResponses::liabilitiesGet(
+            [PlaidResponses::creditLiability('acc-card', [
+                'aprs'                  => [['apr_percentage' => '__A__', 'apr_type' => 'purchase_apr', 'balance_subject_to_apr' => '__B__', 'interest_charge_amount' => 0]],
+                'last_payment_amount'   => '__C__',
+                'last_statement_balance' => '__D__',
+                'minimum_payment_amount' => '__E__',
+            ])],
+            [PlaidResponses::studentLiability('acc-student', ['interest_rate_percentage' => '__F__'])],
+            [PlaidResponses::mortgageLiability('acc-mortgage', ['interest_rate' => ['percentage' => '__G__', 'type' => 'fixed']])],
+        );
+        $answer['body'] = strtr(json_encode($answer['body']), [
+            '"__A__"' => '15.2412345678',
+            '"__B__"' => '123456789012345.6789',
+            '"__C__"' => '0',
+            '"__D__"' => '-12.5',
+            '"__E__"' => '1e-5',
+            '"__F__"' => '5.25',
+            '"__G__"' => '3.875',
+        ]);
+        $this->assertStringContainsString('"minimum_payment_amount":1e-5', $answer['body'], 'premise: the wire carries the exact token');
+        $this->scriptPlaid([$answer]);
+
+        $body = $this->clientFor($this->sentinelCredentials($user))->getLiabilities(self::SENTINEL_ACCESS_TOKEN);
+
+        $credit = $body['liabilities']['credit'][0] ?? [];
+        $this->assertSame('15.2412345678', $credit['aprs'][0]['apr_percentage'] ?? null);
+        $this->assertSame('123456789012345.6789', $credit['aprs'][0]['balance_subject_to_apr'] ?? null);
+        $this->assertSame('0', $credit['last_payment_amount'] ?? null);
+        $this->assertSame('-12.5', $credit['last_statement_balance'] ?? null);
+        $this->assertSame('1e-5', $credit['minimum_payment_amount'] ?? null, 'an exponent form stays text');
+        $this->assertSame('5.25', $body['liabilities']['student'][0]['interest_rate_percentage'] ?? null);
+        $this->assertSame('3.875', $body['liabilities']['mortgage'][0]['interest_rate']['percentage'] ?? null, 'percentage is an exact key for liabilities');
+    }
+
+    #[Test]
+    public function an_error_answer_to_the_liabilities_call_throws_a_sanitised_plaid_error_with_the_token_code(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([
+            PlaidResponses::error('ITEM_ERROR', 'NO_LIABILITY_ACCOUNTS', str_repeat('d', 300), 400, 'echo '.self::SENTINEL_SECRET.' '.self::SENTINEL_ACCESS_TOKEN),
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        try {
+            $client->getLiabilities(self::SENTINEL_ACCESS_TOKEN);
+            $this->fail('the call should have thrown a PlaidError');
+        } catch (PlaidError $e) {
+            $this->assertSame('NO_LIABILITY_ACCOUNTS', $e->errorCode);
+            $this->assertStringNotContainsString(self::SENTINEL_SECRET, (string) $e);
+            $this->assertStringNotContainsString(self::SENTINEL_ACCESS_TOKEN, (string) $e);
+        }
+        $this->assertSame(['/liabilities/get'], $transport->paths(), 'the request was made');
+    }
+
+    #[Test]
+    public function the_liabilities_client_carries_its_own_timeouts_and_defaults_to_thirty_and_ten(): void
+    {
+        $this->assertSame(30, config('plaid-integration.liabilities_http_timeout_seconds'), 'the shipped default');
+        $this->assertSame(10, config('plaid-integration.liabilities_http_connect_timeout_seconds'), 'the shipped default');
+        config([
+            'plaid-integration.http_timeout_seconds'                     => 45,
+            'plaid-integration.http_connect_timeout_seconds'             => 12,
+            'plaid-integration.liabilities_http_timeout_seconds'         => 25,
+            'plaid-integration.liabilities_http_connect_timeout_seconds' => 7,
+        ]);
+        $credential = $this->sentinelCredentials($this->makeUser());
+        $factory = $this->app->make(PlaidClientFactory::class);
+
+        $timeouts = function (PlaidClient $client): array {
+            $http = (new \ReflectionProperty(PlaidClient::class, 'http'))->getValue($client);
+
+            return [$http->getConfig('timeout'), $http->getConfig('connect_timeout')];
+        };
+
+        $this->assertEquals([25, 7], $timeouts($factory->forLiabilities($credential)), 'its own keys, not the download ones');
+        $this->assertEquals([45, 12], $timeouts($factory->forCredential($credential)), 'downloads keep theirs');
+    }
+
+    #[Test]
+    public function the_liabilities_client_uses_a_container_bound_client_as_it_is(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::liabilitiesGet()]);
+
+        $answer = $this->app->make(PlaidClientFactory::class)
+            ->forLiabilities($this->sentinelCredentials($user))
+            ->getLiabilities(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/liabilities/get'], $transport->paths(), 'the bound client carried the request');
+        $this->assertArrayHasKey('liabilities', $answer);
+    }
+
+    #[Test]
+    public function the_other_endpoints_decode_exactly_as_before_and_percentage_stays_a_float_there(): void
+    {
+        $user = $this->makeUser();
+
+        $sync = ['added' => [['transaction_id' => 't1', 'amount' => 12.5, 'percentage' => 1.5, 'ratio' => 0.25]], 'modified' => [], 'removed' => [], 'has_more' => false, 'next_cursor' => 'c', 'transactions_update_status' => 'NOT_READY'];
+        $accounts = ['accounts' => [['account_id' => 'a1', 'balances' => ['available' => 5, 'current' => 7.25, 'limit' => 5000, 'percentage' => 2.5, 'ratio' => 1.75]]], 'item' => ['item_id' => 'i']];
+        $recurring = ['inflow_streams' => [['stream_id' => 's1', 'average_amount' => ['amount' => -2500.5], 'percentage' => 3.5, 'weight' => 0.5]], 'outflow_streams' => []];
+        $item = ['item' => ['item_id' => 'i', 'percentage' => 4.5, 'weight' => 1.25], 'status' => ['transactions' => ['last_successful_update' => null]]];
+        $balance = ['accounts' => [['account_id' => 'a1', 'balances' => ['available' => 5.5, 'current' => 7, 'percentage' => 6.5, 'ratio' => 0.125]]]];
+
+        $this->scriptPlaid([
+            ['status' => 200, 'body' => $sync],
+            ['status' => 200, 'body' => $accounts],
+            ['status' => 200, 'body' => $recurring],
+            ['status' => 200, 'body' => $item],
+            ['status' => 200, 'body' => $balance],
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $this->assertSame(
+            ['added' => [['transaction_id' => 't1', 'amount' => '12.5', 'percentage' => 1.5, 'ratio' => 0.25]]] + $sync,
+            $client->syncTransactions(self::SENTINEL_ACCESS_TOKEN, null),
+            '/transactions/sync: the amount is the exact string, the percentage a float'
+        );
+        $this->assertSame(
+            ['accounts' => [['account_id' => 'a1', 'balances' => ['available' => '5', 'current' => '7.25', 'limit' => '5000', 'percentage' => 2.5, 'ratio' => 1.75]]], 'item' => ['item_id' => 'i']],
+            $client->getAccounts(self::SENTINEL_ACCESS_TOKEN),
+            '/accounts/get'
+        );
+        $this->assertSame(
+            ['inflow_streams' => [['stream_id' => 's1', 'average_amount' => ['amount' => '-2500.5'], 'percentage' => 3.5, 'weight' => 0.5]], 'outflow_streams' => []],
+            $client->getRecurringStreams(self::SENTINEL_ACCESS_TOKEN),
+            '/transactions/recurring/get'
+        );
+        $this->assertSame($item, $client->getItem(self::SENTINEL_ACCESS_TOKEN), '/item/get');
+        $balances = $client->getRealtimeBalance(self::SENTINEL_ACCESS_TOKEN, 'a1');
+        $this->assertSame(['current' => '7', 'available' => '5.5'], $balances, '/accounts/balance/get still returns exactly current and available as strings');
+    }
+
+    #[Test]
+    public function a_new_link_token_with_no_new_argument_is_byte_identical_to_before(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate()]);
+
+        $this->clientFor($this->sentinelCredentials($user))->createLinkToken($user->id);
+
+        $body = $transport->bodiesFor('/link/token/create')[0] ?? [];
+        $this->assertSame(['client_id', 'secret', 'client_name', 'language', 'country_codes', 'user', 'products', 'transactions'], array_keys($body), 'exactly today\'s keys, in today\'s order');
+        $this->assertArrayNotHasKey('optional_products', $body);
+        $this->assertArrayNotHasKey('additional_consented_products', $body);
+        $this->assertArrayNotHasKey('required_if_supported_products', $body);
+        $this->assertSame(['transactions'], $body['products'] ?? null);
+    }
+
+    #[Test]
+    public function a_new_link_token_can_ask_for_an_optional_product_without_touching_products(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate()]);
+
+        $this->clientFor($this->sentinelCredentials($user))->createLinkToken($user->id, optionalProducts: ['liabilities']);
+
+        $body = $transport->bodiesFor('/link/token/create')[0] ?? [];
+        $this->assertSame(['transactions'], $body['products'] ?? null, 'the required product is unchanged');
+        $this->assertSame(['liabilities'], $body['optional_products'] ?? null);
+        $this->assertSame(730, $body['transactions']['days_requested'] ?? null);
+        $this->assertArrayNotHasKey('required_if_supported_products', $body, 'only optional_products is asked for, never a conditional product');
+        $this->assertArrayNotHasKey('additional_consented_products', $body);
+        $this->assertArrayNotHasKey('access_token', $body);
+    }
+
+    #[Test]
+    public function an_update_token_for_a_consent_step_sends_the_additional_consented_products_and_no_products(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate()]);
+
+        $this->clientFor($this->sentinelCredentials($user))->createLinkToken(
+            $user->id,
+            self::SENTINEL_ACCESS_TOKEN,
+            false,
+            updateProducts: \ClarionApp\PlaidIntegration\Plaid\ConsentProducts::updateShape('liabilities'),
+        );
+
+        $body = $transport->bodiesFor('/link/token/create')[0] ?? [];
+        $this->assertSame(self::SENTINEL_ACCESS_TOKEN, $body['access_token'] ?? null);
+        $this->assertSame(['liabilities'], $body['additional_consented_products'] ?? null);
+        $this->assertArrayNotHasKey('products', $body, 'Plaid wants additional_consented_products, not products');
+        $this->assertArrayNotHasKey('optional_products', $body);
+        $this->assertArrayNotHasKey('update', $body);
+    }
+
+    #[Test]
+    public function an_update_token_without_the_new_arguments_is_unchanged(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate()]);
+
+        $this->clientFor($this->sentinelCredentials($user))->createLinkToken($user->id, self::SENTINEL_ACCESS_TOKEN, true);
+
+        $body = $transport->bodiesFor('/link/token/create')[0] ?? [];
+        $this->assertSame(['account_selection_enabled' => true], $body['update'] ?? null);
+        foreach (['products', 'optional_products', 'additional_consented_products', 'required_if_supported_products'] as $key) {
+            $this->assertArrayNotHasKey($key, $body, $key);
+        }
+    }
+
+    #[Test]
+    public function the_stand_in_liabilities_mode_answers_a_body_the_parser_accepts_with_three_accounts(): void
+    {
+        $server = $this->startPlaidStandIn();
+        $server->script(['mode' => 'liabilities']);
+        $server->bind($this->app);
+        $client = $this->app->make(PlaidClientFactory::class)->forLiabilities($this->sentinelCredentials($this->makeUser()));
+
+        $body = $client->getLiabilities(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/liabilities/get'], array_map(fn (array $r) => $r['path'], $server->requests()), 'the real Guzzle client reached the stand-in');
+        $parsed = \ClarionApp\PlaidIntegration\Sync\LiabilityAnswer::parse($body, self::LIABILITIES_USER);
+        $this->assertIsArray($parsed, 'the body is a valid liabilities answer');
+        $this->assertCount(3, $parsed, 'one card, one student loan and one mortgage');
+        $this->assertSame(['credit', 'student', 'mortgage'], array_values(array_map(fn (array $v) => $v['kind'] ?? null, $parsed)));
+        $this->assertCount(3, json_decode(array_values($parsed)[0]['aprs'], true), 'the card has three APRs, two of them special');
+        $this->assertSame(['purchase_apr', 'special', 'special'], array_column(json_decode(array_values($parsed)[0]['aprs'], true), 'type'));
+    }
+
+    #[Test]
+    public function the_stand_in_liabilities_mode_serves_its_options(): void
+    {
+        $server = $this->startPlaidStandIn();
+        $server->script(
+            ['mode' => 'liabilities', 'only' => ['credit'], 'aprs' => 17, 'account_ids' => ['credit' => 'acc-other']],
+            ['mode' => 'liabilities', 'odd_numbers' => true],
+            ['mode' => 'liabilities', 'long_text' => true],
+        );
+        $server->bind($this->app);
+        $client = $this->app->make(PlaidClientFactory::class)->forLiabilities($this->sentinelCredentials($this->makeUser()));
+
+        $first = $client->getLiabilities(self::SENTINEL_ACCESS_TOKEN);
+        $this->assertSame('acc-other', $first['liabilities']['credit'][0]['account_id'] ?? null);
+        $this->assertCount(17, $first['liabilities']['credit'][0]['aprs'] ?? []);
+        $this->assertArrayHasKey('student', $first['liabilities']);
+        $this->assertNull($first['liabilities']['student'], '`only` leaves the other arrays JSON null');
+        $this->assertNull($first['liabilities']['mortgage']);
+
+        $odd = $client->getLiabilities(self::SENTINEL_ACCESS_TOKEN);
+        $this->assertSame('15.2412345678', $odd['liabilities']['credit'][0]['aprs'][0]['apr_percentage'] ?? null);
+        $this->assertSame('1e-5', $odd['liabilities']['student'][0]['interest_rate_percentage'] ?? null);
+        $this->assertSame('-1.5E+2', $odd['liabilities']['student'][0]['last_payment_amount'] ?? null);
+        $this->assertSame('12345678901234567890', $odd['liabilities']['student'][0]['origination_principal_amount'] ?? null);
+        $this->assertSame('999999999999999.99995', $odd['liabilities']['student'][0]['outstanding_interest_amount'] ?? null);
+        $this->assertSame('9999.9999995', $odd['liabilities']['mortgage'][0]['interest_rate']['percentage'] ?? null);
+
+        $long = $client->getLiabilities(self::SENTINEL_ACCESS_TOKEN);
+        $this->assertSame(600, mb_strlen((string) ($long['liabilities']['student'][0]['loan_name'] ?? '')));
+        $this->assertGreaterThan(600, strlen((string) ($long['liabilities']['student'][0]['loan_name'] ?? '')), 'multibyte');
+        $this->assertSame(600, mb_strlen((string) ($long['liabilities']['mortgage'][0]['loan_term'] ?? '')));
+    }
+
+    #[Test]
+    public function the_stand_in_item_get_mode_answers_the_scripted_product_lists(): void
+    {
+        $server = $this->startPlaidStandIn();
+        $server->script(
+            ['mode' => 'item_get', 'consented_products' => ['liabilities', 'transactions'], 'products' => ['transactions'], 'billed_products' => ['transactions'], 'available_products' => ['investments']],
+            ['mode' => 'item_get', 'omit' => ['item.billed_products']],
+            ['mode' => 'item_get', 'long_list' => true],
+        );
+        $server->bind($this->app);
+        $client = $this->app->make(PlaidClientFactory::class)->forHealthChecks($this->sentinelCredentials($this->makeUser()));
+
+        $first = $client->getItem(self::SENTINEL_ACCESS_TOKEN);
+        $this->assertSame(['liabilities', 'transactions'], $first['item']['consented_products'] ?? null);
+        $this->assertSame(['transactions'], $first['item']['products'] ?? null);
+        $this->assertSame(['transactions'], $first['item']['billed_products'] ?? null);
+        $this->assertSame(['investments'], $first['item']['available_products'] ?? null);
+
+        $omitted = $client->getItem(self::SENTINEL_ACCESS_TOKEN);
+        $this->assertArrayNotHasKey('billed_products', $omitted['item']);
+        $this->assertArrayNotHasKey('consented_products', $omitted['item']);
+
+        $long = $client->getItem(self::SENTINEL_ACCESS_TOKEN);
+        $this->assertGreaterThan(255, strlen(implode(',', $long['item']['consented_products'] ?? [])));
+    }
+
+    #[Test]
+    public function the_item_and_institution_fixtures_are_byte_identical_with_no_new_argument(): void
+    {
+        $item = PlaidResponses::itemGet();
+        $this->assertSame(['transactions'], $item['body']['item']['billed_products']);
+        $this->assertSame([], $item['body']['item']['available_products']);
+        $this->assertArrayNotHasKey('products', $item['body']['item']);
+        $this->assertArrayNotHasKey('consented_products', $item['body']['item']);
+        $this->assertSame(
+            ['item_id', 'institution_id', 'institution_name', 'available_products', 'billed_products', 'consent_expiration_time', 'error', 'update_type', 'webhook'],
+            array_keys($item['body']['item'])
+        );
+
+        $granted = PlaidResponses::itemGet(products: ['transactions'], billedProducts: ['liabilities'], consentedProducts: ['liabilities', 'transactions'], availableProducts: ['investments']);
+        $this->assertSame(['liabilities', 'transactions'], $granted['body']['item']['consented_products']);
+        $this->assertSame(['transactions'], $granted['body']['item']['products']);
+        $this->assertSame(['liabilities'], $granted['body']['item']['billed_products']);
+        $this->assertSame(['investments'], $granted['body']['item']['available_products']);
+
+        $institution = PlaidResponses::institution();
+        $this->assertSame(['transactions'], $institution['body']['institution']['products']);
+        $this->assertSame(['liabilities', 'transactions'], PlaidResponses::institution(products: ['liabilities', 'transactions'])['body']['institution']['products']);
+    }
 }
+

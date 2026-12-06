@@ -132,14 +132,18 @@ final class PlaidResponses
         string $institutionId = 'ins_fixture_1',
         array $overrides = [],
         array $omit = [],
+        ?array $products = null,
+        ?array $billedProducts = null,
+        ?array $consentedProducts = null,
+        ?array $availableProducts = null,
     ): array {
         $body = [
             'item'       => [
                 'item_id'                 => 'item-fixture-0001',
                 'institution_id'          => $institutionId,
                 'institution_name'        => 'Plaid Side Name',
-                'available_products'      => [],
-                'billed_products'         => ['transactions'],
+                'available_products'      => $availableProducts ?? [],
+                'billed_products'         => $billedProducts ?? ['transactions'],
                 'consent_expiration_time' => $consentExpiresAt,
                 'error'                   => null,
                 'update_type'             => 'background',
@@ -153,6 +157,13 @@ final class PlaidResponses
             ],
             'request_id' => 'req-item-get-1',
         ];
+
+        if ($products !== null) {
+            $body['item']['products'] = $products;
+        }
+        if ($consentedProducts !== null) {
+            $body['item']['consented_products'] = $consentedProducts;
+        }
 
         foreach ($omit as $path) {
             self::forget($body, explode('.', $path));
@@ -178,6 +189,7 @@ final class PlaidResponses
         array $overrides = [],
         array $omit = [],
         ?string $logo = null,
+        ?array $products = null,
     ): array {
         $status = [];
         if ($transactionsStatus !== null) {
@@ -205,7 +217,7 @@ final class PlaidResponses
             'institution' => [
                 'institution_id'  => $id,
                 'name'            => $name,
-                'products'        => ['transactions'],
+                'products'        => $products ?? ['transactions'],
                 'country_codes'   => ['US'],
                 'url'             => $url,
                 'primary_color'   => '#003366',
@@ -523,6 +535,147 @@ final class PlaidResponses
             'updated_datetime' => '2026-12-02T10:00:00Z',
             'request_id'       => 'req-recurring-get-1',
         ]);
+    }
+
+    /**
+     * One credit entry of /liabilities/get /liabilities/get: every field Plaid
+     * sends. The default carries three APRs: a purchase APR and two
+     * `special` entries with different rates.
+     */
+    public static function creditLiability(string $accountId, array $overrides = []): array
+    {
+        return array_replace([
+            'account_id'                => $accountId,
+            'aprs'                      => [
+                ['apr_percentage' => 15.24, 'apr_type' => 'purchase_apr', 'balance_subject_to_apr' => 1200.00, 'interest_charge_amount' => 15.21],
+                ['apr_percentage' => 0.0, 'apr_type' => 'special', 'balance_subject_to_apr' => 300.5, 'interest_charge_amount' => 0.0],
+                ['apr_percentage' => 9.99, 'apr_type' => 'special', 'balance_subject_to_apr' => 80.0, 'interest_charge_amount' => 0.66],
+            ],
+            'is_overdue'                => false,
+            'last_payment_amount'       => 120.0,
+            'last_payment_date'         => '2026-11-20',
+            'last_statement_issue_date' => '2026-11-28',
+            'last_statement_balance'    => 1542.33,
+            'minimum_payment_amount'    => 35.0,
+            'next_payment_due_date'     => '2026-12-23',
+        ], $overrides);
+    }
+
+    /** One student loan entry of /liabilities/get, with every sensitive field present. */
+    public static function studentLiability(string $accountId, array $overrides = []): array
+    {
+        return array_replace([
+            'account_id'                    => $accountId,
+            'account_number'                => 'SENTINEL-STUDENT-ACCOUNT-NUMBER',
+            'disbursement_dates'            => ['2024-09-01', '2025-01-15'],
+            'expected_payoff_date'          => '2034-06-30',
+            'guarantor'                     => 'SENTINEL-GUARANTOR',
+            'interest_rate_percentage'      => 5.25,
+            'is_overdue'                    => false,
+            'last_payment_amount'           => 250.0,
+            'last_payment_date'             => '2026-11-15',
+            'last_statement_balance'        => 18250.4,
+            'last_statement_issue_date'     => '2026-11-01',
+            'loan_name'                     => 'Fixture Direct Loan',
+            'loan_status'                   => ['end_date' => '2034-06-30', 'type' => 'repayment'],
+            'minimum_payment_amount'        => 250.0,
+            'next_payment_due_date'         => '2026-12-15',
+            'origination_date'              => '2024-09-01',
+            'origination_principal_amount'  => 20000.0,
+            'outstanding_interest_amount'   => 310.75,
+            'payment_reference_number'      => 'SENTINEL-PAYMENT-REFERENCE',
+            'repayment_plan'                => ['description' => 'Standard repayment', 'type' => 'standard'],
+            'sequence_number'               => 'SENTINEL-SEQUENCE',
+            'servicer_address'              => [
+                'city' => 'SENTINEL-SERVICER-CITY', 'country' => 'US', 'postal_code' => '99999',
+                'region' => 'ZZ', 'street' => 'SENTINEL-SERVICER-STREET',
+            ],
+            'ytd_interest_paid'             => 812.5,
+            'ytd_principal_paid'            => 1900.25,
+        ], $overrides);
+    }
+
+    /** One mortgage entry of /liabilities/get, with every sensitive field present. */
+    public static function mortgageLiability(string $accountId, array $overrides = []): array
+    {
+        return array_replace([
+            'account_id'                    => $accountId,
+            'account_number'                => 'SENTINEL-MORTGAGE-ACCOUNT-NUMBER',
+            'current_late_fee'              => 0.0,
+            'escrow_balance'                => 2450.1,
+            'has_pmi'                       => true,
+            'has_prepayment_penalty'        => false,
+            'interest_rate'                 => ['percentage' => 3.875, 'type' => 'fixed'],
+            'last_payment_amount'           => 1850.0,
+            'last_payment_date'             => '2026-12-01',
+            'loan_term'                     => '30 year',
+            'loan_type_description'         => 'conventional',
+            'maturity_date'                 => '2051-01-01',
+            'next_monthly_payment'          => 1850.0,
+            'next_payment_due_date'         => '2027-01-01',
+            'origination_date'              => '2021-01-01',
+            'origination_principal_amount'  => 350000.0,
+            'past_due_amount'               => 0.0,
+            'property_address'              => [
+                'city' => 'SENTINEL-PROPERTY-CITY', 'country' => 'CA', 'postal_code' => 'Z9Z9Z9',
+                'region' => 'ZZ', 'street' => 'SENTINEL-PROPERTY-STREET',
+            ],
+            'ytd_interest_paid'             => 11800.0,
+            'ytd_principal_paid'            => 9400.0,
+        ], $overrides);
+    }
+
+    /**
+     * /liabilities/get as Plaid sends it. A null argument sends that array as
+     * JSON null (an Item with no such liability); the accounts and item of the
+     * answer are the parts the package ignores.
+     *
+     * @param list<array>|null $credit   creditLiability() results
+     * @param list<array>|null $student  studentLiability() results
+     * @param list<array>|null $mortgage mortgageLiability() results
+     */
+    public static function liabilitiesGet(?array $credit = null, ?array $student = null, ?array $mortgage = null): array
+    {
+        return self::ok([
+            'accounts'    => [],
+            'item'        => [
+                'item_id'                 => 'item-fixture-0001',
+                'institution_id'          => 'ins_fixture_1',
+                'available_products'      => [],
+                'billed_products'         => ['transactions'],
+                'consent_expiration_time' => null,
+                'error'                   => null,
+                'update_type'             => 'background',
+                'webhook'                 => '',
+            ],
+            'liabilities' => [
+                'credit'   => $credit,
+                'student'  => $student,
+                'mortgage' => $mortgage,
+            ],
+            'request_id'  => 'req-liabilities-get-1',
+        ]);
+    }
+
+    /**
+     * /accounts/get for a link with a credit card, a student loan, a
+     * mortgage and a checking account (Plaid account ids acc-card,
+     * acc-student, acc-mortgage, acc-checking).
+     */
+    public static function liabilityAccounts(): array
+    {
+        return self::accountsGet(self::liabilityAccountList());
+    }
+
+    /** @return list<array> the four account() results behind liabilityAccounts() */
+    public static function liabilityAccountList(): array
+    {
+        return [
+            self::account('acc-card', name: 'Fixture Card', mask: '4444', type: 'credit', subtype: 'credit card', current: 1542.33, available: 3457.67, limit: '5000'),
+            self::account('acc-student', name: 'Fixture Student Loan', mask: '5555', type: 'loan', subtype: 'student', current: 18250.4, available: null),
+            self::account('acc-mortgage', name: 'Fixture Mortgage', mask: '6666', type: 'loan', subtype: 'mortgage', current: 300000.0, available: null, isoCurrencyCode: 'CAD'),
+            self::account('acc-checking', name: 'Fixture Checking', mask: '7777'),
+        ];
     }
 
     private static function ok(array $body): array

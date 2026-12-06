@@ -15,10 +15,14 @@ use ClarionApp\PlaidIntegration\Models\PlaidInstitutionLogo;
 use ClarionApp\PlaidIntegration\Models\PlaidLogoImage;
 use ClarionApp\PlaidIntegration\Models\PlaidMerchantLogo;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitutionPoll;
+use ClarionApp\PlaidIntegration\Models\PlaidConsentStep;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Models\PlaidLiability;
+use ClarionApp\PlaidIntegration\Models\PlaidLiabilityCheck;
+use ClarionApp\PlaidIntegration\Models\PlaidProductRefusal;
 use ClarionApp\PlaidIntegration\Models\PlaidRecurringCheck;
 use ClarionApp\PlaidIntegration\Models\PlaidRecurringStream;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
@@ -1000,6 +1004,375 @@ class ModelBoundaryTest extends TestCase
         $state->setRawAttributes(['transactions_change_seq' => '12', 'status' => 'active'], true);
         $this->assertSame(12, $state->transactions_change_seq);
         $this->assertArrayNotHasKey('transactions_change_seq', $state->toArray());
+    }
+
+    // ---- Liabilities, the consent step and the product refusal ----
+
+    private const LIABILITY_FILLABLE = [
+        'user_id', 'plaid_item_id', 'plaid_account_id', 'kind', 'aprs', 'is_overdue',
+        'last_payment_amount', 'last_payment_date', 'last_statement_balance', 'last_statement_issue_date',
+        'minimum_payment_amount', 'next_payment_due_date', 'interest_rate_percentage', 'interest_rate_type',
+        'origination_principal_amount', 'origination_date', 'outstanding_interest_amount', 'expected_payoff_date',
+        'loan_name', 'loan_status_type', 'loan_status_end_date', 'repayment_plan_type', 'repayment_plan_description',
+        'maturity_date', 'next_monthly_payment', 'past_due_amount', 'current_late_fee', 'escrow_balance',
+        'loan_type_description', 'loan_term', 'received_at',
+    ];
+
+    private const LIABILITY_MONEY = [
+        'last_payment_amount', 'last_statement_balance', 'minimum_payment_amount', 'origination_principal_amount',
+        'outstanding_interest_amount', 'next_monthly_payment', 'past_due_amount', 'current_late_fee', 'escrow_balance',
+    ];
+
+    private const LIABILITY_DATES = [
+        'last_payment_date', 'last_statement_issue_date', 'next_payment_due_date', 'origination_date',
+        'expected_payoff_date', 'loan_status_end_date', 'maturity_date',
+    ];
+
+    #[Test]
+    public function a_liability_is_bridged_uuid_keyed_soft_deleted_timestamped_and_names_its_stream(): void
+    {
+        $uses = class_uses_recursive(PlaidLiability::class);
+        foreach ([EloquentMultiChainBridge::class, CutsPlaidText::class, SoftDeletes::class, HasUuids::class] as $trait) {
+            $this->assertContains($trait, $uses, PlaidLiability::class.' uses '.$trait);
+        }
+
+        $liability = new PlaidLiability();
+        $this->assertSame('plaid_liabilities', $this->streamOf($liability), 'the bridge stream');
+        $this->assertSame('plaid_liabilities', $liability->getTable());
+        $this->assertSame('string', $liability->getKeyType());
+        $this->assertFalse($liability->getIncrementing());
+        $this->assertTrue($liability->usesTimestamps());
+        $this->assertSame([], (new \ReflectionProperty($liability, 'with'))->getValue($liability), 'no $with: a relation never rides along into toArray()');
+        $this->assertSame([], (new \ReflectionProperty($liability, 'appends'))->getValue($liability), 'no $appends');
+        $this->assertSame(16, PlaidLiability::MAX_APRS);
+    }
+
+    #[Test]
+    public function a_liability_fills_exactly_its_columns(): void
+    {
+        $fillable = (new PlaidLiability())->getFillable();
+
+        $expected = self::LIABILITY_FILLABLE;
+        sort($expected);
+        sort($fillable);
+        $this->assertSame($expected, $fillable);
+        foreach (['id', 'created_at', 'updated_at', 'deleted_at'] as $never) {
+            $this->assertNotContains($never, $fillable, "{$never} is never mass-assigned");
+        }
+    }
+
+    #[Test]
+    public function a_liability_casts_money_at_four_the_rate_at_six_and_leaves_aprs_and_dates_raw(): void
+    {
+        $liability = new PlaidLiability();
+        $casts = $liability->getCasts();
+
+        foreach (self::LIABILITY_MONEY as $column) {
+            $this->assertArrayHasKey($column, $casts, $column);
+            $this->assertSame(PlainDecimalCast::class.':4', $casts[$column], $column);
+        }
+        $this->assertArrayHasKey('interest_rate_percentage', $casts);
+        $this->assertSame(PlainDecimalCast::class.':6', $casts['interest_rate_percentage']);
+        $this->assertSame('boolean', $casts['is_overdue'] ?? null);
+        $this->assertSame('datetime', $casts['received_at'] ?? null);
+        $this->assertArrayNotHasKey('aprs', $casts, 'no cast on aprs: the bridge must publish the string');
+        foreach (self::LIABILITY_DATES as $date) {
+            $this->assertArrayNotHasKey($date, $casts, "{$date} has no cast");
+        }
+
+        $json = '[{"type":"purchase_apr","percentage":"15.240000","balance_subject_to_apr":"1200.0000","interest_charge_amount":null}]';
+        $liability->setRawAttributes([
+            'aprs'                     => $json,
+            'last_payment_amount'      => '120.5',
+            'interest_rate_percentage' => '5.25',
+            'is_overdue'               => 1,
+            'last_payment_date'        => '2026-11-20',
+            'received_at'              => '2026-12-10 09:00:00',
+        ], true);
+
+        $this->assertSame($json, $liability->aprs, 'the raw JSON string');
+        $this->assertSame($json, $liability->toArray()['aprs'], 'the bridge publishes the string (a peer binds each key as a column value)');
+        $this->assertSame('120.5000', $liability->last_payment_amount);
+        $this->assertSame('5.250000', $liability->interest_rate_percentage);
+        $this->assertTrue($liability->is_overdue);
+        $this->assertSame('2026-11-20', $liability->last_payment_date, 'a plain Y-m-d string');
+        $this->assertSame('2026-11-20', $liability->toArray()['last_payment_date']);
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $liability->received_at);
+    }
+
+    #[Test]
+    public function a_liability_cuts_every_string_column_at_its_length(): void
+    {
+        $this->assertSame([
+            'kind'                       => 16,
+            'interest_rate_type'         => 16,
+            'loan_name'                  => 255,
+            'loan_status_type'           => 32,
+            'repayment_plan_type'        => 48,
+            'repayment_plan_description' => 255,
+            'loan_type_description'      => 255,
+            'loan_term'                  => 64,
+        ], $this->textBoundsOf(PlaidLiability::class));
+
+        $liability = new PlaidLiability();
+        foreach ($this->textBoundsOf(PlaidLiability::class) as $column => $length) {
+            $liability->{$column} = str_repeat('é', $length + 40);
+            $this->assertSame($length, mb_strlen((string) $liability->{$column}), "{$column} is cut to {$length}");
+        }
+    }
+
+    #[Test]
+    public function the_apr_list_is_total_and_never_throws(): void
+    {
+        $liability = new PlaidLiability();
+
+        $liability->setRawAttributes(['aprs' => '[{"type":"purchase_apr","percentage":"15.240000","balance_subject_to_apr":null,"interest_charge_amount":"1.0000"}]'], true);
+        $this->assertSame(
+            [['type' => 'purchase_apr', 'percentage' => '15.240000', 'balance_subject_to_apr' => null, 'interest_charge_amount' => '1.0000']],
+            $liability->aprList()
+        );
+
+        foreach (['not json', '{"type":"x"}', '"text"', '7', 'null', '', '[1,"x",null]'] as $raw) {
+            $liability->setRawAttributes(['aprs' => $raw], true);
+            $this->assertSame([], $liability->aprList(), 'malformed: '.var_export($raw, true));
+        }
+
+        $liability->setRawAttributes(['aprs' => '[1,{"type":"cash_apr","percentage":"2.000000","balance_subject_to_apr":null,"interest_charge_amount":null},"x"]'], true);
+        $this->assertCount(1, $liability->aprList(), 'a non-object entry is skipped');
+        $this->assertSame('cash_apr', $liability->aprList()[0]['type']);
+
+        $liability->setRawAttributes(['aprs' => null], true);
+        $this->assertSame([], $liability->aprList());
+    }
+
+    #[Test]
+    public function a_liability_belongs_to_its_item_and_account(): void
+    {
+        $liability = new PlaidLiability();
+
+        $item = $liability->item();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\BelongsTo::class, $item);
+        $this->assertInstanceOf(PlaidItem::class, $item->getRelated());
+        $this->assertSame('plaid_item_id', $item->getForeignKeyName());
+
+        $account = $liability->account();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\BelongsTo::class, $account);
+        $this->assertInstanceOf(PlaidAccount::class, $account->getRelated());
+        $this->assertSame('plaid_account_id', $account->getForeignKeyName());
+    }
+
+    #[Test]
+    public function the_three_per_node_liability_models_are_uuid_keyed_unbridged_and_never_soft_deleted(): void
+    {
+        foreach ([PlaidLiabilityCheck::class, PlaidConsentStep::class, PlaidProductRefusal::class] as $model) {
+            $uses = class_uses_recursive($model);
+
+            $this->assertContains(HasUuids::class, $uses, "{$model} has a UUID key");
+            $this->assertContains(CutsPlaidText::class, $uses, "{$model} cuts its text");
+            $this->assertNotContains(SoftDeletes::class, $uses, "{$model}: a soft-deleted row would keep its unique key and block every later claim");
+            $this->assertNotContains(EloquentMultiChainBridge::class, $uses, "{$model} is per-node bookkeeping and never bridged");
+        }
+        $this->assertSame('plaid_liability_checks', (new PlaidLiabilityCheck())->getTable());
+        $this->assertSame('plaid_consent_steps', (new PlaidConsentStep())->getTable());
+        $this->assertSame('plaid_product_refusals', (new PlaidProductRefusal())->getTable());
+    }
+
+    #[Test]
+    public function the_per_node_liability_models_hide_their_fences_and_error_codes(): void
+    {
+        $this->assertEqualsCanonicalizing(['attempt_id', 'last_error_code'], array_values(array_intersect((new PlaidLiabilityCheck())->getHidden(), ['attempt_id', 'last_error_code'])));
+        $this->assertEqualsCanonicalizing(['confirm_attempt_id', 'last_error_code'], array_values(array_intersect((new PlaidConsentStep())->getHidden(), ['confirm_attempt_id', 'last_error_code'])));
+
+        $check = (new PlaidLiabilityCheck())->forceFill(['attempt_id' => 'SENTINEL-ATTEMPT', 'last_error_code' => 'SENTINEL_CODE', 'outcome' => 'ok']);
+        $this->assertStringNotContainsString('SENTINEL', json_encode($check->toArray()));
+        $step = (new PlaidConsentStep())->forceFill(['confirm_attempt_id' => 'SENTINEL-ATTEMPT', 'last_error_code' => 'SENTINEL_CODE', 'outcome' => 'granted']);
+        $this->assertStringNotContainsString('SENTINEL', json_encode($step->toArray()));
+    }
+
+    #[Test]
+    public function the_per_node_liability_models_cut_their_text_and_cast_their_instants(): void
+    {
+        $this->assertSame(
+            ['state' => 16, 'outcome' => 24, 'message' => 255, 'last_error_code' => 64],
+            $this->textBoundsOf(PlaidLiabilityCheck::class)
+        );
+        $this->assertSame(
+            ['state' => 16, 'product' => 32, 'outcome' => 24, 'last_error_code' => 64],
+            $this->textBoundsOf(PlaidConsentStep::class)
+        );
+        $this->assertSame(
+            ['key_fingerprint' => 64, 'product' => 32, 'last_error_code' => 64],
+            $this->textBoundsOf(PlaidProductRefusal::class)
+        );
+
+        foreach ([PlaidLiabilityCheck::class, PlaidConsentStep::class, PlaidProductRefusal::class] as $class) {
+            $model = new $class();
+            foreach ($this->textBoundsOf($class) as $column => $length) {
+                $model->{$column} = str_repeat('x', $length + 40);
+                $this->assertSame($length, mb_strlen((string) $model->{$column}), "{$class} {$column} is cut to {$length}");
+            }
+        }
+
+        $check = new PlaidLiabilityCheck();
+        $check->setRawAttributes(['requested_at' => '2026-12-10 10:00:00', 'received_at' => '2026-12-10 10:00:05'], true);
+        foreach (['requested_at', 'received_at'] as $column) {
+            $this->assertInstanceOf(\Carbon\CarbonInterface::class, $check->{$column}, $column);
+        }
+        $step = new PlaidConsentStep();
+        $step->setRawAttributes(['started_at' => '2026-12-10 10:00:00', 'confirm_claimed_at' => '2026-12-10 10:01:00', 'confirmed_at' => '2026-12-10 10:01:05'], true);
+        foreach (['started_at', 'confirm_claimed_at', 'confirmed_at'] as $column) {
+            $this->assertInstanceOf(\Carbon\CarbonInterface::class, $step->{$column}, $column);
+        }
+        $refusal = new PlaidProductRefusal();
+        $refusal->setRawAttributes(['retry_at' => '2026-12-11 10:00:00'], true);
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $refusal->retry_at);
+    }
+
+    #[Test]
+    public function saving_the_per_node_liability_rows_publishes_nothing_on_the_bridge(): void
+    {
+        $user = $this->makeUser();
+        $bridge = $this->enableRecordingBridge();
+        $itemId = (string) Str::uuid();
+
+        (new PlaidLiabilityCheck())->forceFill([
+            'plaid_item_id' => $itemId, 'user_id' => $user->id, 'state' => 'requesting',
+            'attempt_id' => (string) Str::uuid(), 'requested_at' => now(), 'recent_requests' => (string) now()->getTimestamp(),
+        ])->save();
+        (new PlaidConsentStep())->forceFill([
+            'plaid_item_id' => $itemId, 'user_id' => $user->id, 'product' => 'liabilities', 'state' => 'started', 'started_at' => now(),
+        ])->save();
+        (new PlaidProductRefusal())->forceFill([
+            'user_id' => $user->id, 'key_fingerprint' => str_repeat('a', 64), 'product' => 'liabilities', 'retry_at' => now()->addDay(),
+        ])->save();
+
+        $this->assertSame(1, PlaidLiabilityCheck::count(), 'premise: the check row was written');
+        $this->assertSame(1, PlaidConsentStep::count(), 'premise: the step row was written');
+        $this->assertSame(1, PlaidProductRefusal::count(), 'premise: the refusal row was written');
+        $this->assertSame([], $bridge->streams(), 'per-node rows publish nothing');
+    }
+
+    #[Test]
+    public function a_consent_step_counts_its_confirmations_from_zero(): void
+    {
+        $step = new PlaidConsentStep();
+
+        $this->assertContains('confirm_attempts', $step->getFillable());
+        $this->assertSame('integer', $step->getCasts()['confirm_attempts'] ?? null);
+        $this->assertSame(0, $step->confirm_attempts, 'a new instance defaults to 0');
+
+        $step->setRawAttributes(['confirm_attempts' => '3'], true);
+        $this->assertSame(3, $step->confirm_attempts);
+    }
+
+    #[Test]
+    public function an_item_carries_its_consented_products_and_stays_bridged(): void
+    {
+        $item = new PlaidItem();
+
+        $this->assertContains('consented_products', $item->getFillable());
+        $this->assertContains('consented_products_at', $item->getFillable());
+        $this->assertSame('datetime', $item->getCasts()['consented_products_at'] ?? null);
+        $this->assertArrayNotHasKey('consented_products', $item->getCasts(), 'a string, not an array cast: the bridge publishes it as is');
+        $this->assertSame(255, $this->textBoundsOf(PlaidItem::class)['consented_products'] ?? null);
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidItem::class));
+
+        $this->assertSame(['transactions'], $item->consentedProducts(), 'a new instance reads transactions');
+        $this->assertTrue($item->hasConsented('transactions'));
+        $this->assertFalse($item->hasConsented('liabilities'));
+
+        $item->setRawAttributes(['consented_products' => 'transactions,liabilities', 'consented_products_at' => '2026-12-10 09:00:00'], true);
+        $this->assertSame(['liabilities', 'transactions'], $item->consentedProducts(), 'sorted');
+        $this->assertTrue($item->hasConsented('liabilities'));
+        $this->assertInstanceOf(\Carbon\CarbonInterface::class, $item->consented_products_at);
+        $this->assertSame('transactions,liabilities', $item->toArray()['consented_products'], 'published as the stored string');
+
+        $item->setRawAttributes(['consented_products' => 'liabilities_extra,transactions'], true);
+        $this->assertFalse($item->hasConsented('liabilities'), 'whole-token match only');
+        $this->assertTrue($item->hasConsented('liabilities_extra'));
+
+        $item->consented_products = str_repeat('x', 300);
+        $this->assertSame(255, mb_strlen((string) $item->consented_products), 'cut to 255');
+    }
+
+    #[Test]
+    public function an_item_relates_to_its_liability_rows_check_and_steps_and_has_no_relation_called_liabilities(): void
+    {
+        $item = new PlaidItem();
+
+        $rows = $item->liabilityRows();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasMany::class, $rows);
+        $this->assertInstanceOf(PlaidLiability::class, $rows->getRelated());
+        $this->assertSame('plaid_item_id', $rows->getForeignKeyName());
+
+        $check = $item->liabilityCheck();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasOne::class, $check);
+        $this->assertInstanceOf(PlaidLiabilityCheck::class, $check->getRelated());
+        $this->assertSame('plaid_item_id', $check->getForeignKeyName());
+
+        $steps = $item->consentSteps();
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasMany::class, $steps);
+        $this->assertInstanceOf(PlaidConsentStep::class, $steps->getRelated());
+        $this->assertSame('plaid_item_id', $steps->getForeignKeyName());
+
+        $this->assertFalse(method_exists(PlaidItem::class, 'liabilities'), 'the resource key liabilities is a status, never a relation');
+    }
+
+    #[Test]
+    public function an_account_has_one_liability_row(): void
+    {
+        $relation = (new PlaidAccount())->liability();
+
+        $this->assertInstanceOf(\Illuminate\Database\Eloquent\Relations\HasOne::class, $relation);
+        $this->assertInstanceOf(PlaidLiability::class, $relation->getRelated());
+        $this->assertSame('plaid_account_id', $relation->getForeignKeyName());
+    }
+
+    #[Test]
+    public function an_institution_carries_a_nullable_boolean_supports_liabilities_and_stays_bridged(): void
+    {
+        $institution = new PlaidInstitution();
+
+        $this->assertContains('supports_liabilities', $institution->getFillable());
+        $this->assertSame('boolean', $institution->getCasts()['supports_liabilities'] ?? null);
+        $this->assertArrayNotHasKey('supports_liabilities', $this->textBoundsOf(PlaidInstitution::class), 'never text');
+
+        $institution->setRawAttributes(['supports_liabilities' => 1], true);
+        $this->assertTrue($institution->supports_liabilities);
+        $institution->setRawAttributes(['supports_liabilities' => 0], true);
+        $this->assertFalse($institution->supports_liabilities);
+        $institution->setRawAttributes(['supports_liabilities' => null], true);
+        $this->assertNull($institution->supports_liabilities, 'null stays null (not known)');
+
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidInstitution::class));
+    }
+
+    #[Test]
+    public function an_institution_publishes_supports_liabilities_as_a_boolean_or_null_never_a_string(): void
+    {
+        $bridge = $this->enableRecordingBridge();
+        $userId = $this->makeUser()->id;
+
+        foreach ([true, false, null] as $i => $flag) {
+            $institution = new PlaidInstitution();
+            $institution->forceFill([
+                'id'                   => (string) Str::uuid(),
+                'user_id'              => $userId,
+                'institution_id'       => 'ins_flag_'.$i,
+                'name'                 => 'Flag Bank '.$i,
+                'supports_liabilities' => $flag,
+            ])->save();
+        }
+
+        $payloads = $bridge->payloadsFor('plaid_institutions');
+        $this->assertCount(3, $payloads);
+        $published = [];
+        foreach ($payloads as $payload) {
+            $data = $payload['tableData'];
+            $this->assertArrayHasKey('supports_liabilities', $data);
+            $published[$data['institution_id']] = $data['supports_liabilities'];
+        }
+        $this->assertSame(['ins_flag_0' => true, 'ins_flag_1' => false, 'ins_flag_2' => null], $published);
     }
 
     private function streamOf(object $model): ?string

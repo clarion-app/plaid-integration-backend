@@ -382,6 +382,115 @@ class HealthScheduleTest extends TestCase
         $this->assertSame(10, config('plaid-integration.recurring_mutex_minutes'));
         $this->assertSame(30, config('plaid-integration.recurring_http_timeout_seconds'));
         $this->assertSame(10, config('plaid-integration.recurring_http_connect_timeout_seconds'));
+
+        // The liability settings and their defaults.
+        $this->assertSame(24, config('plaid-integration.liabilities_check_hours'));
+        $this->assertSame(60, config('plaid-integration.liabilities_min_interval_minutes'));
+        $this->assertSame(4, config('plaid-integration.liabilities_max_requests_per_day'));
+        $this->assertSame(24, config('plaid-integration.liabilities_plan_unavailable_hours'));
+        $this->assertSame(7, config('plaid-integration.liabilities_institution_unavailable_days'));
+        $this->assertSame(10, config('plaid-integration.liabilities_calls_per_run'));
+        $this->assertSame(45, config('plaid-integration.liabilities_run_seconds'));
+        $this->assertSame(10, config('plaid-integration.liabilities_mutex_minutes'));
+        $this->assertSame(30, config('plaid-integration.liabilities_http_timeout_seconds'));
+        $this->assertSame(10, config('plaid-integration.liabilities_http_connect_timeout_seconds'));
+        $this->assertSame(240, config('plaid-integration.consent_step_window_minutes'));
+        $this->assertSame(30, config('plaid-integration.consent_confirm_busy_seconds'));
+        $this->assertTrue(config('plaid-integration.liabilities_on_new_links'), 'a PHP boolean, true until the person check on billing says otherwise');
+    }
+
+    /** @return array<string, array{0: string, 1: mixed, 2?: array<string, mixed>}> key, bad value, other settings to set first */
+    public static function badLiabilitySettings(): array
+    {
+        return [
+            'liabilities_check_hours of 23'                      => ['liabilities_check_hours', 23],
+            'liabilities_min_interval_minutes of 59'             => ['liabilities_min_interval_minutes', 59],
+            'liabilities_max_requests_per_day of 0'              => ['liabilities_max_requests_per_day', 0],
+            'liabilities_max_requests_per_day of 5'              => ['liabilities_max_requests_per_day', 5],
+            'liabilities_plan_unavailable_hours of 23'           => ['liabilities_plan_unavailable_hours', 23],
+            'liabilities_institution_unavailable_days of 6'      => ['liabilities_institution_unavailable_days', 6],
+            'liabilities_calls_per_run of 0'                     => ['liabilities_calls_per_run', 0],
+            'liabilities_run_seconds of 300'                     => ['liabilities_run_seconds', 300],
+            'liabilities_mutex_minutes of 0'                     => ['liabilities_mutex_minutes', 0],
+            'liabilities_http_timeout_seconds of 0'              => ['liabilities_http_timeout_seconds', 0],
+            'liabilities_http_timeout_seconds of 61'             => ['liabilities_http_timeout_seconds', 61],
+            'liabilities_http_connect_timeout_seconds of 0'      => ['liabilities_http_connect_timeout_seconds', 0],
+            'liabilities_http_connect_timeout_seconds above the timeout' => ['liabilities_http_connect_timeout_seconds', 31, ['liabilities_http_timeout_seconds' => 30]],
+            'consent_step_window_minutes of 0'                   => ['consent_step_window_minutes', 0],
+            'consent_step_window_minutes of 241'                 => ['consent_step_window_minutes', 241],
+            'consent_confirm_busy_seconds below the health timeouts plus five' => ['consent_confirm_busy_seconds', 19, ['health_http_timeout_seconds' => 10, 'health_http_connect_timeout_seconds' => 5]],
+            'liabilities_on_new_links as the string true'        => ['liabilities_on_new_links', 'true'],
+            'liabilities_on_new_links as the integer 1'          => ['liabilities_on_new_links', 1],
+            'liabilities_on_new_links as null'                   => ['liabilities_on_new_links', null],
+        ];
+    }
+
+    #[DataProvider('badLiabilitySettings')]
+    #[Test]
+    public function booting_with_a_liability_setting_outside_its_bounds_throws_and_names_the_key(string $key, mixed $value, array $others = []): void
+    {
+        $this->assertSame(24, config('plaid-integration.liabilities_check_hours'), 'premise: the liability settings exist at their defaults');
+        foreach ($others as $other => $otherValue) {
+            config(['plaid-integration.'.$other => $otherValue]);
+        }
+        config(['plaid-integration.'.$key => $value]);
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage($key);
+
+        $provider->boot();
+    }
+
+    #[Test]
+    public function the_liability_boundaries_themselves_boot(): void
+    {
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+        $this->assertSame(24, config('plaid-integration.liabilities_check_hours'), 'premise: the liability settings exist at their defaults');
+
+        // The low edge of each guarded range is accepted; one step beyond is refused above.
+        config([
+            'plaid-integration.liabilities_check_hours'                  => 24,
+            'plaid-integration.liabilities_min_interval_minutes'         => 60,
+            'plaid-integration.liabilities_max_requests_per_day'         => 1,
+            'plaid-integration.liabilities_plan_unavailable_hours'       => 24,
+            'plaid-integration.liabilities_institution_unavailable_days' => 7,
+            'plaid-integration.liabilities_calls_per_run'                => 1,
+            'plaid-integration.liabilities_run_seconds'                  => 299,
+            'plaid-integration.liabilities_mutex_minutes'                => 1,
+            'plaid-integration.liabilities_http_timeout_seconds'         => 1,
+            'plaid-integration.liabilities_http_connect_timeout_seconds' => 1,
+            'plaid-integration.consent_step_window_minutes'              => 1,
+            'plaid-integration.consent_confirm_busy_seconds'             => 20,
+        ]);
+        $provider->boot();
+
+        // The high edge.
+        config([
+            'plaid-integration.liabilities_max_requests_per_day'         => 4,
+            'plaid-integration.liabilities_http_timeout_seconds'         => 60,
+            'plaid-integration.liabilities_http_connect_timeout_seconds' => 60,
+            'plaid-integration.consent_step_window_minutes'              => 240,
+        ]);
+        $provider->boot();
+
+        $this->addToAssertionCount(1);
+        $this->assertSame(60, config('plaid-integration.liabilities_http_connect_timeout_seconds'), 'premise: the override reached the guard');
+    }
+
+    #[Test]
+    public function both_boolean_values_of_the_new_link_switch_boot(): void
+    {
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+        $this->assertTrue(config('plaid-integration.liabilities_on_new_links'), 'premise: the key exists');
+
+        foreach ([true, false] as $value) {
+            config(['plaid-integration.liabilities_on_new_links' => $value]);
+            $provider->boot();
+            $this->assertSame($value, config('plaid-integration.liabilities_on_new_links'), 'the override reached the guard');
+        }
+
+        $this->addToAssertionCount(1);
     }
 
     #[Test]

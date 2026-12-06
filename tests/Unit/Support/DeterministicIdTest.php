@@ -167,4 +167,36 @@ class DeterministicIdTest extends TestCase
         $this->assertNotSame($base, DeterministicId::account(self::USER_A, 'same-plaid-id'));
         $this->assertNotSame($base, DeterministicId::institution(self::USER_A, 'same-plaid-id'));
     }
+
+    #[Test]
+    public function a_liability_id_is_a_v5_uuid_in_its_own_namespace_named_user_colon_account(): void
+    {
+        $id = DeterministicId::liability(self::USER_A, 'acc-fixture-1');
+
+        $this->assertTrue(Uuid::isValid($id), "'{$id}' is not a UUID");
+        $fields = Uuid::fromString($id)->getFields();
+        $this->assertSame(5, $fields->getVersion());
+        $this->assertSame(Uuid::RFC_4122, $fields->getVariant());
+        $this->assertSame('5f1b7a8e-3c2d-4e6f-9a1b-144000000001', DeterministicId::LIABILITY_NAMESPACE);
+        $this->assertSame(
+            Uuid::uuid5('5f1b7a8e-3c2d-4e6f-9a1b-144000000001', self::USER_A.':acc-fixture-1')->toString(),
+            $id,
+            'the name hashed is "{userId}:{plaidAccountId}"'
+        );
+        $this->assertSame($id, DeterministicId::liability(self::USER_A, 'acc-fixture-1'), 'the same inputs give the same id');
+    }
+
+    #[Test]
+    public function a_liability_id_differs_per_user_and_per_account_and_from_every_other_kind_of_id(): void
+    {
+        $base = DeterministicId::liability(self::USER_A, 'same-plaid-id');
+
+        $this->assertTrue(Uuid::isValid($base), 'premise: a real id');
+        $this->assertNotSame($base, DeterministicId::liability(self::USER_B, 'same-plaid-id'));
+        $this->assertNotSame($base, DeterministicId::liability(self::USER_A, 'other-plaid-id'));
+        $this->assertNotSame($base, DeterministicId::account(self::USER_A, 'same-plaid-id'));
+        $this->assertNotSame($base, DeterministicId::transaction(self::USER_A, 'same-plaid-id'));
+        $this->assertNotSame($base, DeterministicId::recurringStream(self::USER_A, 'same-plaid-id'));
+    }
 }
+

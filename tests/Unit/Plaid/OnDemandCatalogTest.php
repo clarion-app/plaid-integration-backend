@@ -515,4 +515,198 @@ class OnDemandCatalogTest extends TestCase
         }
         $this->assertCount(8, $sentences, 'eight different situations, eight different sentences');
     }
+
+    // ---- The fourth action, liabilities ----
+
+    private const LIABILITIES = 'liabilities';
+
+    private const LIABILITY_CONSENT = 'This link has not granted liability details. Use Add liability details to grant them.';
+    private const LIABILITY_PLAN = 'Your Plaid account does not include liability details. Ask Plaid to enable it.';
+    private const LIABILITY_INSTITUTION = 'This institution does not offer liability details.';
+    private const LIABILITY_KEYS = 'Plaid did not accept your Plaid keys, so liability details could not be updated. Check your keys in Plaid settings.';
+    private const LIABILITY_SLOW_DOWN = 'Plaid asked Clarion to slow down, so liability details could not be updated. Clarion will try again later.';
+    private const LIABILITY_INSTITUTION_DOWN = 'Your institution did not respond, so liability details could not be updated. Clarion will try again later.';
+    private const LIABILITY_UNREACHABLE = 'Clarion could not reach Plaid, so liability details could not be updated. Clarion will try again later.';
+    private const LIABILITY_PLAIN = 'Liability details could not be updated. Clarion will try again later.';
+
+    #[Test]
+    public function l0_no_liability_accounts_is_the_no_accounts_kind_with_no_sentence(): void
+    {
+        $result = OnDemandCatalog::classify($this->plaid('ITEM_ERROR', 'NO_LIABILITY_ACCOUNTS'), self::LIABILITIES);
+
+        $this->assertSame('no_accounts', $result['kind']);
+        $this->assertSame(OnDemandCatalog::KIND_NO_ACCOUNTS, $result['kind']);
+        if (array_key_exists('message', $result)) {
+            $this->assertNull($result['message'], 'nothing to say');
+        }
+    }
+
+    #[Test]
+    public function l1_additional_consent_required_is_unavailable_for_the_consent_reason_with_the_consent_sentence(): void
+    {
+        $result = OnDemandCatalog::classify($this->plaid('INVALID_REQUEST', 'ADDITIONAL_CONSENT_REQUIRED'), self::LIABILITIES);
+
+        $this->assertSame('unavailable', $result['kind']);
+        $this->assertSame('consent', $result['reason']);
+        $this->assertSame(OnDemandCatalog::REASON_CONSENT, $result['reason']);
+        $this->assertSame(self::LIABILITY_CONSENT, $result['message']);
+        $this->assertSame(self::LIABILITY_CONSENT, OnDemandCatalog::CONSENT_MESSAGES[self::LIABILITIES]);
+    }
+
+    #[Test]
+    public function the_two_plan_codes_are_unavailable_for_the_plan_and_the_unsupported_product_for_the_institution(): void
+    {
+        foreach (['INVALID_PRODUCT' => 'INVALID_INPUT', 'PRODUCT_NOT_ENABLED' => 'ITEM_ERROR'] as $code => $type) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code), self::LIABILITIES);
+
+            $this->assertSame('unavailable', $result['kind'], $code);
+            $this->assertSame('plan', $result['reason'], $code);
+            $this->assertSame(self::LIABILITY_PLAN, $result['message'], $code);
+        }
+
+        $institution = OnDemandCatalog::classify($this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'), self::LIABILITIES);
+        $this->assertSame('unavailable', $institution['kind']);
+        $this->assertSame('institution', $institution['reason']);
+        $this->assertSame(self::LIABILITY_INSTITUTION, $institution['message']);
+    }
+
+    #[Test]
+    public function a_link_level_error_is_a_link_kind_with_the_downloads_sentence_for_liabilities(): void
+    {
+        foreach ([
+            ['ITEM_ERROR', 'ITEM_LOGIN_REQUIRED'],
+            ['INVALID_INPUT', 'INVALID_ACCESS_TOKEN'],
+            ['ITEM_ERROR', 'ITEM_NOT_FOUND'],
+        ] as [$type, $code]) {
+            $error = $this->plaid($type, $code);
+            $result = OnDemandCatalog::classify($error, self::LIABILITIES);
+
+            $this->assertSame('link', $result['kind'], $code);
+            $this->assertSame(ErrorCatalog::message($error), $result['message'], $code);
+            $this->assertSame(ErrorCatalog::outcome($error), $result['outcome'], $code);
+        }
+    }
+
+    #[Test]
+    public function rejected_plaid_keys_are_the_keys_kind_for_liabilities(): void
+    {
+        foreach ([['INVALID_INPUT', 'INVALID_API_KEYS'], ['INVALID_INPUT', 'UNAUTHORIZED_ENVIRONMENT']] as [$type, $code]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code, 401), self::LIABILITIES);
+
+            $this->assertSame('keys', $result['kind'], $code);
+            $this->assertSame(self::LIABILITY_KEYS, $result['message'], $code);
+        }
+    }
+
+    #[Test]
+    public function every_other_failure_is_temporary_with_its_own_liability_sentence(): void
+    {
+        foreach (['TRANSACTIONS_LIMIT', 'ACCOUNTS_LIMIT', 'RATE_LIMIT'] as $code) {
+            $result = OnDemandCatalog::classify($this->plaid('RATE_LIMIT_EXCEEDED', $code, 429), self::LIABILITIES);
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame(self::LIABILITY_SLOW_DOWN, $result['message'], $code);
+        }
+
+        foreach (['INSTITUTION_DOWN', 'INSTITUTION_NOT_RESPONDING', 'INSTITUTION_NOT_AVAILABLE', 'INSTITUTION_NO_LONGER_SUPPORTED'] as $code) {
+            $result = OnDemandCatalog::classify($this->plaid('INSTITUTION_ERROR', $code), self::LIABILITIES);
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame(self::LIABILITY_INSTITUTION_DOWN, $result['message'], $code);
+        }
+
+        foreach ([
+            $this->noAnswer(),
+            $this->notPlaidJson(500),
+            $this->plaid('API_ERROR', 'INTERNAL_SERVER_ERROR', 500),
+            $this->plaid('API_ERROR', 'PLANNED_MAINTENANCE', 503),
+        ] as $error) {
+            $result = OnDemandCatalog::classify($error, self::LIABILITIES);
+            $this->assertSame('temporary', $result['kind'], (string) $error->errorCode);
+            $this->assertSame(self::LIABILITY_UNREACHABLE, $result['message'], (string) $error->errorCode);
+        }
+
+        foreach ([
+            ['ITEM_ERROR', 'PRODUCT_NOT_READY'],
+            ['INVALID_INPUT', 'INVALID_ACCOUNT_ID'],
+            ['INVALID_REQUEST', 'INVALID_FIELD'],
+            ['SOMETHING_NEW', 'NEVER_SEEN_BEFORE'],
+        ] as [$type, $code]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code), self::LIABILITIES);
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame(self::LIABILITY_PLAIN, $result['message'], $code);
+        }
+    }
+
+    #[Test]
+    public function the_two_unavailable_codes_are_never_a_link_kind_for_liabilities(): void
+    {
+        foreach (['PRODUCTS_NOT_SUPPORTED', 'PRODUCT_NOT_ENABLED'] as $code) {
+            $this->assertNotSame('link', OnDemandCatalog::classify($this->plaid('ITEM_ERROR', $code), self::LIABILITIES)['kind'], $code);
+        }
+    }
+
+    #[Test]
+    public function the_liability_only_rules_change_nothing_for_the_other_three_actions(): void
+    {
+        foreach ([self::FETCH, self::BALANCE, self::RECURRING] as $action) {
+            foreach (['NO_LIABILITY_ACCOUNTS', 'ADDITIONAL_CONSENT_REQUIRED'] as $code) {
+                $result = OnDemandCatalog::classify($this->plaid('ITEM_ERROR', $code), $action);
+
+                $this->assertNotSame('no_accounts', $result['kind'], "{$code} for {$action}");
+                $this->assertArrayNotHasKey('reason', $result, "{$code} for {$action}: no consent reason");
+                $this->assertSame('temporary', $result['kind'], "{$code} for {$action} classifies as any unknown code does");
+            }
+        }
+    }
+
+    #[Test]
+    public function the_new_names_and_the_sentence_tables_exist_for_liabilities(): void
+    {
+        $this->assertSame('liabilities', OnDemandCatalog::ACTION_LIABILITIES);
+        $this->assertSame('no_accounts', OnDemandCatalog::KIND_NO_ACCOUNTS);
+        $this->assertSame('consent', OnDemandCatalog::REASON_CONSENT);
+
+        $class = new ReflectionClass(OnDemandCatalog::class);
+        foreach (['PLAN_MESSAGES', 'INSTITUTION_UNSUPPORTED_MESSAGES', 'KEYS_MESSAGES', 'RATE_LIMIT_MESSAGES', 'INSTITUTION_MESSAGES', 'UNREACHABLE_MESSAGES', 'PLAIN_MESSAGES'] as $table) {
+            $entries = $class->getConstant($table);
+            $this->assertIsArray($entries, $table);
+            $this->assertArrayHasKey('liabilities', $entries, "{$table} has a liabilities entry");
+            $this->assertIsString($entries['liabilities']);
+            $this->assertLessThanOrEqual(255, mb_strlen($entries['liabilities']), $table);
+        }
+
+        $consent = $class->getConstant('CONSENT_MESSAGES');
+        $this->assertIsArray($consent);
+        $this->assertSame([self::LIABILITIES => self::LIABILITY_CONSENT], $consent);
+    }
+
+    #[Test]
+    public function every_liability_sentence_is_a_distinct_constant_within_255_characters_with_no_placeholder(): void
+    {
+        $errors = [
+            $this->plaid('ITEM_ERROR', 'NO_LIABILITY_ACCOUNTS'),
+            $this->plaid('INVALID_REQUEST', 'ADDITIONAL_CONSENT_REQUIRED'),
+            $this->plaid('INVALID_INPUT', 'INVALID_PRODUCT'),
+            $this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'),
+            $this->plaid('INVALID_INPUT', 'INVALID_API_KEYS', 401),
+            $this->plaid('RATE_LIMIT_EXCEEDED', 'TRANSACTIONS_LIMIT', 429),
+            $this->plaid('INSTITUTION_ERROR', 'INSTITUTION_DOWN'),
+            $this->noAnswer(),
+            $this->plaid('INVALID_REQUEST', 'INVALID_FIELD'),
+        ];
+
+        $sentences = [];
+        foreach ($errors as $error) {
+            $result = OnDemandCatalog::classify($error, self::LIABILITIES);
+            if (!array_key_exists('message', $result) || $result['message'] === null) {
+                continue;
+            }
+            $message = $result['message'];
+
+            $this->assertLessThanOrEqual(255, mb_strlen($message), $message);
+            $this->assertStringNotContainsString('{', $message, 'no placeholder of any kind');
+            $this->assertSame($message, OnDemandCatalog::classify($error, self::LIABILITIES)['message'], 'a constant: the same answer every time');
+            $sentences[$message] = true;
+        }
+        $this->assertCount(7, $sentences, 'seven different situations with a sentence, seven different sentences');
+    }
 }
