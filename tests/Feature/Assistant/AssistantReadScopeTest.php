@@ -33,6 +33,7 @@ class AssistantReadScopeTest extends TestCase
     use LinksInstitutions, SeedsLogoRows, StoresLogoBytes;
     use \Tests\Feature\Concerns\FetchesFromBank, \Tests\Feature\Concerns\ReadsRealtimeBalance;
     use \Tests\Feature\Concerns\ChecksRecurring;
+    use \Tests\Feature\Concerns\ChecksLiabilities;
 
     protected function defineDatabaseMigrations(): void
     {
@@ -418,5 +419,121 @@ class AssistantReadScopeTest extends TestCase
         $this->assertEquals($streamsBefore, DB::table('plaid_recurring_streams')->get()->all(), 'no offered operation wrote a stream');
         $this->assertEquals($checksBefore, DB::table('plaid_recurring_checks')->get()->all(), 'or a check row');
         $this->assertSame($pathsBefore, $plaid->paths(), 'and none of them asked Plaid for anything');
+    }
+
+    // ---- liability detail (spec 144 G25, FR-026, SC-008) --------------------
+
+    /**
+     * An owner with a card and a student loan, another user with a card, both
+     * consented and asked through the real `plaid:check-liabilities`, and the
+     * five offered operations indexed.
+     *
+     * @return array{owner: \ClarionApp\Backend\Models\User, other: \ClarionApp\Backend\Models\User, ownerItem: string, otherItem: string, plaid: \Tests\Support\ScriptedPlaidTransport}
+     */
+    private function ownerWithLiabilities(): array
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $owner = $this->makeUser();
+        $other = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $this->sentinelCredentials($other);
+        $plaid = $this->scriptPlaidRoutes();
+        $ownerItem = $this->linkAccountsLink($owner, $plaid, 'own', [['card', 'credit', 'credit card'], ['student', 'loan', 'student']]);
+        $otherItem = $this->linkCardLink($other, $plaid, 'oth');
+        $this->recordConsent([$ownerItem, $otherItem]);
+        $this->answerLiabilitiesWith($plaid, function (array $body) {
+            return $this->linkKeyOfToken((string) ($body['access_token'] ?? '')) === 'own'
+                ? PlaidResponses::liabilitiesGet(
+                    credit: [PlaidResponses::creditLiability('acc-own-card', ['last_statement_balance' => 712.33])],
+                    student: [PlaidResponses::studentLiability('acc-own-student', ['loan_name' => 'Owner Direct Loan'])],
+                )
+                : PlaidResponses::liabilitiesGet(credit: [PlaidResponses::creditLiability('acc-oth-card', ['last_statement_balance' => 4242.42])]);
+        });
+        $this->runLiabilityCheck();
+        $this->assertSame(3, DB::table('plaid_liabilities')->count(), 'premise: the detail of both users was stored');
+        (new ReindexOperationsJob())->handle();
+
+        return compact('owner', 'other', 'ownerItem', 'otherItem', 'plaid');
+    }
+
+    #[Test]
+    public function links_list_and_links_show_called_as_the_assistant_would_return_the_owners_liability_detail_the_record_and_the_status_and_none_of_another_users(): void
+    {
+        ['owner' => $owner, 'ownerItem' => $ownerItem, 'otherItem' => $otherItem] = $this->ownerWithLiabilities();
+        $list = $this->offeredCall('plaidIntegration.links.list');
+        $show = $this->offeredCall('plaidIntegration.links.show');
+
+        $listed = $this->actingAs($owner, 'api')->json($list['method'], $list['path'])->assertOk();
+        $shown = $this->actingAs($owner, 'api')->json($show['method'], str_replace('{id}', $ownerItem, $show['path']))->assertOk();
+
+        $this->assertSame([$ownerItem], array_column($listed->json('data'), 'id'), 'only the owner\'s link');
+        foreach ([$listed->json('data.0'), $shown->json('data')] as $item) {
+            $this->assertSame($ownerItem, $item['id']);
+            $this->assertSame(['liabilities', 'transactions'], $item['consented_products'], 'the record');
+            $this->assertSame('current', $item['liabilities']['state'], 'the status');
+            $this->assertNotNull($item['liabilities']['received_at']);
+            $byId = array_column($item['accounts'], null, 'id');
+            $card = $byId[DeterministicId::account((string) $owner->id, 'acc-own-card')];
+            $this->assertSame('712.3300', $card['liability']['last_statement_balance'], 'the value');
+            $this->assertSame('USD', $card['currency_code'], 'in its currency');
+            $this->assertSame('Owner Direct Loan', $byId[DeterministicId::account((string) $owner->id, 'acc-own-student')]['liability']['loan_name']);
+        }
+        $text = $listed->getContent().$shown->getContent();
+        foreach (['4242.42', 'acc-oth-card', $otherItem, '9921', 'req-', self::SENTINEL_SECRET, self::SENTINEL_CLIENT_ID, self::SENTINEL_ACCESS_TOKEN, 'SENTINEL-STUDENT-ACCOUNT-NUMBER'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text, "the assistant is never given {$forbidden}");
+        }
+        $this->actingAs($owner, 'api')->json($show['method'], str_replace('{id}', $otherItem, $show['path']))->assertStatus(404);
+    }
+
+    #[Test]
+    public function a_failed_liability_check_reaches_the_assistant_as_the_fixed_sentence_and_none_of_plaids_words(): void
+    {
+        ['owner' => $owner, 'ownerItem' => $ownerItem, 'plaid' => $plaid] = $this->ownerWithLiabilities();
+        $words = 'Plaid internal detail 9921 about the institution';
+        $plaid->routeAlways(self::LIABILITIES_PATH, fn () => PlaidResponses::error('API_ERROR', 'INTERNAL_SERVER_ERROR', $words, 500, $words));
+        $this->travel(25)->hours();
+        $this->runLiabilityCheck();
+        $show = $this->offeredCall('plaidIntegration.links.show');
+
+        $shown = $this->actingAs($owner, 'api')->json($show['method'], str_replace('{id}', $ownerItem, $show['path']))->assertOk();
+
+        $this->assertSame('failed', $shown->json('data.liabilities.state'), 'premise: the check failed');
+        $this->assertNotNull($shown->json('data.liabilities.message'));
+        foreach (['9921', 'INTERNAL_SERVER_ERROR', 'req-error', self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $shown->getContent());
+        }
+    }
+
+    #[Test]
+    public function the_offered_list_is_exactly_five_and_no_offered_operation_reaches_the_liability_request_or_the_consent_step(): void
+    {
+        ['owner' => $owner, 'ownerItem' => $ownerItem, 'plaid' => $plaid] = $this->ownerWithLiabilities();
+        $this->predateLiabilities($ownerItem);
+
+        $offered = DB::table('operation_search_index')->where('operation_id', 'like', 'plaidIntegration.%')->orderBy('operation_id')->get();
+        $this->assertSame(
+            ['plaidIntegration.links.list', 'plaidIntegration.links.refresh', 'plaidIntegration.links.show', 'plaidIntegration.recurring.list', 'plaidIntegration.transactions.list'],
+            $offered->pluck('operation_id')->all(),
+            'exactly the five offered operations'
+        );
+        foreach ($offered as $row) {
+            $details = ApiManager::getOperationDetails($row->operation_id);
+            $this->assertStringNotContainsString('link-token', (string) $details['path'], "{$row->operation_id}: is not the consent start");
+            $this->assertStringNotContainsString('repaired', (string) $details['path'], "{$row->operation_id}: is not the consent completion");
+            $this->assertStringNotContainsString('liabilit', strtolower((string) $details['path']), "{$row->operation_id}: names no liability route");
+        }
+
+        $before = $plaid->requestCount();
+        foreach ($offered as $row) {
+            $details = ApiManager::getOperationDetails($row->operation_id);
+            $path = str_replace('{id}', $ownerItem, '/api'.$details['path']);
+            // Even a body naming the consent step changes nothing: no offered route reads it.
+            $this->actingAs($owner, 'api')->json(strtoupper($details['method']), $path, ['mode' => 'consent', 'product' => 'liabilities']);
+        }
+
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'no consent step was started');
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $ownerItem)->value('consented_products'), 'and no record changed');
+        $this->assertSame([], array_values(array_filter(array_slice($plaid->paths(), $before), fn (string $p) => str_contains($p, 'liabilit') || str_contains($p, 'link/token') || str_contains($p, '/item/get'))), 'nothing asked Plaid for liabilities, a token or consent');
+        $this->assertSame(0, DB::table('plaid_liability_checks')->where('plaid_item_id', $ownerItem)->where('state', '<>', 'idle')->count());
     }
 }

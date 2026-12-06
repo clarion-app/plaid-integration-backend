@@ -24,6 +24,7 @@ class BridgeBoundaryTest extends TestCase
     use ChecksHealth, ServesLogos, SeedsLogoRows, StoresLogoBytes;
     use \Tests\Feature\Concerns\FetchesFromBank, \Tests\Feature\Concerns\ReadsRealtimeBalance;
     use \Tests\Feature\Concerns\ChecksRecurring;
+    use \Tests\Feature\Concerns\ChecksLiabilities;
 
     private const BRIDGED = ['plaid_items', 'plaid_accounts', 'plaid_transactions'];
     private const UNBRIDGED = ['plaid_credentials', 'plaid_item_secrets', 'plaid_item_sync_states'];
@@ -727,5 +728,173 @@ class BridgeBoundaryTest extends TestCase
         $this->assertCount(2, $plaid->bodiesFor('/transactions/recurring/get'), 'premise: Plaid was asked a second time');
         $this->assertSame([], $bridge->payloadsFor('plaid_recurring_streams'), 'the same streams are not published again');
         $this->assertSame([], array_values(array_diff($bridge->streams(), ['plaid_items'])), 'only the received time moves');
+    }
+
+    // ---- liability detail (spec 144 G23, FR-027) ---------------------------
+
+    /** The last payload of each published row of $stream, by row id. */
+    private function lastPayloadsById(RecordingMultiChain $bridge, string $stream): array
+    {
+        $last = [];
+        foreach ($bridge->payloadsFor($stream) as $entry) {
+            $last[(string) ($entry['tableData']['id'] ?? '')] = $entry['tableData'];
+        }
+
+        return $last;
+    }
+
+    /** A link with a card and a student loan, consented through a health check, a recording bridge, and the card and loan answered. */
+    private function liabilityBridgeLink(): array
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $itemId = $this->linkAccountsLink($user, $plaid, 'lb', [['card', 'credit', 'credit card'], ['student', 'loan', 'student']]);
+        $bridge = $this->enableRecordingBridge();
+        $this->grantByHealthCheck($plaid);
+        $this->answerLiabilities($plaid, PlaidResponses::liabilitiesGet(
+            credit: [PlaidResponses::creditLiability('acc-lb-card')],
+            student: [PlaidResponses::studentLiability('acc-lb-student')],
+        ));
+
+        return [$user, $plaid, $itemId, $bridge];
+    }
+
+    /** Every published liability payload is scalar, has no relation key and carries aprs as a string. */
+    private function assertLiabilityPayloadsAreClean(RecordingMultiChain $bridge, string $userId, string $itemId, string $when): array
+    {
+        $published = $this->lastPayloadsById($bridge, 'plaid_liabilities');
+        $this->assertEqualsCanonicalizing(
+            [DeterministicId::liability($userId, 'acc-lb-card'), DeterministicId::liability($userId, 'acc-lb-student')],
+            array_keys($published),
+            "{$when}: both rows are published, with their deterministic ids"
+        );
+        foreach ($bridge->payloadsFor('plaid_liabilities') as $entry) {
+            $data = $entry['tableData'];
+            $this->assertArrayHasKey('aprs', $data);
+            $this->assertIsString($data['aprs'], "{$when}: aprs is a string, never an array");
+            foreach ($data as $key => $value) {
+                $this->assertFalse(is_array($value), "{$when}: {$key} is not an array in a published liability");
+            }
+            $this->assertSame([], array_values(array_intersect($this->allKeys($data), self::RELATION_KEYS)), "{$when}: no relation key rides along");
+            $this->assertSame($userId, $data['user_id']);
+            $this->assertSame($itemId, $data['plaid_item_id']);
+        }
+
+        return $published;
+    }
+
+    #[Test]
+    public function after_a_successful_check_and_after_a_later_one_the_liabilities_publish_with_aprs_as_a_string_and_the_item_with_its_record_as_a_string(): void
+    {
+        [$user, $plaid, $itemId, $bridge] = $this->liabilityBridgeLink();
+
+        $this->assertSame(0, $this->runLiabilityCheck());
+
+        $this->assertCount(1, $this->liabilityRequests($plaid), 'premise: Plaid was asked');
+        $published = $this->assertLiabilityPayloadsAreClean($bridge, (string) $user->id, $itemId, 'first check');
+        $card = $published[DeterministicId::liability((string) $user->id, 'acc-lb-card')];
+        $this->assertGreaterThanOrEqual(2, count(json_decode($card['aprs'], true)), 'premise: it carries the APR entries');
+
+        $items = $this->lastPayloadsById($bridge, 'plaid_items');
+        $this->assertArrayHasKey($itemId, $items, 'the item is published');
+        $this->assertArrayHasKey('consented_products', $items[$itemId]);
+        $this->assertIsString($items[$itemId]['consented_products'], 'the record is a string');
+        $this->assertSame('liabilities,transactions', $items[$itemId]['consented_products']);
+        foreach ($bridge->payloadsFor('plaid_items') as $entry) {
+            foreach ($entry['tableData'] as $key => $value) {
+                $this->assertFalse(is_array($value), "{$key} is not an array in a published item");
+            }
+            $this->assertSame([], array_values(array_intersect($this->allKeys($entry['tableData']), self::RELATION_KEYS)), 'the item carries no relation key');
+        }
+
+        // The routine check a day later updates the rows that are already stored: rows read back from the table.
+        $bridge->reset();
+        $this->travel(25)->hours();
+        $this->assertSame(0, $this->runLiabilityCheck());
+        $this->assertCount(2, $this->liabilityRequests($plaid), 'premise: Plaid was asked again');
+        $this->assertCount(2, $bridge->payloadsFor('plaid_liabilities'), 'premise: both stored rows were published again');
+        $this->assertLiabilityPayloadsAreClean($bridge, (string) $user->id, $itemId, 'second check');
+    }
+
+    #[Test]
+    public function an_institution_published_after_a_health_check_carries_supports_liabilities_as_a_boolean_or_null(): void
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->linkAccountsLink($user, $plaid, 'inst', [['card', 'credit', 'credit card']]);
+        $bridge = $this->enableRecordingBridge();
+
+        $this->grantByHealthCheck($plaid, institutionProducts: ['liabilities', 'transactions']);
+        $this->assertNotSame([], $bridge->payloadsFor('plaid_institutions'), 'premise: the institution was published');
+        foreach ($bridge->payloadsFor('plaid_institutions') as $entry) {
+            $this->assertArrayHasKey('supports_liabilities', $entry['tableData']);
+            $this->assertTrue($entry['tableData']['supports_liabilities'], 'true, as a boolean, when the institution lists the product');
+            $this->assertIsBool($entry['tableData']['supports_liabilities']);
+        }
+    }
+
+    #[Test]
+    public function the_check_row_the_consent_step_the_keys_refusal_and_the_memo_are_never_published_nor_any_secret_or_stand_in_echo(): void
+    {
+        [$user, $plaid, $itemId, $bridge] = $this->liabilityBridgeLink();
+        $echo = 'ECHO-'.self::SENTINEL_SECRET.'-'.self::SENTINEL_ACCESS_TOKEN;
+
+        // A link made before the feature, which completes the consent step.
+        $step = $this->linkAccountsLink($user, $plaid, 'step', [['card', 'credit', 'credit card']]);
+        $this->predateLiabilities($step);
+        $plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate('link-sandbox-bridge-consent'));
+        $plaid->routeAlways('/item/get', fn (\Psr\Http\Message\RequestInterface $request) => PlaidResponses::itemGet(
+            lastSuccess: '2026-12-06T08:00:00Z',
+            consentedProducts: ['liabilities', 'transactions'],
+        ));
+        $bridge->reset();
+
+        $this->actingAs($user, 'api')->postJson($this->api('/link-token'), ['item_id' => $step, 'mode' => 'consent', 'product' => 'liabilities'])->assertOk();
+        $this->actingAs($user, 'api')->postJson($this->api('/items/'.$step.'/repaired'), ['mode' => 'consent', 'product' => 'liabilities'])->assertOk();
+        $this->assertSame(1, DB::table('plaid_consent_steps')->where('plaid_item_id', $step)->count(), 'premise: the step has a row');
+        $this->assertSame('liabilities,transactions', DB::table('plaid_items')->where('id', $step)->value('consented_products'), 'premise: the consent completed');
+
+        // A memo-producing failure on a third link, and a keys refusal for a new link's token.
+        $memo = $this->linkAccountsLink($user, $plaid, 'memo', [['card', 'credit', 'credit card']]);
+        $this->recordConsent([$memo]);
+        $this->answerLiabilitiesWith($plaid, fn (array $body) => ($body['access_token'] ?? '') === $this->accessTokenFor('memo')
+            ? PlaidResponses::error('INVALID_REQUEST', 'PRODUCTS_NOT_SUPPORTED', $echo, 400, $echo)
+            : PlaidResponses::liabilitiesGet(credit: [PlaidResponses::creditLiability('acc-lb-card')], student: [PlaidResponses::studentLiability('acc-lb-student')]));
+        $this->travel(25)->hours();
+        $this->assertSame(0, $this->runLiabilityCheck());
+        $this->assertSame(1, DB::table('plaid_action_memos')->where('action', 'liabilities')->count(), 'premise: the failure left a memo');
+        $plaid->route('/link/token/create', PlaidResponses::error('INVALID_INPUT', 'INVALID_PRODUCT', $echo, 400, $echo), PlaidResponses::linkTokenCreate('link-sandbox-bridge-new'));
+        $this->actingAs($user, 'api')->postJson($this->api('/link-token'), [])->assertOk();
+        $this->assertSame(1, DB::table('plaid_product_refusals')->count(), 'premise: the keys refusal is remembered');
+        $this->assertSame(3, DB::table('plaid_liability_checks')->count(), 'premise: every link has a check row');
+
+        // Read everything through the routes, which eager-load the check, the steps, the memos and the sync state.
+        $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        foreach ([$itemId, $step, $memo] as $id) {
+            $this->actingAs($user, 'api')->getJson($this->api('/items/'.$id))->assertOk();
+        }
+
+        $this->assertNotSame([], $bridge->published, 'premise: something was published');
+        foreach (['plaid_liability_checks', 'plaid_consent_steps', 'plaid_product_refusals', 'plaid_action_memos', 'plaid_item_sync_states'] as $table) {
+            $this->assertNotContains($table, $bridge->streams(), "{$table} is never published");
+        }
+        $this->assertSame([], array_values(array_diff(array_unique($bridge->streams()), ['plaid_items', 'plaid_accounts', 'plaid_transactions', 'plaid_liabilities', 'plaid_institutions'])));
+        foreach ($bridge->published as $published) {
+            $keys = $this->allKeys($published['entry'] ?? []);
+            foreach (['attempt_id', 'confirm_attempts', 'claimed_at', 'outcome', 'retry_at', 'requested_at', 'confirm_started_at'] as $perNode) {
+                $this->assertNotContains($perNode, $keys, "no published row carries the per-node column {$perNode}");
+            }
+        }
+        $text = $bridge->allPayloadText();
+        foreach ([
+            self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'access_token', 'ECHO-', $echo,
+            'SENTINEL-STUDENT-ACCOUNT-NUMBER', 'SENTINEL-MORTGAGE-ACCOUNT-NUMBER', 'account_number',
+        ] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
+        }
     }
 }

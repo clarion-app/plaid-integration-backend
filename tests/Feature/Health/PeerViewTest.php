@@ -4,6 +4,7 @@ namespace Tests\Feature\Health;
 
 use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
+use ClarionApp\PlaidIntegration\Sync\LiabilityStatus;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -461,5 +462,152 @@ class PeerViewTest extends TestCase
         $this->assertSame(0, DB::table('plaid_item_health_polls')->count() + DB::table('plaid_institution_polls')->count(), 'and creates no poll row');
         $this->assertEquals($before['items'], DB::table('plaid_items')->orderBy('id')->get()->all(), 'the replicated link rows are untouched');
         $this->assertEquals($before['institutions'], DB::table('plaid_institutions')->orderBy('id')->get()->all(), 'and so are the institution rows');
+    }
+
+    // ---- liability detail on a peer (spec 144 G23, US6.2, SC-009) -----------
+
+    /**
+     * What node A's bridge delivers for a link with a card and a student
+     * loan that consented to liabilities: the record on the link, both
+     * accounts and both liability rows (bridged columns only). No sync state,
+     * keys, check row, step or memo.
+     *
+     * @return array{card: string, student: string, cardRow: string, studentRow: string}
+     */
+    private function deliverLiabilities(): array
+    {
+        $received = Carbon::parse(self::T0)->subHours(5);
+        $now = Carbon::parse(self::T0)->subHours(6);
+        DB::table('plaid_items')->where('id', $this->itemId)->update([
+            'consented_products'    => 'liabilities,transactions',
+            'consented_products_at' => $received->copy()->subDay(),
+        ]);
+        DB::table('plaid_institutions')->where('user_id', $this->owner->id)->update(['supports_liabilities' => true]);
+
+        $ids = [];
+        foreach ([['card', 'credit', 'credit card'], ['student', 'loan', 'student']] as [$suffix, $type, $subtype]) {
+            $accountId = DeterministicId::account($this->owner->id, 'acc-peer-'.$suffix);
+            DB::table('plaid_accounts')->insert([
+                'id' => $accountId, 'user_id' => $this->owner->id, 'plaid_item_id' => $this->itemId, 'plaid_account_id' => 'acc-peer-'.$suffix,
+                'name' => 'Peer '.$suffix, 'mask' => $suffix === 'card' ? '4444' : '5555', 'type' => $type, 'subtype' => $subtype,
+                'currency_code' => 'USD', 'currency_is_official' => true, 'current_balance' => '250.0000', 'available_balance' => null,
+                'balance_updated_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+            ]);
+            $ids[$suffix] = $accountId;
+            $rowId = DeterministicId::liability($this->owner->id, 'acc-peer-'.$suffix);
+            DB::table('plaid_liabilities')->insert([
+                'id' => $rowId, 'user_id' => $this->owner->id, 'plaid_item_id' => $this->itemId, 'plaid_account_id' => $accountId,
+                'kind' => $suffix === 'card' ? 'credit' : 'student',
+                'aprs' => $suffix === 'card' ? json_encode([['type' => 'purchase_apr', 'percentage' => '15.2400', 'balance_subject_to_apr' => '1200.0000', 'interest_charge_amount' => '15.2100']]) : '[]',
+                'last_statement_balance' => $suffix === 'card' ? '712.3300' : null,
+                'minimum_payment_amount' => $suffix === 'card' ? '35.0000' : null,
+                'next_payment_due_date' => '2026-12-28',
+                'loan_name' => $suffix === 'student' ? 'Peer Direct Loan' : null,
+                'next_monthly_payment' => $suffix === 'student' ? '120.0000' : null,
+                'received_at' => $received, 'created_at' => $now, 'updated_at' => $received, 'deleted_at' => null,
+            ]);
+            $ids[$suffix.'Row'] = $rowId;
+        }
+
+        return $ids;
+    }
+
+    private function assertPeerAskedNothingOfLiabilities(string $why): void
+    {
+        $this->assertSame(0, Artisan::call('plaid:check-liabilities'), "{$why}: the command exits 0");
+        $this->assertSame(0, $this->plaid->requestCount(), "{$why}: a node without the keys asks Plaid for nothing");
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        $this->assertSame(0, DB::table('plaid_liability_checks')->count(), "{$why}: and writes no check row");
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count() + DB::table('plaid_action_memos')->count() + DB::table('plaid_product_refusals')->count(), "{$why}: or any per-node row");
+    }
+
+    #[Test]
+    public function a_peer_with_the_bridged_rows_shows_each_accounts_detail_and_time_received_and_the_record_but_offers_nothing_and_both_consent_modes_refuse_other_node(): void
+    {
+        $ids = $this->deliverLiabilities();
+        $this->assertSame(0, DB::table('plaid_item_sync_states')->count() + DB::table('plaid_item_secrets')->count()
+            + DB::table('plaid_credentials')->count() + DB::table('plaid_liability_checks')->count()
+            + DB::table('plaid_consent_steps')->count() + DB::table('plaid_action_memos')->count(), 'premise: only the bridged rows are here');
+
+        $item = $this->item();
+
+        $this->assertSame(['liabilities', 'transactions'], $item['consented_products'], 'the record');
+        $this->assertSame(Carbon::parse(self::T0)->subHours(5)->subDay()->toIso8601ZuluString(), $item['consented_products_at']);
+        $liabilities = $item['liabilities'];
+        $this->assertSame(LiabilityStatus::STATE_OTHER_NODE, $liabilities['state']);
+        $this->assertSame(LiabilityStatus::OTHER_NODE_MESSAGE, $liabilities['message']);
+        $this->assertArrayHasKey('checked_at', $liabilities);
+        $this->assertNull($liabilities['checked_at'], 'this node never checked');
+        $this->assertFalse($liabilities['consent_offered']);
+        $this->assertSame(Carbon::parse(self::T0)->subHours(5)->toIso8601ZuluString(), $liabilities['received_at'], 'the time the replicated detail was received');
+        $this->assertNull($liabilities['next_check_at']);
+
+        $accounts = array_column($item['accounts'], null, 'id');
+        $card = $accounts[$ids['card']]['liability'];
+        $this->assertIsArray($card, 'the card shows its detail');
+        $this->assertSame('credit', $card['kind']);
+        $this->assertSame('712.3300', $card['last_statement_balance']);
+        $this->assertSame('35.0000', $card['minimum_payment_amount']);
+        $this->assertSame('2026-12-28', $card['next_payment_due_date']);
+        $this->assertSame(Carbon::parse(self::T0)->subHours(5)->toIso8601ZuluString(), $card['received_at'], 'with the time it was received');
+        $this->assertSame([['type' => 'purchase_apr', 'percentage' => '15.2400', 'balance_subject_to_apr' => '1200.0000', 'interest_charge_amount' => '15.2100']], $card['aprs']);
+        $student = $accounts[$ids['student']]['liability'];
+        $this->assertSame('Peer Direct Loan', $student['loan_name']);
+        $this->assertSame('120.0000', $student['next_monthly_payment']);
+
+        foreach ([
+            'start'  => $this->actingAs($this->owner, 'api')->postJson($this->api('/link-token'), ['item_id' => $this->itemId, 'mode' => 'consent', 'product' => 'liabilities']),
+            'finish' => $this->actingAs($this->owner, 'api')->postJson($this->api('/items/'.$this->itemId.'/repaired'), ['mode' => 'consent', 'product' => 'liabilities']),
+        ] as $which => $response) {
+            $this->assertSame(409, $response->getStatusCode(), "{$which}: refused");
+            $this->assertSame('other_node', $response->json('error'), "{$which}: because another node holds the link");
+        }
+
+        $this->assertSame(0, DB::table('jobs')->count(), 'nothing was queued');
+        $this->assertPeerAskedNothingOfLiabilities('with detail on the peer');
+    }
+
+    #[Test]
+    public function a_peer_whose_record_lacks_liabilities_still_offers_no_action_and_asks_nothing(): void
+    {
+        $this->deliverAccountRow(null);
+        DB::table('plaid_accounts')->where('plaid_item_id', $this->itemId)->update(['type' => 'credit', 'subtype' => 'credit card']);
+
+        $liabilities = $this->item()['liabilities'];
+
+        $this->assertSame(LiabilityStatus::STATE_OTHER_NODE, $liabilities['state']);
+        $this->assertFalse($liabilities['consent_offered'], 'the action is for the node where the link was made');
+        $this->assertNull($liabilities['received_at'], 'nothing was ever received');
+        $this->assertNull($this->item()['accounts'][0]['liability']);
+        $this->assertPeerAskedNothingOfLiabilities('without detail');
+    }
+
+    #[Test]
+    public function a_peer_that_applies_node_as_delete_blocks_serves_none_of_the_detail_and_lists_no_such_link(): void
+    {
+        $ids = $this->deliverLiabilities();
+        $this->assertNotNull($this->item()['accounts'][0]['liability'], 'premise: the detail is shown');
+        $at = Carbon::now();
+
+        // The liability deletes arrive (node A's removal with its data), then the link's own block.
+        foreach ([$ids['cardRow'], $ids['studentRow']] as $id) {
+            DB::table('plaid_liabilities')->where('id', $id)->update(['deleted_at' => $at, 'updated_at' => $at]);
+        }
+        $item = $this->item();
+        foreach ($item['accounts'] as $account) {
+            $this->assertNull($account['liability'], 'no account serves liability detail once its row is deleted');
+        }
+        $this->assertNull($item['liabilities']['received_at'], 'and the link has no received time');
+        $this->assertStringNotContainsString('712.3300', json_encode($item));
+        $this->assertStringNotContainsString('Peer Direct Loan', json_encode($item));
+
+        DB::table('plaid_accounts')->where('plaid_item_id', $this->itemId)->update(['deleted_at' => $at]);
+        DB::table('plaid_items')->where('id', $this->itemId)->update(['deleted_at' => $at, 'disconnected_at' => $at]);
+
+        $list = $this->actingAs($this->owner, 'api')->getJson($this->api('/items'))->assertOk();
+        $this->assertSame([], $list->json('data'), 'the link is no longer listed');
+        $this->assertStringNotContainsString('712.3300', $list->getContent());
+        $this->actingAs($this->owner, 'api')->getJson($this->api('/items/'.$this->itemId))->assertNotFound();
+        $this->assertPeerAskedNothingOfLiabilities('after the removal blocks');
     }
 }

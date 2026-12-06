@@ -361,4 +361,76 @@ class ExecutionDenylistTest extends TestCase
             "[$order] premise recorded: GET /api$path reaches ".var_export($reached, true).', not the recurring detail'
         );
     }
+
+    /**
+     * The consent step's two calls (spec 144 G25, FR-026). The validator sees
+     * the operation, the method and the resolved path, never the body, so the
+     * refusal cannot depend on `mode: consent`: it is the path.
+     *
+     * @return array<string, array{0: string, 1: string, 2: string}>
+     */
+    public static function consentCalls(): array
+    {
+        $cases = [];
+        foreach (self::bootOrders() as $order => [$value]) {
+            $cases["$order, start"] = [$value, 'plaidIntegration.signIn.start', 'start'];
+            $cases["$order, completion"] = [$value, 'plaidIntegration.links.confirmUpdate', 'completion'];
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('consentCalls')]
+    #[Test]
+    public function the_consent_start_and_completion_are_rejected_with_a_consent_body_whichever_way_the_assistant_builds_the_call(string $order, string $operationId, string $which): void
+    {
+        $this->boot_in($order);
+        $uuid = '0b0e3c52-6f0a-4d0e-9b44-5d2f6f6b1a11';
+
+        $details = (array) ApiManager::getOperationDetails($operationId);
+        $this->assertNotEmpty($details, "[$order] $operationId: ApiManager has no details for it");
+        $arguments = ['path' => ['id' => $uuid], 'body' => ['item_id' => $uuid, 'mode' => 'consent', 'product' => 'liabilities']];
+        $resolved = app(McpToolExecutor::class)->extractArguments($arguments, (string) $details['path']);
+
+        $this->assertSame('consent', $resolved['body']['mode'], "[$order] premise: the body reaches the call");
+        $this->assertSame('POST', strtoupper((string) $details['method']));
+        $reached = Route::getRoutes()->match(Request::create('/api'.$resolved['path'], 'POST'))->getActionName();
+        $this->assertStringEndsWith($which === 'start' ? 'LinkTokenController@store' : 'ItemController@repaired', $reached, "[$order] premise: the path is the {$which}");
+
+        $verdict = ApiCallValidator::validate($operationId, 'POST', $resolved['path']);
+        $this->assertSame('reject', $verdict['status'], "[$order] the consent {$which} is refused whatever the body: ".json_encode($verdict));
+
+        // The same path presented under an offered operation is refused too.
+        $under = ApiCallValidator::validate('plaidIntegration.links.refresh', 'POST', $resolved['path']);
+        $this->assertSame('reject', $under['status'], "[$order] and under the offered refresh's name");
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function no_offered_operation_has_a_path_that_is_the_consent_step_or_a_liability_request(string $order): void
+    {
+        $this->boot_in($order);
+
+        $offered = array_keys(array_filter(self::VERDICTS, fn (string $v) => $v === 'allow'));
+        $this->assertContains('plaidIntegration.links.refresh', $offered);
+        foreach ($offered as $id) {
+            $details = (array) ApiManager::getOperationDetails($id);
+            $path = (string) $details['path'];
+            $this->assertStringNotContainsString('link-token', $path, "[$order] $id");
+            $this->assertStringNotContainsString('repaired', $path, "[$order] $id");
+            $this->assertStringNotContainsString('liabilit', strtolower($path), "[$order] $id");
+            $this->assertStringNotContainsString('consent', strtolower($path), "[$order] $id");
+        }
+        // The validator allows exactly the operations the pinned table says it does.
+        $allowed = [];
+        foreach (self::VERDICTS as $id => $expected) {
+            $details = (array) ApiManager::getOperationDetails($id);
+            if (ApiCallValidator::validate($id, (string) $details['method'], (string) $details['path'])['status'] === 'allow') {
+                $allowed[] = $id;
+            }
+        }
+        sort($allowed);
+        sort($offered);
+        $this->assertSame($offered, $allowed, "[$order] the allowed set did not move");
+    }
 }
