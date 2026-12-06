@@ -39,7 +39,7 @@ class PeopleReferenceTest extends TestCase
     ];
 
     /** @var list<string> */
-    private const ALL_SIXTEEN = [
+    private const ALL_EIGHTEEN = [
         'plaidIntegration.transactions.list',
         'plaidIntegration.links.list',
         'plaidIntegration.links.show',
@@ -56,6 +56,8 @@ class PeopleReferenceTest extends TestCase
         'plaidIntegration.logos.show',
         'plaidIntegration.recurring.list',
         'plaidIntegration.recurring.show',
+        'plaidIntegration.investments.list',
+        'plaidIntegration.investments.transactions',
     ];
 
     /** @return array<string, array> id => operation, for the eleven */
@@ -181,7 +183,7 @@ class PeopleReferenceTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function all_sixteen_operations_are_in_the_description_with_text_for_people(string $order): void
+    public function all_eighteen_operations_are_in_the_description_with_text_for_people(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -190,11 +192,23 @@ class PeopleReferenceTest extends TestCase
             $byId[$operation['operationId']] = $operation;
         }
 
-        foreach (self::ALL_SIXTEEN as $id) {
+        foreach (self::ALL_EIGHTEEN as $id) {
             $this->assertArrayHasKey($id, $byId, "[$order] $id: missing from the description");
             $text = trim((string) ($byId[$id]['description'] ?? '')).trim((string) ($byId[$id]['summary'] ?? ''));
             $this->assertNotSame('', $text, "[$order] $id: has neither a description nor a summary");
         }
-        $this->assertCount(16, $byId, "[$order] the description must hold exactly the sixteen Plaid operations");
+        $this->assertCount(18, $byId, "[$order] the description must hold exactly the eighteen Plaid operations");
+
+        $summaries = [
+            'plaidIntegration.investments.list'         => "List the owner's investment accounts with their current holdings and securities, grouped by link",
+            'plaidIntegration.investments.transactions' => "List an investment account's transactions, newest first",
+        ];
+        foreach ($summaries as $id => $summary) {
+            $description = rtrim((string) $byId[$id]['description']);
+            $this->assertSame('', (string) $byId[$id]['summary'], "[$order] $id: hidden, so no summary");
+            $this->assertStringStartsWith($summary, trim($description), "[$order] $id: starts with the text for people");
+            $this->assertStringEndsWith(self::CLOSING, $description, "[$order] $id: ends with the closing line");
+            $this->assertSame(1, substr_count($description, self::CLOSING), "[$order] $id: closing line count");
+        }
     }
 }

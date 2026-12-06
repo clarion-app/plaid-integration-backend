@@ -30,7 +30,7 @@ class ItemsAndTransactionsReadTest extends TestCase
     private const ITEM_KEYS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
         'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'accounts', 'connection_health', 'institution',
-        'bank_fetch', 'consented_products', 'consented_products_at', 'liabilities',
+        'bank_fetch', 'consented_products', 'consented_products_at', 'liabilities', 'investments',
     ];
 
     private const BANK_FETCH_KEYS = [

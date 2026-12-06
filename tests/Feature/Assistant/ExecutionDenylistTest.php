@@ -433,4 +433,64 @@ class ExecutionDenylistTest extends TestCase
         sort($offered);
         $this->assertSame($offered, $allowed, "[$order] the allowed set did not move");
     }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function investmentOperations(): array
+    {
+        $cases = [];
+        foreach (self::bootOrders() as $order => [$value]) {
+            $cases["$order, list"] = [$value, 'plaidIntegration.investments.list'];
+            $cases["$order, transactions"] = [$value, 'plaidIntegration.investments.transactions'];
+        }
+
+        return $cases;
+    }
+
+    /**
+     * The holdings and investment transactions are the owner's alone: the
+     * assistant is refused both at execution, in the documented form and in
+     * the `/api` form a request really takes, with or without a query.
+     */
+    #[DataProvider('investmentOperations')]
+    #[Test]
+    public function each_investments_operation_is_refused_at_execution_in_both_path_forms(string $order, string $id): void
+    {
+        $this->boot_in($order);
+
+        $details = (array) ApiManager::getOperationDetails($id);
+        $this->assertNotEmpty($details, "[$order] $id: ApiManager has no details for it (the route must exist for the refusal to mean anything)");
+        $path = (string) $details['path'];
+        $this->assertStringStartsWith('/clarion-app/plaid-integration/investments', $path, "[$order] premise: the documented path");
+
+        foreach ([$path, '/api'.$path, $path.'?item_id=link-1', '/api'.$path.'?account_id=acc-1'] as $form) {
+            $verdict = ApiCallValidator::validate($id, (string) $details['method'], $form);
+            $this->assertSame('reject', $verdict['status'], "[$order] $id as $form is refused: ".json_encode($verdict));
+        }
+
+        // The same path presented under an offered operation is refused too.
+        $under = ApiCallValidator::validate('plaidIntegration.links.list', 'GET', '/api'.$path);
+        $this->assertSame('reject', $under['status'], "[$order] and under the offered list's name");
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function the_two_investments_patterns_are_in_the_denylist_once_and_the_other_fourteen_are_unchanged(string $order): void
+    {
+        $this->boot_in($order);
+
+        $denylist = config('llm-client.api_denylist');
+        $this->assertIsArray($denylist);
+
+        foreach (['/clarion-app/plaid-integration/investments*', '/api/clarion-app/plaid-integration/investments*'] as $pattern) {
+            $this->assertSame(1, count(array_keys($denylist, $pattern, true)), "[$order] '$pattern' should be in api_denylist exactly once");
+        }
+        foreach (self::PACKAGE_PATTERNS as $pattern) {
+            $this->assertSame(1, count(array_keys($denylist, $pattern, true)), "[$order] the earlier pattern '$pattern' is still there exactly once");
+        }
+        $ours = array_values(array_filter($denylist, fn ($pattern) => is_string($pattern) && str_contains($pattern, 'plaid-integration')));
+        $this->assertCount(16, $ours, "[$order] the package contributes exactly sixteen patterns: ".json_encode($ours));
+        foreach (self::SHIPPED_DEFAULTS as $pattern) {
+            $this->assertContains($pattern, $denylist, "[$order] shipped default '$pattern' was lost");
+        }
+    }
 }

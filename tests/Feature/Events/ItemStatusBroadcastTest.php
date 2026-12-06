@@ -30,7 +30,7 @@ class ItemStatusBroadcastTest extends TestCase
     private const ITEM_KEYS_WITHOUT_ACCOUNTS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
         'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'connection_health', 'institution',
-        'bank_fetch', 'consented_products', 'consented_products_at', 'liabilities',
+        'bank_fetch', 'consented_products', 'consented_products_at', 'liabilities', 'investments',
     ];
 
     private const INSTITUTION_KEYS = ['name', 'website', 'oauth', 'health', 'health_checked_at', 'problem_reported', 'logo_id'];
@@ -207,7 +207,7 @@ class ItemStatusBroadcastTest extends TestCase
         $payloads = $this->itemPayloads($recorder);
         $this->assertGreaterThanOrEqual(2, count($payloads), 'one broadcast when the fetch is claimed and one when Plaid has accepted it');
         foreach ($payloads as $payload) {
-            $this->assertEqualsCanonicalizing(self::ITEM_KEYS_WITHOUT_ACCOUNTS, array_keys($payload), 'the Item resource without accounts, now with bank_fetch');
+            $this->assertEqualsCanonicalizing(self::ITEM_KEYS_WITHOUT_ACCOUNTS, array_keys($payload), 'the Item resource without accounts, now with bank_fetch and investments');
             $this->assertSame('in_progress', $payload['bank_fetch']['state']);
             $this->assertSame('private-User.'.$this->user->id, $recorder->broadcasts[0]['channels'][0]);
         }

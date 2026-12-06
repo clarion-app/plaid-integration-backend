@@ -106,11 +106,50 @@ class AssistantOfferingPinTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function the_description_still_holds_all_sixteen_plaid_operations(string $order): void
+    public function the_description_still_holds_all_eighteen_plaid_operations(string $order): void
     {
         $this->useBootOrder($order);
 
-        $this->assertCount(16, $this->plaidOperations(), "[$order] the description must keep all sixteen Plaid operations");
+        $this->assertCount(18, $this->plaidOperations(), "[$order] the description must keep all eighteen Plaid operations");
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function both_investments_operations_are_hidden_with_the_closing_text(string $order): void
+    {
+        $this->useBootOrder($order);
+
+        $byId = [];
+        foreach ($this->plaidOperations($this->description()) as $operation) {
+            $byId[$operation['operationId']] = $operation;
+        }
+        foreach (['plaidIntegration.investments.list', 'plaidIntegration.investments.transactions'] as $id) {
+            $this->assertArrayHasKey($id, $byId, "[$order] $id: missing from the description");
+            $this->assertSame('', (string) $byId[$id]['summary'], "[$order] $id: still has an assistant summary");
+            $description = rtrim((string) $byId[$id]['description']);
+            $this->assertNotSame('', $description, "[$order] $id: has no description");
+            $this->assertStringEndsWith('Not offered to the assistant.', $description, "[$order] $id: does not end with the closing text");
+        }
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function neither_investments_operation_is_in_either_offered_list(string $order): void
+    {
+        $this->useBootOrder($order);
+
+        $inDescription = array_column($this->plaidOperations($this->description()), 'operationId');
+        foreach (['plaidIntegration.investments.list', 'plaidIntegration.investments.transactions'] as $id) {
+            $this->assertContains($id, $inDescription, "[$order] premise: $id is an operation of the description, so its absence from the offered lists means something");
+        }
+        $general = $this->plaidIds($this->offered());
+        $package = $this->plaidIds($this->offeredForPackage());
+        $this->assertNotEmpty($general, "[$order] premise: the offered list names Plaid operations");
+        $this->assertNotEmpty($package, "[$order] premise: the package list names Plaid operations");
+        foreach (['plaidIntegration.investments.list', 'plaidIntegration.investments.transactions'] as $id) {
+            $this->assertNotContains($id, $general, "[$order] $id must not be in offered()");
+            $this->assertNotContains($id, $package, "[$order] $id must not be in offeredForPackage()");
+        }
     }
 
     #[DataProvider('bootOrders')]
