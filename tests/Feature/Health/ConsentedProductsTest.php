@@ -275,4 +275,86 @@ class ConsentedProductsTest extends TestCase
         $this->assertAt($asked, (string) $data['consented_products_at'], 'the published time');
         $this->assertCount(1, $broadcasts->payloadsFor(PlaidItemStatusChanged::class), 'and exactly one PlaidItemStatusChanged');
     }
+
+    // ---- ordering against a consent confirmation ----
+
+    private function consentRequest(string $path, array $body): \Illuminate\Testing\TestResponse
+    {
+        return $this->actingAs($this->owner, 'api')->postJson($this->api($path), $body + ['mode' => 'consent', 'product' => 'liabilities']);
+    }
+
+    /** The health columns of the link: what a confirmation must never write. */
+    private function healthColumns(): array
+    {
+        return (array) DB::table('plaid_items')->where('id', $this->itemId)->first([
+            'consent_expires_at', 'bank_last_success_at', 'bank_last_failure_at', 'health_checked_at', 'health_problem', 'repaired_at', 'institution_id',
+        ]);
+    }
+
+    #[Test]
+    public function a_confirmation_completed_while_a_health_check_is_in_flight_keeps_its_record_and_the_health_answer_still_writes_its_health_columns(): void
+    {
+        $this->predateLiabilities($this->itemId);
+        $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
+        $this->consentRequest('/link-token', ['item_id' => $this->itemId])->assertOk();
+
+        $healthAskedAt = Carbon::now();
+        $calls = 0;
+        $confirmation = null;
+        $confirmedAt = null;
+        $this->plaid->routeAlways('/item/get', function () use (&$calls, &$confirmation, &$confirmedAt) {
+            $call = ++$calls;
+            if ($call === 1) {
+                // The health check has asked and Plaid has not answered: the owner's confirmation is asked and answered meanwhile.
+                $this->travel(5)->seconds();
+                $confirmedAt = Carbon::now();
+                $confirmation = $this->consentRequest('/items/'.$this->itemId.'/repaired', []);
+
+                return $this->answer(['consentedProducts' => ['transactions']]);
+            }
+
+            return $this->answer(['consentedProducts' => ['transactions', 'liabilities']]);
+        });
+
+        $this->assertSame(0, $this->runHealthCheck());
+
+        $this->assertSame(2, $calls, 'premise: the health check and the confirmation each asked once');
+        $this->assertNotNull($confirmation, 'premise: the confirmation ran');
+        $confirmation->assertOk();
+        $this->assertSame('granted', $confirmation->json('consent.outcome'));
+        $record = $this->record();
+        $this->assertSame('liabilities,transactions', $record['products'], 'the older health answer did not take the record back');
+        $this->assertAt($confirmedAt, $record['at'], 'the confirmation\'s ask time, not the health check\'s');
+        $health = $this->healthColumns();
+        $this->assertAt($healthAskedAt, $health['health_checked_at'], 'the health answer\'s own columns are written as today');
+        $this->assertAt($healthAskedAt->copy()->subHour(), $health['bank_last_success_at'], 'including what Plaid said of the bank');
+    }
+
+    #[Test]
+    public function a_confirmation_asked_after_the_health_answer_was_stored_records_its_answer_and_leaves_the_health_columns_as_the_check_wrote_them(): void
+    {
+        $this->predateLiabilities($this->itemId);
+        $this->report = $this->answer(['consentedProducts' => ['transactions']]);
+        $this->assertSame(0, $this->runHealthCheck());
+        $health = $this->healthColumns();
+        $this->assertNotNull($health['health_checked_at'], 'premise: the health answer was stored');
+        $this->assertSame('transactions', $this->record()['products']);
+
+        $this->travel(5)->seconds();
+        $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
+        $this->consentRequest('/link-token', ['item_id' => $this->itemId])->assertOk();
+        $this->report = $this->answer([
+            'consentedProducts' => ['transactions', 'liabilities'],
+            'consentExpiresAt'  => Carbon::now()->addDays(5)->toIso8601ZuluString(),
+        ]);
+        $confirmedAt = Carbon::now();
+        $response = $this->consentRequest('/items/'.$this->itemId.'/repaired', []);
+
+        $response->assertOk();
+        $this->assertSame('granted', $response->json('consent.outcome'));
+        $record = $this->record();
+        $this->assertSame('liabilities,transactions', $record['products']);
+        $this->assertAt($confirmedAt, $record['at'], 'the confirmation\'s ask time');
+        $this->assertSame($health, $this->healthColumns(), 'the health columns are as the check wrote them');
+    }
 }
