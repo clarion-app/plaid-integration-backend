@@ -42,6 +42,7 @@ class AccountResource extends JsonResource
             'credit_limit'       => $limit,
             'credit_utilization' => self::utilization($limit, $account->current_balance),
             'realtime_balance'   => $this->realtimeBalance($account),
+            'liability'          => $this->liability($account),
         ];
     }
 
@@ -56,7 +57,7 @@ class AccountResource extends JsonResource
         // The link is loaded even when a finished removal soft-deleted it, so
         // a reading that ends after the removal is still shown (stopped).
         return PlaidAccount::withTrashed()
-            ->with(['item' => fn ($query) => $query->withTrashed(), 'item.syncState', 'item.actionMemos', 'balanceRead'])
+            ->with(['item' => fn ($query) => $query->withTrashed(), 'item.syncState', 'item.actionMemos', 'balanceRead', 'liability'])
             ->find($account->id) ?? $account;
     }
 
@@ -77,6 +78,60 @@ class AccountResource extends JsonResource
             ItemResource::keysChanged($item),
             Carbon::now(),
         );
+    }
+
+    /**
+     * The stored liability detail, only for a card or a student or mortgage
+     * loan; every key is always present and null means "not known". Amounts
+     * are in the account's own currency and are never added together.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function liability(PlaidAccount $account): ?array
+    {
+        $isLiability = $account->type === 'credit'
+            || ($account->type === 'loan' && in_array($account->subtype, ['student', 'mortgage'], true));
+        if (!$isLiability) {
+            return null;
+        }
+
+        $row = $account->relationLoaded('liability') ? $account->liability : $account->liability()->first();
+        if ($row === null) {
+            return null;
+        }
+
+        $date = fn (string $key) => is_string($row->{$key}) ? substr($row->{$key}, 0, 10) : null;
+
+        return [
+            'kind'                         => $row->kind,
+            'received_at'                  => ItemResource::iso($row->received_at),
+            'is_overdue'                   => $row->is_overdue,
+            'last_payment_amount'          => $row->last_payment_amount,
+            'last_payment_date'            => $date('last_payment_date'),
+            'last_statement_balance'       => $row->last_statement_balance,
+            'last_statement_issue_date'    => $date('last_statement_issue_date'),
+            'minimum_payment_amount'       => $row->minimum_payment_amount,
+            'next_payment_due_date'        => $date('next_payment_due_date'),
+            'aprs'                         => $row->aprList(),
+            'interest_rate_percentage'     => $row->interest_rate_percentage,
+            'interest_rate_type'           => $row->interest_rate_type,
+            'origination_principal_amount' => $row->origination_principal_amount,
+            'origination_date'             => $date('origination_date'),
+            'outstanding_interest_amount'  => $row->outstanding_interest_amount,
+            'expected_payoff_date'         => $date('expected_payoff_date'),
+            'loan_name'                    => $row->loan_name,
+            'loan_status_type'             => $row->loan_status_type,
+            'loan_status_end_date'         => $date('loan_status_end_date'),
+            'repayment_plan_type'          => $row->repayment_plan_type,
+            'repayment_plan_description'   => $row->repayment_plan_description,
+            'maturity_date'                => $date('maturity_date'),
+            'next_monthly_payment'         => $row->next_monthly_payment,
+            'past_due_amount'              => $row->past_due_amount,
+            'current_late_fee'             => $row->current_late_fee,
+            'escrow_balance'               => $row->escrow_balance,
+            'loan_type_description'        => $row->loan_type_description,
+            'loan_term'                    => $row->loan_term,
+        ];
     }
 
     /** The stored limit, only for a credit account and only when above zero. */

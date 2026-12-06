@@ -2,12 +2,17 @@
 
 namespace ClarionApp\PlaidIntegration\Http\Resources;
 
+use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Models\PlaidProductRefusal;
+use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
 use ClarionApp\PlaidIntegration\Sync\BankFetchState;
 use ClarionApp\PlaidIntegration\Sync\ConnectionHealth;
+use ClarionApp\PlaidIntegration\Sync\LiabilityAccounts;
+use ClarionApp\PlaidIntegration\Sync\LiabilityStatus;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\SyncStamps;
 use DateTimeInterface;
@@ -27,6 +32,8 @@ class ItemResource extends JsonResource
     public const HISTORY_COMPLETE = 'HISTORICAL_UPDATE_COMPLETE';
 
     private const FINGERPRINT_RELATION = 'keyFingerprint';
+
+    private const KEYS_REFUSAL_RELATION = 'keysRefusal';
 
     private bool $withAccounts = true;
 
@@ -130,18 +137,89 @@ class ItemResource extends JsonResource
                 $keysChanged,
                 $now,
             ),
+            'consented_products'       => $item->consentedProducts(),
+            'consented_products_at'    => self::iso($item->consented_products_at),
         ];
 
+        $accounts = $item->relationLoaded('accounts') ? $item->accounts : $item->accounts()->get();
+        $data['liabilities'] = $this->liabilityStatus($item, $state, $accounts, $institution, $keysChanged, $now);
+
         if ($this->withAccounts) {
-            $accounts = $item->relationLoaded('accounts')
-                ? $item->accounts
-                : $item->accounts()->get();
-            $accounts->each(fn ($account) => $account->setRelation('item', $item));
+            // One read of the link's liability rows serves every account row.
+            $byAccount = $item->relationLoaded('liabilityRows') ? $item->liabilityRows->keyBy('plaid_account_id') : null;
+            $accounts->each(function ($account) use ($item, $byAccount) {
+                $account->setRelation('item', $item);
+                if ($byAccount !== null) {
+                    $account->setRelation('liability', $byAccount->get($account->id));
+                }
+            });
 
             $data['accounts'] = AccountResource::collection($accounts->sortBy('name')->values())->resolve($request);
         }
 
         return $data;
+    }
+
+    /**
+     * The link's liability status. Every row it needs is read from a loaded
+     * relation when a list loaded it, otherwise by a query that loads no
+     * relation on the (possibly saved) model.
+     */
+    private function liabilityStatus(PlaidItem $item, ?PlaidItemSyncState $state, iterable $accounts, ?PlaidInstitution $institution, bool $keysChanged, Carbon $now): array
+    {
+        $check = $item->relationLoaded('liabilityCheck') ? $item->liabilityCheck : $item->liabilityCheck()->first();
+        $memos = $item->relationLoaded('actionMemos') ? $item->actionMemos : $item->actionMemos()->get();
+        $steps = $item->relationLoaded('consentSteps') ? $item->consentSteps : $item->consentSteps()->get();
+        $rows = $item->relationLoaded('liabilityRows') ? $item->liabilityRows : $item->liabilityRows()->get();
+
+        $step = $steps->where('product', 'liabilities')->first();
+        $received = $rows->map(fn ($row) => $row->received_at)->filter()->sortByDesc(fn ($at) => $at->getTimestamp())->first();
+
+        return LiabilityStatus::view(
+            $item,
+            $state,
+            $check,
+            $memos->firstWhere('action', OnDemandCatalog::ACTION_LIABILITIES),
+            $step,
+            self::hasSecret($item),
+            $keysChanged,
+            LiabilityAccounts::hasAny($accounts),
+            self::keysRefusal($item),
+            $institution,
+            $received,
+            $now,
+        );
+    }
+
+    /** The owner's live-or-not refusal of `liabilities` under the current keys: a list reads it once. */
+    private static function keysRefusal(PlaidItem $item): ?PlaidProductRefusal
+    {
+        if ($item->relationLoaded(self::KEYS_REFUSAL_RELATION)) {
+            return $item->getRelation(self::KEYS_REFUSAL_RELATION);
+        }
+
+        return self::readKeysRefusal((string) $item->user_id, LinkAvailability::fingerprintOf(PlaidCredential::where('user_id', (string) $item->user_id)->first()));
+    }
+
+    private static function readKeysRefusal(string $userId, ?string $fingerprint): ?PlaidProductRefusal
+    {
+        if ($fingerprint === null) {
+            return null;
+        }
+
+        return PlaidProductRefusal::where('user_id', $userId)
+            ->where('key_fingerprint', $fingerprint)
+            ->where('product', 'liabilities')
+            ->first();
+    }
+
+    /** Set the owner's keys refusal for `liabilities` on every item of a list, read once. */
+    public static function shareKeysRefusal(iterable $items, string $userId, ?string $fingerprint): void
+    {
+        $refusal = self::readKeysRefusal($userId, $fingerprint);
+        foreach ($items as $item) {
+            $item->setRelation(self::KEYS_REFUSAL_RELATION, $refusal);
+        }
     }
 
     /**

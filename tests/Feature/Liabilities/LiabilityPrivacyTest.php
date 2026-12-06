@@ -60,7 +60,7 @@ class LiabilityPrivacyTest extends TestCase
         $response = $this->actingAs($this->other, 'api')->getJson($this->api('/items'))->assertOk();
 
         $this->assertSame([$this->otherItem], array_column($response->json('data'), 'id'));
-        foreach ([$this->ownerItem, 'acc-owner-card', '1111.1100', 'Fixture card', $this->owner->id] as $word) {
+        foreach ([$this->ownerItem, 'acc-owner-card', '1111.1100', $this->maskFor('owner-card'), $this->owner->id] as $word) {
             $this->assertStringNotContainsString($word, $response->getContent(), "the other user's answer never carries {$word}");
         }
         $this->assertStringContainsString('2222.2200', $response->getContent(), 'premise: their own detail is there');

@@ -419,7 +419,9 @@ class LiabilityJourneyTest extends TestCase
                 'plaid_action_memos'       => $count('plaid_action_memos'),
                 'plaid_product_refusals'   => $count('plaid_product_refusals'),
                 'plaid_credentials'        => $count('plaid_credentials'),
-                'plaid_accounts'           => $count('plaid_accounts'),
+                // The per-link "has any transaction" probe (no_transactions_reported)
+                // joins plaid_accounts and is not this feature's: only the accounts read counts.
+                'plaid_accounts'           => count(array_filter($queries, fn (string $sql) => str_contains($sql, '"plaid_accounts"') && !str_contains($sql, '"plaid_transactions"'))),
             ];
         };
 
