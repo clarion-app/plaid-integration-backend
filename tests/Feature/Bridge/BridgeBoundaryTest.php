@@ -781,6 +781,12 @@ class BridgeBoundaryTest extends TestCase
             $this->assertSame($userId, $data['user_id']);
             $this->assertSame($itemId, $data['plaid_item_id']);
         }
+        // The stored column itself is the JSON list, not a JSON string holding one.
+        foreach (DB::table('plaid_liabilities')->pluck('aprs') as $stored) {
+            $decoded = json_decode((string) $stored, true);
+            $this->assertIsArray($decoded, "{$when}: the stored aprs decodes to a list");
+            $this->assertTrue(array_is_list($decoded), "{$when}: the stored aprs is a list");
+        }
 
         return $published;
     }

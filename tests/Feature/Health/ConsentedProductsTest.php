@@ -127,6 +127,19 @@ class ConsentedProductsTest extends TestCase
     }
 
     #[Test]
+    public function a_report_naming_liabilities_only_as_available_is_never_a_grant(): void
+    {
+        $this->report = $this->answer(['availableProducts' => ['liabilities'], 'consentedProducts' => ['transactions']]);
+        $this->assertSame(['liabilities'], $this->report['body']['item']['available_products'], 'premise: Plaid offers it but the owner has not consented');
+
+        $asked = $this->checkLater();
+
+        $record = $this->record();
+        $this->assertSame('transactions', $record['products'], 'available_products means not yet accessed');
+        $this->assertAt($asked, $record['at'], 'the time still moves');
+    }
+
+    #[Test]
     public function a_later_report_without_liabilities_in_any_list_drops_it(): void
     {
         $this->report = $this->answer(['consentedProducts' => ['transactions', 'liabilities']]);
@@ -336,6 +349,42 @@ class ConsentedProductsTest extends TestCase
         $health = $this->healthColumns();
         $this->assertAt($healthAskedAt, $health['health_checked_at'], 'the health answer\'s own columns are written as today');
         $this->assertAt($healthAskedAt->copy()->subHour(), $health['bank_last_success_at'], 'including what Plaid said of the bank');
+    }
+
+    #[Test]
+    public function a_health_answer_asked_after_a_confirmation_was_asked_and_stored_first_keeps_its_record_and_the_confirmation_does_not_take_it_back(): void
+    {
+        $this->predateLiabilities($this->itemId);
+        $this->makeTheAccountACard();
+        $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
+        $this->consentRequest('/link-token', ['item_id' => $this->itemId])->assertOk();
+
+        $calls = 0;
+        $healthAskedAt = null;
+        $this->plaid->routeAlways('/item/get', function () use (&$calls, &$healthAskedAt) {
+            $call = ++$calls;
+            if ($call === 1) {
+                // The confirmation has asked and Plaid has not answered: a health check asks later and is answered meanwhile.
+                $this->travel(5)->seconds();
+                $healthAskedAt = Carbon::now();
+                $this->predateHealth($this->itemId);
+                $this->assertSame(0, $this->runHealthCheck());
+
+                return $this->answer(['consentedProducts' => ['transactions', 'liabilities']]);
+            }
+
+            return $this->answer(['consentedProducts' => ['transactions']]);
+        });
+
+        $response = $this->consentRequest('/items/'.$this->itemId.'/repaired', []);
+
+        $this->assertSame(2, $calls, 'premise: the confirmation and the health check each asked once');
+        $this->assertNotNull($healthAskedAt, 'premise: the health check ran inside the confirmation');
+        $response->assertOk();
+        $record = $this->record();
+        $this->assertSame('transactions', $record['products'], 'the older confirmation answer did not take the newer record back');
+        $this->assertAt($healthAskedAt, $record['at'], 'the health check\'s ask time stays');
+        $this->assertSame('not_granted', $response->json('consent.outcome'), 'the record, not the older answer, decides the outcome');
     }
 
     #[Test]

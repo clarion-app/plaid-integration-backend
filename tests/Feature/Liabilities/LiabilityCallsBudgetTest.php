@@ -299,7 +299,7 @@ class LiabilityCallsBudgetTest extends TestCase
         $this->recordConsent([$id]);
         $second = Carbon::parse('2026-12-06 12:00:00');
         $claimedAt = $second->copy()->addMicroseconds(100000);
-        $answeredAt = $second->copy()->addMicroseconds(900000);
+        $answeredAt = $second->copy()->addSeconds(3)->addMicroseconds(900000); // a later whole second than the claim's
         $this->travelTo($claimedAt);
         // Only the clock has to move between the claim and the answer, which a real connection cannot do under a frozen clock.
         $this->plaid->routeAlways(self::LIABILITIES_PATH, function () use ($answeredAt) {

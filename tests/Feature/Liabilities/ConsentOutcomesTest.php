@@ -120,6 +120,33 @@ class ConsentOutcomesTest extends TestCase
     }
 
     #[Test]
+    public function a_report_with_none_of_the_three_lists_keeps_the_record_and_moves_its_time_to_the_confirmations_ask(): void
+    {
+        $id = $this->preFeatureLink();
+        $this->useStandIn();
+        $this->tokenAnswers($this->tokenOk());
+        $report = PlaidResponses::itemGet(omit: ['item.billed_products']);
+        foreach (['billed_products', 'consented_products', 'products'] as $list) {
+            $this->assertArrayNotHasKey($list, $report['body']['item'], "premise: no {$list}");
+        }
+        $this->itemAnswers(['mode' => 'ok_json', 'body' => $report['body']]);
+        $this->startConsent($id)->assertOk();
+        $before = $this->recordOf($id);
+        $this->assertSame('transactions', $before[0], 'premise: the record names transactions');
+        $this->assertNull($before[1], 'premise: with no time');
+
+        $this->travel(5)->seconds();
+        $asked = Carbon::now();
+        $response = $this->finishConsent($id);
+
+        $this->assertConsentAnswer($response, 'not_granted', ConsentCatalog::NOT_GRANTED);
+        $after = $this->recordOf($id);
+        $this->assertSame('transactions', $after[0], 'the stored value is kept');
+        $this->assertNotNull($after[1], 'and the time says when Plaid was last asked');
+        $this->assertSame($asked->toDateTimeString(), Carbon::parse($after[1])->toDateTimeString());
+    }
+
+    #[Test]
     public function a_failed_confirmation_is_unconfirmed_touches_nothing_and_a_retry_after_the_wait_completes(): void
     {
         $id = $this->preFeatureLink();
