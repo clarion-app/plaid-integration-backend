@@ -48,7 +48,7 @@ class ConsentCatalogTest extends TestCase
     public function the_consentable_products_and_their_update_mode_shape(): void
     {
         $this->assertSame(['liabilities', 'investments', 'statements'], ConsentProducts::CONSENTABLE);
-        $this->assertSame(['liabilities', 'investments'], ConsentProducts::NEW_LINK_OPTIONAL);
+        $this->assertSame(['liabilities', 'investments', 'statements'], ConsentProducts::NEW_LINK_OPTIONAL);
         $this->assertSame(['additional_consented_products' => ['liabilities']], ConsentProducts::updateShape('liabilities'));
     }
 
@@ -104,6 +104,25 @@ class ConsentCatalogTest extends TestCase
             $this->assertSame($statements, ConsentProducts::onNewLinks('statements'), 'statements reads statements_on_new_links');
             $this->assertSame($investments, ConsentProducts::onNewLinks('investments'), 'investments is not changed by it');
         }
+    }
+
+    #[Test]
+    public function a_new_links_extra_fields_are_the_statements_object_exactly_when_statements_is_asked_for(): void
+    {
+        $today = CarbonImmutable::parse('2026-12-06', 'UTC');
+        $object = ['statements' => ['start_date' => '2024-12-05', 'end_date' => '2026-12-05']];
+
+        $this->assertSame([], ConsentProducts::newLinkOptions(['liabilities'], $today));
+        $this->assertSame([], ConsentProducts::newLinkOptions(['liabilities', 'investments'], $today));
+        $this->assertSame([], ConsentProducts::newLinkOptions([], $today));
+        $this->assertSame($object, ConsentProducts::newLinkOptions(['statements'], $today));
+        $this->assertSame($object, ConsentProducts::newLinkOptions(['liabilities', 'statements'], $today));
+        $this->assertSame($object, ConsentProducts::newLinkOptions(['liabilities', 'investments', 'statements'], $today));
+        $this->assertSame(
+            ConsentProducts::updateShape('statements', $today)['statements'],
+            ConsentProducts::newLinkOptions(['statements'], $today)['statements'],
+            'the same range as the consent start',
+        );
     }
 
     #[Test]
