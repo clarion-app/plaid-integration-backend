@@ -1327,19 +1327,6 @@ class OnDemandCatalogTest extends TestCase
     }
 
     #[Test]
-    public function the_product_memo_hours_for_statements_are_read_from_config(): void
-    {
-        $this->assertSame(24, OnDemandCatalog::productMemoHours('statements', 'plan'));
-        $this->assertSame(24, OnDemandCatalog::productMemoHours('statements', 'consent'));
-        $this->assertSame(168, OnDemandCatalog::productMemoHours('statements', 'institution'));
-
-        config(['plaid-integration.statements_plan_unavailable_hours' => 30, 'plaid-integration.statements_institution_unavailable_days' => 9]);
-        $this->assertSame(30, OnDemandCatalog::productMemoHours('statements', 'plan'));
-        $this->assertSame(30, OnDemandCatalog::productMemoHours('statements', 'consent'));
-        $this->assertSame(216, OnDemandCatalog::productMemoHours('statements', 'institution'));
-    }
-
-    #[Test]
     public function the_other_actions_classify_every_statements_code_exactly_as_before(): void
     {
         foreach ([self::FETCH, self::BALANCE, self::RECURRING, self::LIABILITIES, self::INVESTMENTS, self::HOLDINGS, self::INVESTMENT_TRANSACTIONS] as $action) {

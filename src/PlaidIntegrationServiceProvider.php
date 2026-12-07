@@ -42,6 +42,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->assertRecurringSettings();
         $this->assertLiabilitySettings();
         $this->assertInvestmentSettings();
+        $this->assertStatementSettings();
 
         $this->publishes([
             __DIR__.'/../config/plaid-integration.php' => config_path('plaid-integration.php'),
@@ -352,5 +353,85 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         if ($problem !== null) {
             throw new RuntimeException(sprintf('plaid-integration.%s must be %s.', $problem[0], $problem[1]));
         }
+    }
+
+    /**
+     * The statements settings keep the cadence inside the call budget, the
+     * download job inside its timeout, the store inside its bounds and the
+     * directory out of every public path; a value outside them would quietly
+     * break one of those. The encrypted store also needs sodium's
+     * secretstream functions.
+     */
+    private function assertStatementSettings(): void
+    {
+        $int = fn (string $key, int $default): int => (int) config('plaid-integration.'.$key, $default);
+
+        $months = $int('statements_history_months', 24);
+        $perDay = $int('statements_max_requests_per_day', 4);
+        $refreshAfter = $int('statements_refresh_after_days', 25);
+        $refreshWindow = $int('statements_refresh_window_days', 62);
+        $runSeconds = $int('statements_run_seconds', 45);
+        $listTimeout = $int('statements_list_timeout_seconds', 30);
+        $refreshTimeout = $int('statements_refresh_timeout_seconds', 30);
+        $downloadTimeout = $int('statements_download_timeout_seconds', 90);
+        $connect = $int('statements_http_connect_timeout_seconds', 10);
+        $jobTimeout = $int('statements_download_job_timeout', 120);
+        $maxDocument = $int('statements_max_document_bytes', 26214400);
+        $early = $int('statements_download_early_attempts', 3);
+        $queue = config('plaid-integration.statements_queue', 'default');
+        $path = config('plaid-integration.statements_path');
+
+        $problem = match (true) {
+            !is_bool(config('plaid-integration.statements_on_new_links')) => ['statements_on_new_links', 'true or false'],
+            !is_bool(config('plaid-integration.statements_verify_content_hash')) => ['statements_verify_content_hash', 'true or false'],
+            $months < 1 || $months > 24 => ['statements_history_months', 'from 1 to 24'],
+            $int('statements_check_hours', 24) < 24 => ['statements_check_hours', 'at least 24'],
+            $int('statements_min_interval_minutes', 60) < 60 => ['statements_min_interval_minutes', 'at least 60'],
+            $perDay < 1 || $perDay > 4 => ['statements_max_requests_per_day', 'from 1 to 4'],
+            $int('statements_plan_unavailable_hours', 24) < 24 => ['statements_plan_unavailable_hours', 'at least 24'],
+            $int('statements_institution_unavailable_days', 7) < 7 => ['statements_institution_unavailable_days', 'at least 7'],
+            $refreshAfter < 20 || $refreshAfter > 60 => ['statements_refresh_after_days', 'from 20 to 60'],
+            $refreshWindow < 31 || $refreshWindow > 730 => ['statements_refresh_window_days', 'from 31 to 730'],
+            $int('statements_refresh_unavailable_days', 7) < 7 => ['statements_refresh_unavailable_days', 'at least 7'],
+            $int('statements_calls_per_run', 20) < 2 => ['statements_calls_per_run', 'at least 2'],
+            $runSeconds < 1 || $runSeconds > 50 => ['statements_run_seconds', 'from 1 to 50'],
+            $int('statements_mutex_minutes', 10) < 2 => ['statements_mutex_minutes', 'at least 2'],
+            $listTimeout < 1 || $listTimeout > 60 => ['statements_list_timeout_seconds', 'from 1 to 60'],
+            $refreshTimeout < 1 || $refreshTimeout > 60 => ['statements_refresh_timeout_seconds', 'from 1 to 60'],
+            $downloadTimeout < 10 || $downloadTimeout > 240 => ['statements_download_timeout_seconds', 'from 10 to 240'],
+            $connect < 1 || $connect > min($listTimeout, $refreshTimeout, $downloadTimeout) => ['statements_http_connect_timeout_seconds', 'from 1 to the smallest of the three statements timeouts'],
+            $jobTimeout <= $downloadTimeout + $connect + 10 => ['statements_download_job_timeout', 'more than the download timeout, the connect timeout and 10 seconds'],
+            !is_string($queue) || $queue === '' => ['statements_queue', 'a non-empty queue name'],
+            $maxDocument < 1048576 || $maxDocument > 104857600 => ['statements_max_document_bytes', 'from 1 MiB to 100 MiB'],
+            $int('statements_storage_bytes', 5368709120) < $maxDocument => ['statements_storage_bytes', 'at least statements_max_document_bytes'],
+            !is_string($path) || !self::isAbsolutePath($path) => ['statements_path', 'an absolute path'],
+            self::isInside($path, public_path()) || self::isInside($path, storage_path('app/public')) => ['statements_path', 'outside the public directory and storage/app/public'],
+            $int('statements_download_retry_minutes', 60) < 60 => ['statements_download_retry_minutes', 'at least 60'],
+            $early < 1 || $early > 3 => ['statements_download_early_attempts', 'from 1 to 3'],
+            $int('statements_download_late_days', 7) < 7 => ['statements_download_late_days', 'at least 7'],
+            $int('statements_orphan_minutes', 30) < (int) ceil($jobTimeout / 60) + 5 => ['statements_orphan_minutes', 'at least the download job timeout in minutes (rounded up) plus 5'],
+            default => null,
+        };
+
+        if ($problem !== null) {
+            throw new RuntimeException(sprintf('plaid-integration.%s must be %s.', $problem[0], $problem[1]));
+        }
+
+        if (!function_exists('sodium_crypto_secretstream_xchacha20poly1305_init_push')) {
+            throw new RuntimeException('The statements store needs the sodium extension with its secretstream functions (ext-sodium).');
+        }
+    }
+
+    private static function isAbsolutePath(string $path): bool
+    {
+        return str_starts_with($path, '/') || preg_match('~^[A-Za-z]:[\\\\/]~', $path) === 1;
+    }
+
+    private static function isInside(string $path, string $directory): bool
+    {
+        $directory = rtrim(str_replace('\\', '/', $directory), '/');
+        $path = rtrim(str_replace('\\', '/', $path), '/');
+
+        return $directory !== '' && ($path === $directory || str_starts_with($path, $directory.'/'));
     }
 }

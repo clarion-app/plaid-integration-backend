@@ -25,6 +25,7 @@ final class DeterministicId
     public const INVESTMENT_ACCOUNT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-145000000002';
     public const INVESTMENT_TRANSACTION_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-145000000003';
     public const INVESTMENT_RECEIPT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-145000000004';
+    public const STATEMENT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-146000000001';
 
     public static function transaction(string $userId, string $plaidTransactionId): string
     {
@@ -74,5 +75,10 @@ final class DeterministicId
     public static function investmentReceipt(string $userId, string $plaidAccountId): string
     {
         return Uuid::uuid5(self::INVESTMENT_RECEIPT_NAMESPACE, $userId.':'.$plaidAccountId)->toString();
+    }
+
+    public static function statement(string $userId, string $plaidStatementId): string
+    {
+        return Uuid::uuid5(self::STATEMENT_NAMESPACE, $userId.':'.$plaidStatementId)->toString();
     }
 }

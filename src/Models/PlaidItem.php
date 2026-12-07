@@ -189,6 +189,17 @@ class PlaidItem extends Model
         return $this->hasMany(PlaidInvestmentReceipt::class, 'plaid_item_id');
     }
 
+    public function statementCheck(): HasOne
+    {
+        return $this->hasOne(PlaidStatementCheck::class, 'plaid_item_id');
+    }
+
+    /** Read-path only: load on instances that are never saved. Not named `statementRows`, which would hide that it is the statements themselves. */
+    public function statements(): HasMany
+    {
+        return $this->hasMany(PlaidStatement::class, 'plaid_item_id');
+    }
+
     public function consentSteps(): HasMany
     {
         return $this->hasMany(PlaidConsentStep::class, 'plaid_item_id');

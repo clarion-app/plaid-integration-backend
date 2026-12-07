@@ -20,6 +20,7 @@ final class ProductAccounts
         return match ($product) {
             'liabilities' => LiabilityAccounts::hasAny($accounts),
             'investments' => InvestmentAccounts::hasAny($accounts),
+            'statements'  => StatementAccounts::hasAnyOpen($accounts),
             default       => throw new InvalidArgumentException("Unknown consent product: {$product}"),
         };
     }
@@ -30,6 +31,7 @@ final class ProductAccounts
         $flag = match ($product) {
             'liabilities' => 'supports_liabilities',
             'investments' => 'supports_investments',
+            'statements'  => 'supports_statements',
             default       => throw new InvalidArgumentException("Unknown consent product: {$product}"),
         };
 

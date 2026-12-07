@@ -398,6 +398,12 @@ trait LinksInstitutions
         }
 
         $removed = 0;
+        // Only this link's documents go: the store is shared by every link of the test.
+        $fileNames = \Illuminate\Support\Facades\DB::table('plaid_statement_downloads')
+            ->where('plaid_item_id', $itemId)
+            ->whereNotNull('file_name')
+            ->pluck('file_name')
+            ->all();
         foreach (['plaid_statements', 'plaid_statement_downloads', 'plaid_statement_checks', 'plaid_consent_steps'] as $table) {
             $query = \Illuminate\Support\Facades\DB::table($table)->where('plaid_item_id', $itemId);
             if ($table === 'plaid_consent_steps') {
@@ -416,8 +422,9 @@ trait LinksInstitutions
 
         $root = (string) config('plaid-integration.statements_path');
         if ($root !== '' && is_dir($root)) {
-            foreach (new \FilesystemIterator($root, \FilesystemIterator::SKIP_DOTS) as $file) {
-                if ($file->isFile() && @unlink($file->getPathname())) {
+            foreach ($fileNames as $fileName) {
+                $path = $root.'/'.basename((string) $fileName);
+                if (is_file($path) && @unlink($path)) {
                     $removed++;
                 }
             }

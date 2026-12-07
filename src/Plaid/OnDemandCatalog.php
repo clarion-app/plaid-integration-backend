@@ -33,6 +33,18 @@ class OnDemandCatalog
     /** One request of an investments check: a page of investment transactions. */
     public const ACTION_INVESTMENT_TRANSACTIONS = 'investment_transactions';
 
+    /** The statements product: the memo's action, the consent step's product and the consent start's classification. */
+    public const ACTION_STATEMENTS = 'statements';
+
+    /** One check of a statements link: the list call. */
+    public const ACTION_STATEMENTS_LIST = 'statements_list';
+
+    /** One check of a statements link: the on-demand refresh call. */
+    public const ACTION_STATEMENTS_REFRESH = 'statements_refresh';
+
+    /** One statement document's download. */
+    public const ACTION_STATEMENT_DOWNLOAD = 'statement_download';
+
     public const KIND_NOT_READY = 'not_ready';
 
     public const KIND_UNAVAILABLE = 'unavailable';
@@ -59,6 +71,7 @@ class OnDemandCatalog
     public const CONSENT_MESSAGES = [
         self::ACTION_LIABILITIES => 'This link has not granted liability details. Use Add liability details to grant them.',
         self::ACTION_INVESTMENTS => 'This link has not granted investment details. Use Add investment details to grant them.',
+        self::ACTION_STATEMENTS => 'This link has not granted statements. Use Add statements to grant them.',
     ];
 
     public const PLAN_MESSAGES = [
@@ -69,6 +82,10 @@ class OnDemandCatalog
         self::ACTION_INVESTMENTS => 'Your Plaid account does not include investment details. Ask Plaid to enable it.',
         self::ACTION_INVESTMENT_HOLDINGS => 'Your Plaid account does not include investment details. Ask Plaid to enable it.',
         self::ACTION_INVESTMENT_TRANSACTIONS => 'Your Plaid account does not include investment details. Ask Plaid to enable it.',
+        self::ACTION_STATEMENTS => 'Your Plaid account does not include statements. Ask Plaid to enable it.',
+        self::ACTION_STATEMENTS_LIST => 'Your Plaid account does not include statements. Ask Plaid to enable it.',
+        self::ACTION_STATEMENTS_REFRESH => 'Your Plaid account does not include statements. Ask Plaid to enable it.',
+        self::ACTION_STATEMENT_DOWNLOAD => 'Your Plaid account does not include statements. Ask Plaid to enable it.',
     ];
 
     public const INSTITUTION_UNSUPPORTED_MESSAGES = [
@@ -79,6 +96,10 @@ class OnDemandCatalog
         self::ACTION_INVESTMENTS => 'This institution does not offer investment details.',
         self::ACTION_INVESTMENT_HOLDINGS => 'This institution does not offer investment details.',
         self::ACTION_INVESTMENT_TRANSACTIONS => 'This institution does not offer investment details.',
+        self::ACTION_STATEMENTS => 'This institution does not offer statements through Plaid.',
+        self::ACTION_STATEMENTS_LIST => 'This institution does not offer statements through Plaid.',
+        self::ACTION_STATEMENTS_REFRESH => 'This institution does not offer statements through Plaid.',
+        self::ACTION_STATEMENT_DOWNLOAD => 'This institution does not offer statements through Plaid.',
     ];
 
     public const ACCOUNT_MISSING_MESSAGE = 'This account is no longer shared by the link, so its balance could not be read.';
@@ -91,6 +112,10 @@ class OnDemandCatalog
         self::ACTION_INVESTMENTS => 'Plaid did not accept your Plaid keys, so investment details could not be updated. Check your keys in Plaid settings.',
         self::ACTION_INVESTMENT_HOLDINGS => 'Plaid did not accept your Plaid keys, so holdings could not be updated. Check your keys in Plaid settings.',
         self::ACTION_INVESTMENT_TRANSACTIONS => 'Plaid did not accept your Plaid keys, so investment transactions could not be updated. Check your keys in Plaid settings.',
+        self::ACTION_STATEMENTS => 'Plaid did not accept your Plaid keys, so statements could not be updated. Check your keys in Plaid settings.',
+        self::ACTION_STATEMENTS_LIST => 'Plaid did not accept your Plaid keys, so statements could not be updated. Check your keys in Plaid settings.',
+        self::ACTION_STATEMENTS_REFRESH => 'Plaid did not accept your Plaid keys, so statements could not be updated. Check your keys in Plaid settings.',
+        self::ACTION_STATEMENT_DOWNLOAD => 'Plaid did not accept your Plaid keys, so a statement could not be downloaded. Check your keys in Plaid settings.',
     ];
 
     public const RATE_LIMIT_MESSAGES = [
@@ -101,6 +126,10 @@ class OnDemandCatalog
         self::ACTION_INVESTMENTS => 'Plaid asked Clarion to slow down, so investment details could not be updated. Clarion will try again later.',
         self::ACTION_INVESTMENT_HOLDINGS => 'Plaid asked Clarion to slow down, so holdings could not be updated. Clarion will try again later.',
         self::ACTION_INVESTMENT_TRANSACTIONS => 'Plaid asked Clarion to slow down, so investment transactions could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS => 'Plaid asked Clarion to slow down, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS_LIST => 'Plaid asked Clarion to slow down, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS_REFRESH => 'Plaid asked Clarion to slow down, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENT_DOWNLOAD => 'Plaid asked Clarion to slow down, so a statement could not be downloaded yet. Clarion will try again later.',
     ];
 
     public const INSTITUTION_MESSAGES = [
@@ -111,6 +140,10 @@ class OnDemandCatalog
         self::ACTION_INVESTMENTS => 'Your institution did not respond, so investment details could not be updated. Clarion will try again later.',
         self::ACTION_INVESTMENT_HOLDINGS => 'Your institution did not respond, so holdings could not be updated. Clarion will try again later.',
         self::ACTION_INVESTMENT_TRANSACTIONS => 'Your institution did not respond, so investment transactions could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS => 'Your institution did not respond, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS_LIST => 'Your institution did not respond, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS_REFRESH => 'Your institution did not respond, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENT_DOWNLOAD => 'Your institution did not respond, so a statement could not be downloaded yet. Clarion will try again later.',
     ];
 
     public const UNREACHABLE_MESSAGES = [
@@ -121,6 +154,10 @@ class OnDemandCatalog
         self::ACTION_INVESTMENTS => 'Clarion could not reach Plaid, so investment details could not be updated. Clarion will try again later.',
         self::ACTION_INVESTMENT_HOLDINGS => 'Clarion could not reach Plaid, so holdings could not be updated. Clarion will try again later.',
         self::ACTION_INVESTMENT_TRANSACTIONS => 'Clarion could not reach Plaid, so investment transactions could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS => 'Clarion could not reach Plaid, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS_LIST => 'Clarion could not reach Plaid, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS_REFRESH => 'Clarion could not reach Plaid, so statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENT_DOWNLOAD => 'Clarion could not reach Plaid, so a statement could not be downloaded yet. Clarion will try again later.',
     ];
 
     public const PLAIN_MESSAGES = [
@@ -131,16 +168,25 @@ class OnDemandCatalog
         self::ACTION_INVESTMENTS => 'Investment details could not be updated. Clarion will try again later.',
         self::ACTION_INVESTMENT_HOLDINGS => 'Holdings could not be updated. Clarion will try again later.',
         self::ACTION_INVESTMENT_TRANSACTIONS => 'Investment transactions could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS => 'Statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS_LIST => 'Statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENTS_REFRESH => 'Statements could not be updated. Clarion will try again later.',
+        self::ACTION_STATEMENT_DOWNLOAD => 'This statement will be downloaded again later.',
     ];
 
     /** Recurring streams not ready yet (R7 rule 0); also the "waiting" sentence of the screen. */
     public const NOT_YET_MESSAGE = "Recurring payments are not available yet. They will appear after this link's transactions have downloaded.";
+
+    /** Plaid is still collecting a link's statements (the list and download parts). */
+    private const STATEMENTS_NOT_READY_MESSAGE = "Plaid is still collecting this link's statements. Clarion will check again later.";
 
     /** Plaid is still extracting the first data: the sentence, by the action that asked. */
     public const NOT_READY_MESSAGES = [
         self::ACTION_RECURRING_STREAMS      => self::NOT_YET_MESSAGE,
         self::ACTION_INVESTMENT_HOLDINGS    => "Plaid is still preparing this link's investment history. Clarion will check again later.",
         self::ACTION_INVESTMENT_TRANSACTIONS => "Plaid is still preparing this link's investment history. Clarion will check again later.",
+        self::ACTION_STATEMENTS_LIST        => self::STATEMENTS_NOT_READY_MESSAGE,
+        self::ACTION_STATEMENT_DOWNLOAD     => self::STATEMENTS_NOT_READY_MESSAGE,
     ];
 
     /** A reading that ended past its progress limit (API 409/expired sentence). */
@@ -171,12 +217,14 @@ class OnDemandCatalog
         'PLANNED_MAINTENANCE',
     ];
 
-    /** The product an action belongs to: both investments parts are `investments`, every other action is its own. */
+    /** The product an action belongs to: the investments and statements parts map to their product, every other action is its own. */
     public static function productOf(string $action): string
     {
-        return in_array($action, [self::ACTION_INVESTMENT_HOLDINGS, self::ACTION_INVESTMENT_TRANSACTIONS], true)
-            ? self::ACTION_INVESTMENTS
-            : $action;
+        return match ($action) {
+            self::ACTION_INVESTMENT_HOLDINGS, self::ACTION_INVESTMENT_TRANSACTIONS => self::ACTION_INVESTMENTS,
+            self::ACTION_STATEMENTS_LIST, self::ACTION_STATEMENTS_REFRESH, self::ACTION_STATEMENT_DOWNLOAD => self::ACTION_STATEMENTS,
+            default => $action,
+        };
     }
 
     /**
@@ -210,6 +258,13 @@ class OnDemandCatalog
     public static function classify(PlaidError $error, string $action): array
     {
         $code = $error->errorCode;
+
+        // Rules S1 and S2 (the statements list and download parts only).
+        if ($action === self::ACTION_STATEMENTS_LIST || $action === self::ACTION_STATEMENT_DOWNLOAD) {
+            if ($code === 'ADDITIONAL_CONSENT_REQUIRED') {
+                return ['kind' => self::KIND_UNAVAILABLE, 'reason' => self::REASON_CONSENT, 'message' => self::CONSENT_MESSAGES[self::ACTION_STATEMENTS]];
+            }
+        }
 
         // Rule 0 (recurring streams) and rule I2 (the investments parts): the product's first data is not ready.
         if ($code === 'PRODUCT_NOT_READY' && isset(self::NOT_READY_MESSAGES[$action])) {

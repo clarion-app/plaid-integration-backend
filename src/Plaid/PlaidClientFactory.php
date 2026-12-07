@@ -80,6 +80,18 @@ class PlaidClientFactory
         return $this->withTimeouts($credential, 'investments_transactions_timeout_seconds', 150, 'investments_http_connect_timeout_seconds', 10);
     }
 
+    /** A client with the statements list timeouts (a container-bound Client is used as it is). */
+    public function forStatements(PlaidCredential $credential): PlaidClient
+    {
+        return $this->withTimeouts($credential, 'statements_list_timeout_seconds', 30, 'statements_http_connect_timeout_seconds', 10);
+    }
+
+    /** A client with the statements refresh timeouts, its own key so that the refresh never shares the list's limit. */
+    public function forStatementRefresh(PlaidCredential $credential): PlaidClient
+    {
+        return $this->withTimeouts($credential, 'statements_refresh_timeout_seconds', 30, 'statements_http_connect_timeout_seconds', 10);
+    }
+
     private function withTimeouts(PlaidCredential $credential, string $timeoutKey, int $timeout, string $connectKey, int $connect): PlaidClient
     {
         $http = $this->app->bound(Client::class)

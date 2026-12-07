@@ -42,7 +42,10 @@ class PlaidClient
      * products); $accountSelection also enables account selection (R11).
      * $updateProducts (ConsentProducts::updateShape()) is merged into an
      * update-mode body; $optionalProducts is sent as optional_products on a
-     * new link only. With neither, the body is exactly what it was.
+     * new link only. $productOptions (ConsentProducts' per-product objects, such
+     * as the statements date range) is merged into a new-link body right after
+     * optional_products and never into an update. With none of them, the body
+     * is exactly what it was.
      */
     public function createLinkToken(
         string $clientUserId,
@@ -50,6 +53,7 @@ class PlaidClient
         bool $accountSelection = false,
         ?array $updateProducts = null,
         ?array $optionalProducts = null,
+        ?array $productOptions = null,
     ): array {
         $body = [
             'client_name'   => 'Clarion',
@@ -63,6 +67,9 @@ class PlaidClient
             $body['transactions'] = ['days_requested' => self::DAYS_REQUESTED];
             if ($optionalProducts !== null && $optionalProducts !== []) {
                 $body['optional_products'] = array_values($optionalProducts);
+            }
+            if ($productOptions !== null && $productOptions !== []) {
+                $body += $productOptions;
             }
         } else {
             $body['access_token'] = $accessToken;
@@ -192,6 +199,29 @@ class PlaidClient
     public function getLiabilities(string $accessToken): array
     {
         return $this->post('/liabilities/get', ['access_token' => $accessToken], \ClarionApp\PlaidIntegration\Sync\LiabilityAnswer::EXACT_KEYS);
+    }
+
+    /**
+     * /statements/list: every statement Plaid has extracted for the link,
+     * with no date filter and no paging. Free.
+     */
+    public function listStatements(string $accessToken): array
+    {
+        return $this->post('/statements/list', ['access_token' => $accessToken]);
+    }
+
+    /**
+     * /statements/refresh: asks Plaid to extract the statements posted between
+     * two dates. Asynchronous (the answer is only a request id) and billed per
+     * statement extracted.
+     */
+    public function refreshStatements(string $accessToken, string $startDate, string $endDate): array
+    {
+        return $this->post('/statements/refresh', [
+            'access_token' => $accessToken,
+            'start_date'   => $startDate,
+            'end_date'     => $endDate,
+        ]);
     }
 
     /**

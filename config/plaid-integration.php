@@ -211,4 +211,52 @@ return [
     // Whether a new link also asks Plaid for investments as an optional
     // product. A PHP boolean; false leaves the consent step as the only way.
     'investments_on_new_links' => true,
+
+    // Statements: whether a new link also asks Plaid for statements as an
+    // optional product, and whether a downloaded document is checked against
+    // the hash Plaid sends with it (both PHP booleans); the months of history a
+    // request asks for (1-24); hours after a success at which a link is asked
+    // again (never under 24), least minutes between two requests (never under
+    // 60), most requests in 24 hours (1-4); hours a "plan unavailable" or
+    // "consent needed" answer is remembered (never under 24), days an
+    // "institution unavailable" answer is remembered (never under 7); days
+    // after which a link with no new statement asks Plaid to collect them
+    // (20-60), the days that request covers (31-730) and the days a refusal of
+    // it is remembered (never under 7); most Plaid calls and seconds of wall
+    // time per plaid:check-statements run, the command's mutex expiry in
+    // minutes; the HTTP timeouts of the list, refresh and download calls and
+    // the connect timeout they share; the seconds a download job may run, its
+    // queue, the largest document kept (1-100 MiB), the most bytes the store
+    // holds, and the directory it lives in (absolute, outside every public
+    // path); the minutes between download attempts (never under 60), the
+    // attempts made at that pace (1-3), the days between later attempts (never
+    // under 7), and the minutes before an unclaimed file is treated as an
+    // orphan.
+    'statements_on_new_links' => true,
+    'statements_verify_content_hash' => true,
+    'statements_history_months' => 24,
+    'statements_check_hours' => 24,
+    'statements_min_interval_minutes' => 60,
+    'statements_max_requests_per_day' => 4,
+    'statements_plan_unavailable_hours' => 24,
+    'statements_institution_unavailable_days' => 7,
+    'statements_refresh_after_days' => 25,
+    'statements_refresh_window_days' => 62,
+    'statements_refresh_unavailable_days' => 7,
+    'statements_calls_per_run' => 20,
+    'statements_run_seconds' => 45,
+    'statements_mutex_minutes' => 10,
+    'statements_list_timeout_seconds' => 30,
+    'statements_refresh_timeout_seconds' => 30,
+    'statements_download_timeout_seconds' => 90,
+    'statements_http_connect_timeout_seconds' => 10,
+    'statements_download_job_timeout' => 120,
+    'statements_queue' => env('PLAID_STATEMENTS_QUEUE', env('PLAID_QUEUE', 'default')),
+    'statements_max_document_bytes' => 26214400,
+    'statements_storage_bytes' => 5368709120,
+    'statements_path' => storage_path('app/plaid-statements'),
+    'statements_download_retry_minutes' => 60,
+    'statements_download_early_attempts' => 3,
+    'statements_download_late_days' => 7,
+    'statements_orphan_minutes' => 30,
 ];

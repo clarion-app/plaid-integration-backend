@@ -17,6 +17,7 @@
     "require": {
         "ext-bcmath": "*",
         "ext-gd": "*",
+        "ext-sodium": "*",
         "clarion-app/eloquent-multichain-bridge": "dev-main",
         "clarion-app/backend": "dev-main",
         "guzzlehttp/guzzle": "^7"

@@ -33,12 +33,14 @@ class PlaidInstitution extends Model
         'health_checked_at',
         'supports_liabilities',
         'supports_investments',
+        'supports_statements',
     ];
 
     protected $casts = [
         'oauth'             => 'boolean',
         'supports_liabilities' => 'boolean',
         'supports_investments' => 'boolean',
+        'supports_statements'  => 'boolean',
         'health_checked_at' => 'datetime',
     ];
 
