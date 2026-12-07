@@ -18,7 +18,7 @@ final class ConsentProducts
     private const STATEMENTS_MAX_DAYS = 730;
 
     /** Products a new link asks for as optional ones (never required, so linking cannot be blocked). */
-    public const NEW_LINK_OPTIONAL = ['liabilities', 'investments'];
+    public const NEW_LINK_OPTIONAL = ['liabilities', 'investments', 'statements'];
 
     /**
      * The extra fields of an update-mode link token that add $product.
@@ -62,6 +62,19 @@ final class ConsentProducts
         }
 
         return ['start_date' => $start->format('Y-m-d'), 'end_date' => $end->format('Y-m-d')];
+    }
+
+    /**
+     * The extra body fields a new link's token needs for $products: the
+     * statements date range (the same range the consent step sends) exactly
+     * when statements is among them, otherwise nothing.
+     *
+     * @param  list<string>  $products
+     * @return array<string, mixed>
+     */
+    public static function newLinkOptions(array $products, CarbonImmutable $today): array
+    {
+        return in_array('statements', $products, true) ? ['statements' => self::statementsRange($today)] : [];
     }
 
     /**

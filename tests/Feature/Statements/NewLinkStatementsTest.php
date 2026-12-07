@@ -127,7 +127,7 @@ class NewLinkStatementsTest extends TestCase
             $this->assertSame($this->afterHoursOf($key), $this->retryAtOf($row), "{$key}: now + its own hours + 1 s");
             $this->assertSame($this->owner->id, $row['user_id']);
             $this->assertSame($this->fingerprint, $row['key_fingerprint']);
-            $expectedCode = $key === 'statements:inferred' && $dropCode !== null ? $dropCode : 'INVALID_PRODUCT';
+            $expectedCode = $key === 'statements:inferred' && $dropCode !== null ? self::failureOf($dropCode)[1] : 'INVALID_PRODUCT';
             $this->assertSame($expectedCode, $row['last_error_code'], "{$key}: the code that taught it");
         }
     }
@@ -579,7 +579,7 @@ class NewLinkStatementsTest extends TestCase
         $this->travelTo($retryAt);
         $this->click()->assertOk();
         $this->assertCount(4, $this->tokenCalls());
-        $this->assertAsked($this->tokenCalls()[3], ['liabilities', 'investments', 'statements'], 'at the retry time');
+        $this->assertAsked($this->tokenCalls()[3], ['liabilities', 'investments', 'statements'], 'at the retry time', $retryAt->copy()->utc()->format('Y-m-d H:i:s'));
     }
 
     // ---- the link made afterwards -----------------------------------------

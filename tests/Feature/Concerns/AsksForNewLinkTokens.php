@@ -94,7 +94,7 @@ trait AsksForNewLinkTokens
      *
      * @param list<string> $optional
      */
-    protected function assertAsked(array $call, array $optional, string $why = ''): void
+    protected function assertAsked(array $call, array $optional, string $why = '', ?string $rangeAt = null): void
     {
         if ($optional === []) {
             $this->assertArrayNotHasKey('optional_products', $call['body'], $why);
@@ -104,7 +104,7 @@ trait AsksForNewLinkTokens
         }
         if (in_array('statements', $optional, true)) {
             $this->assertArrayHasKey('statements', $call['body'], $why.' a call asking for statements carries its date object');
-            $this->assertSame($this->statementsRangeAt(self::T0), $call['body']['statements'], $why.' the statements range');
+            $this->assertSame($this->statementsRangeAt($rangeAt ?? self::T0), $call['body']['statements'], $why.' the statements range');
         } else {
             $this->assertArrayNotHasKey('statements', $call['body'], $why.' a call without statements carries no date object');
         }

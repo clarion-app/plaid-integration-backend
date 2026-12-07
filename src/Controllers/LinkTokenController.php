@@ -33,7 +33,7 @@ use Illuminate\Support\Carbon;
  * one more permission. It never changes the link itself.
  *
  * A new link's token runs the optional-product ladder described on
- * newLinkToken(): at most 4 /link/token/create calls per click.
+ * newLinkToken(): at most 6 /link/token/create calls per click (4 for two products or fewer).
  */
 class LinkTokenController
 {
@@ -174,26 +174,36 @@ class LinkTokenController
      * owner's keys are not remembered as lacking (explicit or inferred
      * refusal). Plaid's refusal does not say which product it refused, so a
      * plan refusal climbs a ladder, every step classified with the step's
-     * product action:
+     * last product, and every call whose set holds statements carrying its
+     * date object.
      *
      * 1. S = the enabled, non-refused products, in NEW_LINK_OPTIONAL order.
      *    S empty: one call with transactions only.
      * 2. Call with S. Accepted: done.
-     * 3. Refused for the plan: with one product in S remember it and call
-     *    with transactions only. With two, call with S[0] alone. Accepted:
-     *    remember an inferred refusal for S[1] (stored as `{product}:inferred`,
+     * 3. Refused for the plan, L(S): with one product, remember it. With
+     *    more, call with the head H (S without its last product t). Accepted:
+     *    remember an inferred refusal for t (stored as `{product}:inferred`,
      *    skipped by the next new link but never hiding the consent action).
-     *    Refused for the plan: remember S[0], call with S[1] alone; accepted:
-     *    done; refused for the plan: remember S[1] and call with transactions
-     *    only.
-     * 4. Refused because the institution lacks the product at any step: one
-     *    call with transactions only, nothing remembered.
-     * 5. Any other failure: thrown, no further call.
+     *    Refused for the plan: run L(H) first. If it found an accepted set A,
+     *    call with A plus t (accepted: done; refused for the plan: remember t
+     *    as inferred); otherwise call with t alone (accepted: done; refused
+     *    for the plan: remember t). A ladder that found no accepted set ends
+     *    with one call with transactions only.
+     * 4. Refused because the institution lacks the product at the first
+     *    step: one call with transactions only, nothing remembered. At a later
+     *    step that step ends, nothing remembered.
+     * 5. A refusal with INVALID_FIELD or INVALID_REQUEST of a set holding
+     *    statements (its date object was refused): statements is remembered as
+     *    inferred and the ladder goes on without it; the same refusal of a set
+     *    without statements is thrown as any other failure.
+     * 6. Any other failure: thrown, no further call.
      *
-     * At most 4 /link/token/create calls per click, and only on the first
-     * refused click: the remembered refusals make the next click's S exact.
-     * Each refusal is one upsert. With both switches off the refusals are
-     * never read. A product can never block linking.
+     * For two products or fewer this is the two-product ladder call for call
+     * (at most 4 calls). For three it is at most 6 /link/token/create calls
+     * per click, and only on the first refused click: the remembered refusals
+     * make the next click's S exact. Each refusal is one upsert. With every
+     * switch off the refusals are never read. A product can never block
+     * linking.
      *
      * @return array<string, mixed>
      *
@@ -207,6 +217,7 @@ class LinkTokenController
         }
 
         $now = Carbon::now();
+        $today = CarbonImmutable::now('UTC')->startOfDay();
         $fingerprint = LinkAvailability::fingerprintOf($credential);
         $refused = ProductRefusals::refusedForNewLink($userId, $fingerprint, $enabled, $now);
         $set = array_values(array_diff($enabled, $refused));
@@ -214,17 +225,20 @@ class LinkTokenController
             return $client->createLinkToken($userId);
         }
 
-        // Returns the token, or the refusal and whether it was for the plan; throws for any other failure.
-        $attempt = function (array $products) use ($client, $userId): array {
+        // One call. Returns the token, or the kind of refusal ('plan', 'institution' or 'dropped') with its error; throws for any other failure.
+        $attempt = function (array $products) use ($client, $userId, $today): array {
             try {
-                return ['token' => $client->createLinkToken($userId, optionalProducts: $products)];
+                return ['token' => $client->createLinkToken($userId, optionalProducts: $products, productOptions: ConsentProducts::newLinkOptions($products, $today))];
             } catch (PlaidError $error) {
                 $class = OnDemandCatalog::classify($error, OnDemandCatalog::productOf(end($products)));
-                if (($class['kind'] ?? null) !== OnDemandCatalog::KIND_UNAVAILABLE) {
-                    throw $error;
+                if (($class['kind'] ?? null) === OnDemandCatalog::KIND_UNAVAILABLE) {
+                    return ['error' => $error, 'kind' => ($class['reason'] ?? null) === OnDemandCatalog::REASON_PLAN ? 'plan' : 'institution'];
+                }
+                if (in_array('statements', $products, true) && ($error->errorCode === 'INVALID_FIELD' || $error->errorType === 'INVALID_REQUEST')) {
+                    return ['error' => $error, 'kind' => 'dropped'];
                 }
 
-                return ['error' => $error, 'plan' => ($class['reason'] ?? null) === OnDemandCatalog::REASON_PLAN];
+                throw $error;
             }
         };
         $remember = function (string $product, PlaidError $error, bool $inferred = false) use ($userId, $fingerprint, $now): void {
@@ -233,39 +247,63 @@ class LinkTokenController
             }
         };
 
-        $first = $attempt($set);
-        if (isset($first['token'])) {
-            return $first['token'];
-        }
-        if (!$first['plan']) {
-            return $client->createLinkToken($userId);
-        }
-        if (count($set) === 1) {
-            $remember($set[0], $first['error']);
+        // L(S) for a set Plaid refused for the plan: the accepted token and its set, or null.
+        $ladder = function (array $products, PlaidError $refusal) use (&$ladder, $attempt, $remember): ?array {
+            if (count($products) === 1) {
+                $remember($products[0], $refusal);
 
-            return $client->createLinkToken($userId);
-        }
+                return null;
+            }
 
-        $second = $attempt([$set[0]]);
-        if (isset($second['token'])) {
-            $remember($set[1], $first['error'], true);
+            $tail = $products[count($products) - 1];
+            $head = array_slice($products, 0, -1);
+            $first = $attempt($head);
+            if (isset($first['token'])) {
+                $remember($tail, $refusal, true);
 
-            return $second['token'];
-        }
-        if (!$second['plan']) {
-            return $client->createLinkToken($userId);
-        }
-        $remember($set[0], $second['error']);
+                return ['token' => $first['token'], 'set' => $head];
+            }
+            if ($first['kind'] !== 'plan') {
+                return null;
+            }
 
-        $third = $attempt([$set[1]]);
-        if (isset($third['token'])) {
-            return $third['token'];
-        }
-        if ($third['plan']) {
-            $remember($set[1], $third['error']);
-        }
+            $found = $ladder($head, $first['error']);
+            $next = $found === null ? [$tail] : [...$found['set'], $tail];
+            $second = $attempt($next);
+            if (isset($second['token'])) {
+                return ['token' => $second['token'], 'set' => $next];
+            }
+            if ($second['kind'] === 'plan') {
+                $remember($tail, $second['error'], $found !== null);
+            } elseif ($second['kind'] === 'dropped') {
+                $remember('statements', $second['error'], true);
+            }
 
-        return $client->createLinkToken($userId);
+            return $found;
+        };
+
+        $run = function (array $products) use (&$run, $attempt, $remember, $ladder, $client, $userId): array {
+            if ($products === []) {
+                return $client->createLinkToken($userId);
+            }
+
+            $first = $attempt($products);
+            if (isset($first['token'])) {
+                return $first['token'];
+            }
+            if ($first['kind'] === 'dropped') {
+                $remember('statements', $first['error'], true);
+
+                return $run(array_values(array_diff($products, ['statements'])));
+            }
+            if ($first['kind'] === 'institution') {
+                return $client->createLinkToken($userId);
+            }
+
+            return $ladder($products, $first['error'])['token'] ?? $client->createLinkToken($userId);
+        };
+
+        return $run($set);
     }
 
     public static function unavailable(): JsonResponse
