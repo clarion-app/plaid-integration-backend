@@ -12,6 +12,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidLiability;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidRecurringStream;
+use ClarionApp\PlaidIntegration\Models\PlaidStatement;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
@@ -19,6 +20,7 @@ use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Sync\InvestmentOwnerLock;
 use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
+use ClarionApp\PlaidIntegration\Statements\StatementStore;
 use ClarionApp\PlaidIntegration\Sync\SecurityCleanup;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
@@ -190,7 +192,8 @@ class RemovePlaidItemJob implements ShouldQueue, ShouldBeUnique
      */
     private function finish(PlaidItem $item, ?bool $unconfirmed): void
     {
-        $finished = DB::transaction(function () use ($item, $unconfirmed) {
+        $fileNames = [];
+        $finished = DB::transaction(function () use ($item, $unconfirmed, &$fileNames) {
             $state = PlaidItemSyncState::where('plaid_item_id', $item->id)->lockForUpdate()->first();
             if ($state === null || $state->status !== PlaidItemSyncState::STATUS_REMOVING) {
                 return false;
@@ -247,6 +250,15 @@ class RemovePlaidItemJob implements ShouldQueue, ShouldBeUnique
                 foreach (PlaidInvestmentReceipt::where('plaid_item_id', $item->id)->get() as $row) {
                     $row->delete();
                 }
+                foreach (PlaidStatement::where('plaid_item_id', $item->id)->get() as $row) {
+                    $row->delete();
+                }
+                $fileNames = DB::table('plaid_statement_downloads')
+                    ->where('plaid_item_id', $item->id)
+                    ->whereNotNull('file_name')
+                    ->pluck('file_name')
+                    ->all();
+                DB::table('plaid_statement_downloads')->where('plaid_item_id', $item->id)->delete();
                 (new SecurityCleanup())->forOwner((string) $item->user_id);
                 $item->delete();
             }
@@ -263,6 +275,15 @@ class RemovePlaidItemJob implements ShouldQueue, ShouldBeUnique
 
             return true;
         });
+
+        if ($finished && $fileNames !== []) {
+            // After the commit: a rolled-back removal must lose no file.
+            try {
+                app(StatementStore::class)->delete($fileNames);
+            } catch (Throwable $e) {
+                Log::warning('Statement files of a removed link could not all be deleted.');
+            }
+        }
 
         if ($finished) {
             $fresh = PlaidItem::withTrashed()->whereKey($item->id)->with(['syncState', 'accounts'])->first();
