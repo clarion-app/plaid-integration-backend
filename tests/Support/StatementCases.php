@@ -94,6 +94,14 @@ final class StatementCases
             'link ITEM_LOGIN_REQUIRED'            => $row($plaid('ITEM_ERROR', 'ITEM_LOGIN_REQUIRED'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'ITEM_LOGIN_REQUIRED', null),
             'link INVALID_ACCESS_TOKEN'           => $row($plaid('INVALID_INPUT', 'INVALID_ACCESS_TOKEN'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'INVALID_ACCESS_TOKEN', null),
             'link ITEM_NOT_FOUND'                 => $row($plaid('INVALID_INPUT', 'ITEM_NOT_FOUND'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'ITEM_NOT_FOUND', null),
+            'link PENDING_DISCONNECT'             => $row($plaid('ITEM_ERROR', 'PENDING_DISCONNECT'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'PENDING_DISCONNECT', null),
+            'link PENDING_EXPIRATION'             => $row($plaid('ITEM_ERROR', 'PENDING_EXPIRATION'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'PENDING_EXPIRATION', null),
+            'link INVALID_CREDENTIALS'            => $row($plaid('ITEM_ERROR', 'INVALID_CREDENTIALS'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'INVALID_CREDENTIALS', null),
+            'link ITEM_LOCKED'                    => $row($plaid('ITEM_ERROR', 'ITEM_LOCKED'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'ITEM_LOCKED', null),
+            'link USER_SETUP_REQUIRED'            => $row($plaid('ITEM_ERROR', 'USER_SETUP_REQUIRED'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'USER_SETUP_REQUIRED', null),
+            'link PASSWORD_RESET_REQUIRED'        => $row($plaid('ITEM_ERROR', 'PASSWORD_RESET_REQUIRED'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'PASSWORD_RESET_REQUIRED', null),
+            'link NO_ACCOUNTS'                    => $row($plaid('ITEM_ERROR', 'NO_ACCOUNTS'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'NO_ACCOUNTS', null),
+            'link ACCESS_NOT_GRANTED'             => $row($plaid('ITEM_ERROR', 'ACCESS_NOT_GRANTED'), 'link', 'paused', null, $same(self::PAUSED_LINK), 'link_error', 'ACCESS_NOT_GRANTED', null),
             'keys INVALID_API_KEYS'               => $row($plaid('INVALID_INPUT', 'INVALID_API_KEYS', 401), 'keys', 'failed', null, array_values(self::KEYS), 'failed', 'INVALID_API_KEYS', null),
             'keys UNAUTHORIZED_ENVIRONMENT'       => $row($plaid('INVALID_INPUT', 'UNAUTHORIZED_ENVIRONMENT', 400), 'keys', 'failed', null, array_values(self::KEYS), 'failed', 'UNAUTHORIZED_ENVIRONMENT', null),
             'not ready PRODUCT_NOT_READY'         => $row($plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'), 'not_ready', 'not_ready', null, $same(self::NOT_READY), 'not_ready', 'PRODUCT_NOT_READY', null),
@@ -101,12 +109,31 @@ final class StatementCases
             'API 500 INTERNAL_SERVER_ERROR'       => $row($plaid('API_ERROR', 'INTERNAL_SERVER_ERROR', 500), 'temporary', 'failed', null, array_values(self::UNREACHABLE), 'failed', 'INTERNAL_SERVER_ERROR', null),
             'API PLANNED_MAINTENANCE'             => $row($plaid('API_ERROR', 'PLANNED_MAINTENANCE', 503), 'temporary', 'failed', null, array_values(self::UNREACHABLE), 'failed', 'PLANNED_MAINTENANCE', null),
             'INVALID_STATEMENT_ID'                => $row($plaid('INVALID_INPUT', 'INVALID_FIELD'), 'temporary', 'failed', null, array_values(self::PLAIN), 'failed', 'INVALID_FIELD', null),
+            'an unknown code SOMETHING_NEW'       => $row($plaid('ITEM_ERROR', 'SOMETHING_NEW'), 'temporary', 'failed', null, array_values(self::PLAIN), 'failed', 'SOMETHING_NEW', null),
             'rate limited'                        => $row(['mode' => 'rate_limited', 'error_code' => 'STATEMENTS_LIMIT'], 'temporary', 'failed', null, array_values(self::RATE), 'failed', 'STATEMENTS_LIMIT', null),
             'HTML 502'                            => $row(['mode' => 'html_502'], 'temporary', 'failed', null, array_values(self::UNREACHABLE), 'failed', 'server', null),
             'a stalled connection'                => $row(['mode' => 'sleep_past_timeout', 'seconds' => 3], 'temporary', 'failed', null, array_values(self::UNREACHABLE), 'failed', 'network', null, 0, false, 0.5),
             'a refused port'                      => ['behaviour' => null] + $row([], 'temporary', 'failed', null, array_values(self::UNREACHABLE), 'failed', 'network', null),
             'a 200 answer of {}'                  => $row(['mode' => 'ok_json'], 'temporary', 'failed', null, array_values(self::PLAIN), 'failed', 'server', null),
         ];
+    }
+
+    /**
+     * What a refresh request's failure leaves in `refresh_outcome`. The
+     * refresh part has no consent rule: an ADDITIONAL_CONSENT_REQUIRED answer
+     * is an ordinary failed refresh. A refusal of the plan or the institution
+     * holds the refresh off; a link answer ends the check as a link error. A
+     * 200 answer of any body is a successful refresh: only its status counts.
+     */
+    public static function refreshOutcome(array $case): string
+    {
+        return match (true) {
+            ($case['behaviour']['mode'] ?? '') === 'ok_json'                 => 'ok',
+            $case['memo'] === 'consent'                                      => 'failed',
+            $case['kind'] === 'unavailable'                                  => 'unavailable',
+            $case['kind'] === 'link'                                         => 'link_error',
+            default                                                          => 'failed',
+        };
     }
 
     /** @return array<string, array{0: string}> */

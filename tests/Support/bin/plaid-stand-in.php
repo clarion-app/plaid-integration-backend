@@ -27,6 +27,8 @@
  *                       request's own `secret` and `access_token`, so a test
  *                       can prove that nothing of Plaid's error_message is
  *                       stored or logged.
+ *   plaid_error_padded  the plaid_error body with `padding_bytes` (1048576) of filler in a
+ *                       `padding` key: an error answer of over a mebibyte.
  *   rate_limited        429 RATE_LIMIT_EXCEEDED / TRANSACTIONS_SYNC_LIMIT, same echo.
  *   html_502            502 with an HTML body (also echoing the secret).
  *   sleep_past_timeout  sleep `seconds` (3), then 200 `{}`.
@@ -187,6 +189,21 @@ switch ($mode) {
             (string) ($behaviour['error_message'] ?? $echo),
             $status,
         ));
+        break;
+
+    case 'plaid_error_padded':
+        // A Plaid error body followed by `padding_bytes` (1 MiB) of filler in one more key: an error answer far
+        // larger than anything Clarion may keep.
+        $status = (int) ($behaviour['status'] ?? 400);
+        $padded = plaidError(
+            (string) ($behaviour['error_type'] ?? 'ITEM_ERROR'),
+            (string) ($behaviour['error_code'] ?? 'ITEM_LOGIN_REQUIRED'),
+            array_key_exists('display_message', $behaviour) ? $behaviour['display_message'] : null,
+            (string) ($behaviour['error_message'] ?? $echo),
+            $status,
+        );
+        $padded['padding'] = str_repeat('P', (int) ($behaviour['padding_bytes'] ?? 1048576));
+        $response = json_encode($padded);
         break;
 
     case 'rate_limited':
