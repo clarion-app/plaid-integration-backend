@@ -38,6 +38,7 @@ class PlaidItem extends Model
         'recurring_received_at',
         'consented_products',
         'consented_products_at',
+        'country_codes',
     ];
 
     protected $casts = [
@@ -59,6 +60,7 @@ class PlaidItem extends Model
             'institution_name' => 255,
             'health_problem'   => 255,
             'consented_products' => 255,
+            'country_codes'    => 64,
         ];
     }
 

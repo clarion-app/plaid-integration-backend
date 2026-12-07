@@ -13,6 +13,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\ConsentProducts;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
+use ClarionApp\PlaidIntegration\Plaid\PlaidCountries;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Support\KeyFingerprint;
 use ClarionApp\PlaidIntegration\Sync\BankFetchRequests;
@@ -497,6 +498,7 @@ class ItemController
             $item->institution_id = $institutionId;
             $item->institution_name = $validated['institution']['name'];
             $item->key_fingerprint = KeyFingerprint::forCredential($credential);
+            $item->country_codes = PlaidCountries::encode(PlaidCountries::offered());
             $item->save();
 
             $secret = new PlaidItemSecret();

@@ -269,6 +269,7 @@ abstract class TestCase extends BaseTestCase
             $table->timestamp('recurring_received_at')->nullable();
             $table->string('consented_products', 255)->default('transactions');
             $table->timestamp('consented_products_at')->nullable();
+            $table->string('country_codes', 64)->nullable();
             $table->timestamps();
             $table->softDeletes();
 
