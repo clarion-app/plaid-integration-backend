@@ -337,8 +337,6 @@ final class InvestmentWriter
     /** A page call failed or came back malformed: record it as the transactions part; the resume point stays. */
     private function recordPageFailure(string $itemId, string $attemptId, string $userId, ?PlaidError $error, Carbon $now): PageResult
     {
-        $error ??= new PlaidError(errorCode: PlaidError::CODE_SERVER);
-
         $recorded = DB::transaction(function () use ($itemId, $attemptId, $userId, $error, $now) {
             $locked = $this->begin($itemId, $attemptId);
             if ($locked === null) {
@@ -357,7 +355,12 @@ final class InvestmentWriter
             }
 
             $memo = PlaidActionMemo::where('plaid_item_id', $itemId)->where('action', OnDemandCatalog::ACTION_INVESTMENTS)->first();
-            $this->failure($item, $state, $check, $memo, $error, $now, 'transactions');
+            if ($error === null) {
+                // A malformed answer is not Plaid's error: the plain sentence, as the holdings part gives.
+                $this->fail($check, OnDemandCatalog::PLAIN_MESSAGES[OnDemandCatalog::ACTION_INVESTMENT_TRANSACTIONS], PlaidError::CODE_SERVER, $now, false, 'transactions');
+            } else {
+                $this->failure($item, $state, $check, $memo, $error, $now, 'transactions');
+            }
 
             return true;
         });
@@ -616,6 +619,12 @@ final class InvestmentWriter
                     'last_error_code' => null,
                     'completed_at'    => $now,
                     'progress_at'     => $now,
+                    'window_start'    => null,
+                    'window_end'      => null,
+                    'window_total'    => null,
+                    'next_offset'     => 0,
+                    'seen_count'      => 0,
+                    'window_full'     => false,
                 ])->save();
                 $this->forgetMemo($memo);
 

@@ -418,7 +418,7 @@ class InvestmentLengthTest extends RealDatabaseTestCase
         }
 
         $this->assertGreaterThanOrEqual(30, $written, 'premise: every non-link answer ran on each part');
-        $this->assertGreaterThanOrEqual(15, count($sentences), 'premise: every distinct sentence was written at least once');
+        $this->assertGreaterThanOrEqual(14, count($sentences), 'premise: every distinct sentence was written at least once');
         $this->assertStringNotContainsString(trim(InvestmentCases::DISPLAY), $this->everyStoredText());
 
         // A no-accounts answer is a success with no sentence.
