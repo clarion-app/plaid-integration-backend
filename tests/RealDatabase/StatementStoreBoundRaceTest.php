@@ -68,7 +68,7 @@ class StatementStoreBoundRaceTest extends RealDatabaseTestCase
             $this->assertSame([], $this->childErrors($dir), 'nothing was logged as an error or a warning');
             $outcomes = DB::table('plaid_statement_downloads')->pluck('outcome')->all();
             sort($outcomes);
-            $this->assertSame(['stored', 'storage_full'], $outcomes, 'one stored, one refused for room');
+            $this->assertSame(['storage_full', 'stored'], $outcomes, 'one stored, one refused for room');
             $this->assertSame(1, DB::table('plaid_statements')->where('document_state', 'stored')->count());
             $this->assertSame(4, DB::table('plaid_statements')->where('document_state', 'waiting')->count(), 'the refused statement and the three unasked stay waiting');
             $usage = (int) DB::table('plaid_statement_downloads')->where('outcome', 'stored')->sum('file_bytes');

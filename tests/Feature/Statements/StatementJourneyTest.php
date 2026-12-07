@@ -239,6 +239,9 @@ class StatementJourneyTest extends TestCase
     {
         $itemId = $this->consentedLink();
         $this->runStatementCheck();
+        // The check asked for a download; the second link's sync is the job to work next.
+        DB::table('jobs')->where('payload', 'like', '%DownloadStatementJob%')->delete();
+        DB::table('cache_locks')->delete();
         $other = $this->linkStatementsLink($this->owner, $this->plaid, 'other');
         $this->recordStatementConsent([$other]);
         $all = $this->listStatements($this->owner);

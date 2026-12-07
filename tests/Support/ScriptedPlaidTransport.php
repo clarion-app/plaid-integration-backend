@@ -42,6 +42,47 @@ class ScriptedPlaidTransport
         $this->mock = new MockHandler();
         $this->stack = HandlerStack::create($this->mock);
         $this->stack->push(Middleware::history($this->history), 'history');
+        $this->stack->push($this->resolveBeforeHeaders(), 'resolve-before-headers');
+    }
+
+    /**
+     * MockHandler hands `on_headers` the queued item itself, so a path-routed
+     * answer (a closure) would reach the production hook unresolved. For a
+     * request that has the hook, the routed closure is called first (it
+     * remembers its answer, so the handler's own call returns the same one)
+     * and the hook gets the response. An answer that is an exception is left
+     * to the handler, which rejects the request without calling the hook.
+     */
+    private function resolveBeforeHeaders(): callable
+    {
+        return function (callable $handler): callable {
+            return function (RequestInterface $request, array $options) use ($handler) {
+                if (isset($options['on_headers']) && is_callable($options['on_headers'])) {
+                    $hook = $options['on_headers'];
+                    $seen = $options;
+                    $options['on_headers'] = function ($queued) use ($hook, $request, $seen): void {
+                        if ($queued instanceof \Closure) {
+                            $queued = $queued($request, $seen);
+                        }
+                        if ($queued instanceof ResponseInterface) {
+                            $hook($queued);
+                        }
+                    };
+                }
+
+                return $handler($request, $options);
+            };
+        };
+    }
+
+    /** A routed queue item that answers once, however often it is called. */
+    private function routedItem(): \Closure
+    {
+        $answered = null;
+
+        return function (RequestInterface $request, array $options) use (&$answered) {
+            return $answered ??= $this->answer($request, $options);
+        };
     }
 
     /**
@@ -144,14 +185,14 @@ class ScriptedPlaidTransport
         }
         $this->routing = true;
         for ($i = 0; $i < 1000; $i++) {
-            $this->mock->append(fn (RequestInterface $request, array $options) => $this->answer($request, $options));
+            $this->mock->append($this->routedItem());
         }
     }
 
     private function answer(RequestInterface $request, array $options): mixed
     {
         // Keep the handler's queue from running dry on a long simulation.
-        $this->mock->append(fn (RequestInterface $next, array $nextOptions) => $this->answer($next, $nextOptions));
+        $this->mock->append($this->routedItem());
 
         $path = $request->getUri()->getPath();
         if (($this->byPath[$path] ?? []) === [] && isset($this->always[$path])) {

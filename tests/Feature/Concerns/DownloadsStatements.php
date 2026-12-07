@@ -79,6 +79,20 @@ trait DownloadsStatements
         return DB::table('jobs')->where('payload', 'like', '%DownloadStatementJob%')->count();
     }
 
+    /**
+     * A database queue hands a job's reservation to the next worker after
+     * retry_after (90 s by default). A test that holds one job inside its
+     * transfer while the clock runs on and works the queue meanwhile needs the
+     * reservation to outlast that.
+     */
+    protected function holdReservationsPastATransfer(): void
+    {
+        config(['queue.connections.database.retry_after' => 600]);
+        $this->app->forgetInstance('queue');
+        $this->app->forgetInstance('queue.worker');
+        \Illuminate\Support\Facades\Queue::clearResolvedInstance('queue');
+    }
+
     /** The rows of every statement download job on the queue. @return list<object> */
     protected function queuedDownloadRows(): array
     {

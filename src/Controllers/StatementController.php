@@ -12,12 +12,17 @@ use ClarionApp\PlaidIntegration\Models\PlaidInstitution;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidStatement;
 use ClarionApp\PlaidIntegration\Models\PlaidStatementDownload;
+use ClarionApp\PlaidIntegration\Statements\StatementFileName;
+use ClarionApp\PlaidIntegration\Statements\StatementStore;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
 use ClarionApp\PlaidIntegration\Sync\StatementAccounts;
 use ClarionApp\PlaidIntegration\Sync\StatementStatus;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 /**
  * GET /statements and the document route. They read only the local
@@ -57,7 +62,7 @@ class StatementController
         $downloads = $statements->isEmpty()
             ? collect()
             : PlaidStatementDownload::whereIn('plaid_item_id', $statements->pluck('plaid_item_id')->unique()->values()->all())
-                ->where('outcome', 'stored')
+                ->whereIn('outcome', ['stored', 'retrying'])
                 ->get()
                 ->keyBy('statement_id');
         $byAccount = $statements->groupBy('plaid_account_id');
@@ -137,9 +142,60 @@ class StatementController
      *
      * @operationId plaidIntegration.statements.document
      */
-    public function document(Request $request, string $statement): JsonResponse
+    public function document(Request $request, StatementStore $store, string $statement): JsonResponse|StreamedResponse
     {
-        return response()->json(['error' => 'not_stored'], 404);
+        // The owner's own, not trashed: asked first, before the store is touched.
+        $row = PlaidStatement::where('id', $statement)
+            ->where('user_id', (string) $request->user()->id)
+            ->whereNull('deleted_at')
+            ->first();
+        if ($row === null) {
+            return $this->notFound();
+        }
+
+        $download = PlaidStatementDownload::where('statement_id', $row->id)->where('outcome', 'stored')->first();
+        $fileName = $download?->file_name;
+        if ($download === null || !is_string($fileName) || $fileName === '') {
+            return response()->json(['error' => $row->document_state === 'stored' ? 'not_on_this_node' : 'not_stored'], 404);
+        }
+
+        // Decrypted once to check every chunk, before a byte is sent.
+        if (!$store->verify($fileName, (string) $row->id)) {
+            Log::warning('plaid-integration: statement document cannot be read', ['statement_id' => $row->id]);
+
+            return response()->json(['error' => 'document_unreadable'], 500);
+        }
+
+        // The institution row when the health check has made one, else the name the link was made with.
+        $item = PlaidItem::withTrashed()->find($row->plaid_item_id);
+        $institution = $item?->institutionRecord();
+        if ($institution === null && is_string($item?->institution_name) && $item->institution_name !== '') {
+            $institution = (new PlaidInstitution())->forceFill(['name' => $item->institution_name]);
+        }
+        $name = StatementFileName::for($row, PlaidAccount::find($row->plaid_account_id), $institution);
+        $attachment = $request->query('download') === '1';
+        $id = (string) $row->id;
+
+        return new StreamedResponse(function () use ($store, $fileName, $id): void {
+            try {
+                foreach ($store->stream($fileName, $id, true) as $piece) {
+                    echo $piece;
+                }
+            } catch (Throwable) {
+                Log::warning('plaid-integration: statement document stream failed', ['statement_id' => $id]);
+            }
+        }, 200, [
+            'Content-Type'                 => 'application/pdf',
+            'Content-Length'               => (string) (int) $row->document_bytes,
+            'Content-Disposition'          => StatementFileName::contentDisposition($name, $attachment),
+            'Accept-Ranges'                => 'none',
+            'X-Content-Type-Options'       => 'nosniff',
+            'Cache-Control'                => 'private, no-store',
+            'Pragma'                       => 'no-cache',
+            'Referrer-Policy'              => 'no-referrer',
+            'Cross-Origin-Resource-Policy' => 'same-origin',
+            'Content-Security-Policy'      => "default-src 'none'; frame-ancestors 'none'",
+        ]);
     }
 
     /**

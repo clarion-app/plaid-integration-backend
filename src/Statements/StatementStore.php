@@ -80,15 +80,16 @@ class StatementStore
 
     /**
      * The plaintext in pieces of at most 64 KiB. The whole file is checked
-     * first, so nothing is released for a file that fails.
+     * first, so nothing is released for a file that fails; a caller that has
+     * just verified it passes $verified to skip the second pass.
      *
      * @return Generator<int, string>
      *
      * @throws DocumentCipherException
      */
-    public function stream(string $name, string $statementId): Generator
+    public function stream(string $name, string $statementId, bool $verified = false): Generator
     {
-        if (!$this->verify($name, $statementId)) {
+        if (!$verified && !$this->verify($name, $statementId)) {
             throw new DocumentCipherException('The stored document cannot be read.');
         }
 

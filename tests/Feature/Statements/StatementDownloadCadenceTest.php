@@ -163,6 +163,7 @@ class StatementDownloadCadenceTest extends TestCase
     #[Test]
     public function a_stale_attempt_is_refused_by_the_fence_and_its_file_deleted_while_the_newer_claim_stores_the_document(): void
     {
+        $this->holdReservationsPastATransfer();
         $itemId = $this->consentedStatementLink($this->owner, $this->plaid);
         $this->answerStatementsList($this->plaid, PlaidResponses::statementsList([
             PlaidResponses::statementAccount('acc-checking', [PlaidResponses::statement('stmt-fence', 3, 2026, '2026-04-01')]),

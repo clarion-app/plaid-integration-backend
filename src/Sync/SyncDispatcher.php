@@ -2,10 +2,14 @@
 
 namespace ClarionApp\PlaidIntegration\Sync;
 
+use ClarionApp\PlaidIntegration\Jobs\DownloadStatementJob;
 use ClarionApp\PlaidIntegration\Jobs\SyncPlaidItemJob;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
+use ClarionApp\PlaidIntegration\Models\PlaidStatementCheck;
+use ClarionApp\PlaidIntegration\Statements\StatementStoreLock;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /**
  * The ONLY way SyncPlaidItemJob is queued (research R2, R5; plan D2, D11):
@@ -25,6 +29,11 @@ class SyncDispatcher
     public const MISSING = 'missing';
     public const NOT_SYNCABLE = 'not_syncable';
     public const NOT_PENDING = 'not_pending';
+    public const ALREADY_DOWNLOADING = 'already_downloading';
+    public const ALREADY_QUEUED = 'already_queued';
+
+    /** How long a queued statement download job counts as pending, in seconds. */
+    public const STATEMENT_QUEUED_PENDING_SECONDS = 180;
 
     /** Stored states no download may be requested in (data-model.md state machine). */
     public const UNSYNCABLE_STATUSES = [
@@ -91,6 +100,69 @@ class SyncDispatcher
             $state->save();
 
             SyncPlaidItemJob::dispatch($itemId)->afterCommit();
+
+            return self::QUEUED;
+        });
+    }
+
+    /**
+     * Queue the download of one statement document of a link: the only code
+     * that queues DownloadStatementJob, and at most one such job is queued or
+     * running on the node. Under the link's sync-state lock and its check row
+     * it refuses a link that cannot download (`not_syncable`) or whose
+     * download is running (`already_downloading`); then, under the queue lock
+     * and before its node-wide plain read, it refuses (`already_queued`) while
+     * any link of the node has a job queued within 180 seconds or a download
+     * running. Otherwise it marks this link queued and queues the job after
+     * commit. The job never queues itself.
+     */
+    public function requestStatementDownload(string $itemId): string
+    {
+        return DB::transaction(function () use ($itemId) {
+            $state = PlaidItemSyncState::where('plaid_item_id', $itemId)->lockForUpdate()->first();
+            if ($state === null) {
+                return self::MISSING;
+            }
+            if (in_array($state->status, self::UNSYNCABLE_STATUSES, true)) {
+                return self::NOT_SYNCABLE;
+            }
+
+            $now = Carbon::now()->startOfSecond();
+
+            // Insert first, then lock.
+            PlaidStatementCheck::insertOrIgnore([[
+                'id'            => (string) Str::uuid(),
+                'plaid_item_id' => $itemId,
+                'state'         => 'idle',
+                'created_at'    => $now,
+                'updated_at'    => $now,
+            ]]);
+            $check = PlaidStatementCheck::where('plaid_item_id', $itemId)->lockForUpdate()->first();
+            if ($check === null) {
+                return self::MISSING;
+            }
+
+            if ($check->download_attempt_id !== null && StatementDownloadClaims::inProgress($check->download_started_at, $now)) {
+                return self::ALREADY_DOWNLOADING;
+            }
+
+            // One upsert takes the queue lock before the first plain read of the node.
+            app(StatementStoreLock::class)->acquireQueue($now);
+
+            $pending = $now->copy()->subSeconds(self::STATEMENT_QUEUED_PENDING_SECONDS);
+            $running = $now->copy()->subSeconds(StatementDownloadClaims::inProgressBound());
+            $busy = DB::table('plaid_statement_checks')
+                ->where(fn ($q) => $q
+                    ->where('download_queued_at', '>=', $pending)
+                    ->orWhere(fn ($b) => $b->whereNotNull('download_attempt_id')->where('download_started_at', '>', $running)))
+                ->exists();
+            if ($busy) {
+                return self::ALREADY_QUEUED;
+            }
+
+            $check->forceFill(['download_queued_at' => $now])->save();
+
+            DownloadStatementJob::dispatch($itemId)->afterCommit();
 
             return self::QUEUED;
         });

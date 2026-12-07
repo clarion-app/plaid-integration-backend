@@ -7,6 +7,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\HandlerStack;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Psr\Http\Message\RequestInterface;
@@ -96,6 +97,10 @@ trait RunsStatementDownloadsOnMariaDb
     protected function clearDownloadQueue(): void
     {
         DB::table('jobs')->delete();
+        // The array cache of this process still holds the uniqueness lock of each job the runs queued.
+        foreach (DB::table('plaid_items')->pluck('id') as $itemId) {
+            Cache::lock('laravel_unique_job:'.DownloadStatementJob::class.':plaid-statement:'.$itemId)->forceRelease();
+        }
         DB::table('plaid_statement_checks')->update(['download_queued_at' => null]);
         DB::table('plaid_statement_store_locks')->where('name', 'queue')->delete();
     }
@@ -118,6 +123,8 @@ trait RunsStatementDownloadsOnMariaDb
     protected function pushDownloadJobs(string $itemId, int $count): void
     {
         for ($i = 0; $i < $count; $i++) {
+            // The job is unique per link; a worker finding several is the case here, so its lock is let go first.
+            Cache::lock('laravel_unique_job:'.DownloadStatementJob::class.':plaid-statement:'.$itemId)->forceRelease();
             DownloadStatementJob::dispatch($itemId);
         }
         $this->assertGreaterThanOrEqual($count, DB::table('jobs')->count(), 'premise: the jobs are queued');

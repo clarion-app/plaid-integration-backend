@@ -45,6 +45,7 @@ class StatementStorageBoundTest extends TestCase
         $this->sentinelCredentials($this->owner);
         $this->sentinelCredentials($this->other);
         $this->plaid = $this->scriptPlaidRoutes();
+        $this->holdReservationsPastATransfer();
     }
 
     /** The most a file can exceed its plaintext, for the cap in force. */

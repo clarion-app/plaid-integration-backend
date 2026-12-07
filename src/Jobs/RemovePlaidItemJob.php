@@ -196,6 +196,15 @@ class RemovePlaidItemJob implements ShouldQueue, ShouldBeUnique
                 return false;
             }
 
+            // The link downloads no more: its queued mark and any claim go (the check
+            // row is locked after the sync state, as every writer does).
+            DB::table('plaid_statement_checks')->where('plaid_item_id', $item->id)->update([
+                'download_attempt_id'   => null,
+                'download_statement_id' => null,
+                'download_started_at'   => null,
+                'download_queued_at'    => null,
+            ]);
+
             if ($state->removal_keep_data === false) {
                 // Serialises this removal with every investment check of the
                 // owner; taken before the first plain read of the transaction.

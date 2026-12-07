@@ -7,11 +7,13 @@ use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
+use ClarionApp\PlaidIntegration\Statements\StatementStore;
 use ClarionApp\PlaidIntegration\Sync\ConsentedProducts;
 use ClarionApp\PlaidIntegration\Sync\StatementAccounts;
 use ClarionApp\PlaidIntegration\Sync\StatementCheckClaim;
 use ClarionApp\PlaidIntegration\Sync\StatementCheckClaims;
 use ClarionApp\PlaidIntegration\Sync\StatementCheckWriter;
+use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -19,7 +21,10 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Asks Plaid which statements each eligible link has, a few links at a time.
+ * Three steps. First it deletes the store's orphaned files. Then it asks
+ * Plaid which statements each eligible link has, a few links at a time. Last
+ * it asks the dispatcher to queue the download of one waiting document, for
+ * the first link that has one due.
  *
  * A candidate is claimed first, in a short transaction that also moves its
  * interval gate and its daily window forward, then Plaid is called OUTSIDE
@@ -28,7 +33,8 @@ use Throwable;
  * failing link is retried at the normal cadence, never in a storm. This
  * command is the only caller of PlaidClient::listStatements(). Downloads,
  * Refresh, bank fetches, the screens, the consent step and the assistant
- * never cause a statements request.
+ * never cause a statements request. Downloads are queued only through
+ * SyncDispatcher::requestStatementDownload().
  *
  * A run stops at statements_calls_per_run calls or after
  * statements_run_seconds. Every failure is logged with the link id and an
@@ -47,17 +53,26 @@ class CheckStatementsCommand extends Command
 
     private Carbon $deadline;
 
-    public function handle(PlaidClientFactory $factory, StatementCheckClaims $claims, StatementCheckWriter $writer): int
+    public function handle(PlaidClientFactory $factory, StatementCheckClaims $claims, StatementCheckWriter $writer, StatementStore $store, SyncDispatcher $dispatcher): int
     {
         $this->credentials = [];
         $this->calls = 0;
         $cap = max(1, (int) config('plaid-integration.statements_calls_per_run', 20));
         $this->deadline = Carbon::now()->addSeconds((int) config('plaid-integration.statements_run_seconds', 45));
 
+        // Step 1: files no download row names.
+        try {
+            $store->sweepOrphans(Carbon::now());
+        } catch (Throwable $e) {
+            Log::warning('plaid-integration: statements orphan sweep failed: '.get_class($e));
+        }
+
+        // Step 2: the lists.
         try {
             $ids = $this->candidates(Carbon::now());
         } catch (Throwable $e) {
             Log::warning('plaid-integration: statements check run stopped: '.get_class($e));
+            $this->requestDownload($dispatcher);
 
             return self::SUCCESS;
         }
@@ -72,13 +87,103 @@ class CheckStatementsCommand extends Command
                 if ($claim === null) {
                     continue;
                 }
-                $this->requestAndRecord($factory, $writer, $id, $claim);
+                $created = $this->requestAndRecord($factory, $writer, $id, $claim);
+                // A list that reported a new waiting statement asks for its download at once.
+                if ($created) {
+                    $this->askForDownload($dispatcher, $id);
+                }
             } catch (Throwable $e) {
                 Log::warning('plaid-integration: statements check of item '.$id.' failed: '.get_class($e));
             }
         }
 
+        // Step 3: one download, when none is queued or running on the node.
+        $this->requestDownload($dispatcher);
+
         return self::SUCCESS;
+    }
+
+    /** Ask for the download of the first link that has a document due. */
+    private function requestDownload(SyncDispatcher $dispatcher): void
+    {
+        try {
+            foreach ($this->downloadCandidates(Carbon::now()) as $id) {
+                $answer = $this->askForDownload($dispatcher, $id);
+                if ($answer === SyncDispatcher::QUEUED || $answer === SyncDispatcher::ALREADY_QUEUED) {
+                    return;
+                }
+            }
+        } catch (Throwable $e) {
+            Log::warning('plaid-integration: statement download request failed: '.get_class($e));
+        }
+    }
+
+    private function askForDownload(SyncDispatcher $dispatcher, string $itemId): ?string
+    {
+        try {
+            return $dispatcher->requestStatementDownload($itemId);
+        } catch (Throwable $e) {
+            Log::warning('plaid-integration: statement download of item '.$itemId.' not requested: '.get_class($e));
+
+            return null;
+        }
+    }
+
+    /**
+     * The links with a waiting document that is due, the part of the claim's
+     * rules SQL can express: the link that downloaded least recently first, so
+     * several links share the one download slot. The claim re-checks everything.
+     *
+     * @return list<string>
+     */
+    private function downloadCandidates(Carbon $now): array
+    {
+        $at = $now->copy()->startOfSecond();
+
+        return DB::table('plaid_items as i')
+            ->join('plaid_item_sync_states as s', 's.plaid_item_id', '=', 'i.id')
+            ->leftJoin('plaid_consent_steps as g', fn ($join) => $join
+                ->on('g.plaid_item_id', '=', 'i.id')
+                ->where('g.product', '=', 'statements')
+                ->where('g.outcome', '=', 'granted'))
+            ->leftJoin('plaid_action_memos as m', fn ($join) => $join
+                ->on('m.plaid_item_id', '=', 'i.id')
+                ->where('m.action', '=', 'statements'))
+            ->whereNull('i.deleted_at')
+            ->whereNull('i.disconnected_at')
+            ->whereIn('s.status', [
+                PlaidItemSyncState::STATUS_SYNCING_HISTORY,
+                PlaidItemSyncState::STATUS_ACTIVE,
+                PlaidItemSyncState::STATUS_FAILED,
+            ])
+            ->where('s.update_status', ItemResource::HISTORY_COMPLETE)
+            ->whereExists(fn ($q) => $q->selectRaw('1')
+                ->from('plaid_item_secrets as k')
+                ->whereColumn('k.plaid_item_id', 'i.id')
+                ->whereNull('k.deleted_at'))
+            ->whereRaw(ConsentedProducts::containsSql('i.consented_products', 'statements'))
+            ->where(fn ($q) => $q->whereNull('m.id')
+                ->orWhereNull('m.retry_at')
+                ->orWhere('m.retry_at', '<=', $at)
+                ->orWhere(fn ($b) => $b->whereNotNull('g.confirmed_at')
+                    ->whereColumn('m.answered_at', '<', 'g.confirmed_at')))
+            ->whereExists(fn ($q) => $q->selectRaw('1')
+                ->from('plaid_statements as t')
+                ->leftJoin('plaid_statement_downloads as d', 'd.statement_id', '=', 't.id')
+                ->whereColumn('t.plaid_item_id', 'i.id')
+                ->whereNull('t.deleted_at')
+                ->where('t.document_state', 'waiting')
+                ->where(fn ($w) => $w->whereNull('d.statement_id')
+                    ->orWhereNull('d.outcome')
+                    ->orWhere('d.next_attempt_at', '<=', $at)))
+            ->orderByRaw('(SELECT MAX(l.last_attempt_at) FROM plaid_statement_downloads l WHERE l.plaid_item_id = i.id) IS NOT NULL')
+            ->orderByRaw('(SELECT MAX(l.last_attempt_at) FROM plaid_statement_downloads l WHERE l.plaid_item_id = i.id)')
+            ->orderBy('i.created_at')
+            ->orderBy('i.id')
+            ->limit(20)
+            ->pluck('i.id')
+            ->map(fn ($id) => (string) $id)
+            ->all();
     }
 
     /**
@@ -155,13 +260,13 @@ class CheckStatementsCommand extends Command
     }
 
     /** The list call, counted and outside any transaction, then its record. */
-    private function requestAndRecord(PlaidClientFactory $factory, StatementCheckWriter $writer, string $itemId, StatementCheckClaim $claim): void
+    private function requestAndRecord(PlaidClientFactory $factory, StatementCheckWriter $writer, string $itemId, StatementCheckClaim $claim): bool
     {
         // The budget ended between the claim and the call: release the claim.
         if (Carbon::now()->gte($this->deadline)) {
             $writer->stop($itemId, $claim->attemptId, Carbon::now());
 
-            return;
+            return false;
         }
 
         $answer = null;
@@ -178,7 +283,7 @@ class CheckStatementsCommand extends Command
             Log::warning('plaid-integration: statements check of item '.$itemId.' failed: '.get_class($e));
         }
 
-        $writer->recordList($itemId, $claim->attemptId, $answer, $error, Carbon::now());
+        return $writer->recordList($itemId, $claim->attemptId, $answer, $error, Carbon::now());
     }
 
     private function credential(string $userId): ?PlaidCredential

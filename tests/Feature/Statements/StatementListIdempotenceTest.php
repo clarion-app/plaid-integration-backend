@@ -65,6 +65,16 @@ class StatementListIdempotenceTest extends TestCase
         return $itemId;
     }
 
+    /**
+     * The check now asks for a download of what it found. These tests work the
+     * queue for the sync of a link, so the download job is taken off first.
+     */
+    private function dropQueuedDownloads(): void
+    {
+        DB::table('jobs')->where('payload', 'like', '%DownloadStatementJob%')->delete();
+        DB::table('cache_locks')->delete();
+    }
+
     private function nextDay(): void
     {
         $this->travelTo(Carbon::now()->addDay()->addMinute());
@@ -216,6 +226,7 @@ class StatementListIdempotenceTest extends TestCase
     {
         $this->consentedLink();
         $this->runStatementCheck();
+        $this->dropQueuedDownloads();
         $second = $this->makeUser();
         $this->sentinelCredentials($second);
         $link = $this->linkStatementsLink($second, $this->plaid, 'second');
@@ -282,6 +293,7 @@ class StatementListIdempotenceTest extends TestCase
         ], ['account_mask' => '5555', 'account_name' => 'Fixture New']);
         $this->runStatementCheck();
         $this->assertSame(0, DB::table('plaid_statements')->where('plaid_statement_id', 'stmt-new-2026-03')->count(), 'premise: an account the link does not hold yet is skipped');
+        $this->dropQueuedDownloads();
 
         $this->syncAgain($itemId, $this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-stmt-2', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')], array_merge(
             PlaidResponses::statementAccountList(),
@@ -304,6 +316,7 @@ class StatementListIdempotenceTest extends TestCase
         $this->runStatementCheck();
         $closedStatements = DB::table('plaid_statements')->where('plaid_statement_id', 'stmt-closed-2026-02')->count();
         $this->assertSame(1, $closedStatements, 'premise: the account has a recorded statement');
+        $this->dropQueuedDownloads();
 
         $accounts = array_values(array_filter(PlaidResponses::statementAccountList(), fn (array $a) => $a['account_id'] !== 'acc-checking'));
         $this->syncAgain($itemId, $this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-stmt-2', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')], $accounts);
