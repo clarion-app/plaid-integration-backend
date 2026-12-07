@@ -33,7 +33,7 @@ class StatementStoreBoundRaceTest extends RealDatabaseTestCase
         'jobs', 'failed_jobs',
     ];
 
-    private function race(bool $twoOwners): void
+    private function race(bool $twoOwners, bool $holdBeforeTheLock = false): void
     {
         $this->requireForkOnMariaDb();
         config(['plaid-integration.statements_max_document_bytes' => self::CAP]);
@@ -60,10 +60,14 @@ class StatementStoreBoundRaceTest extends RealDatabaseTestCase
             $this->meetWhenAnswered(['/statements/download'], 2);
             $before = $this->deadlockCount();
 
-            $values = $this->forkTogether($dir, ['first' => $this->workerCallable(), 'second' => $this->workerCallable()], meet: true);
+            $worker = $holdBeforeTheLock ? $this->workerHeldBeforeTheStoreLock($dir) : $this->workerCallable();
+            $values = $this->forkTogether($dir, ['first' => $worker, 'second' => $worker], meet: true);
 
             $this->assertSame(['first' => 0, 'second' => 0], $values, 'both workers exited 0');
             $this->assertCount(2, glob("{$dir}/answered-*") ?: [], 'premise: both documents had arrived when the records began');
+            if ($holdBeforeTheLock) {
+                $this->assertCount(2, glob("{$dir}/beforelock-*") ?: [], 'premise: both records were held at the store lock together');
+            }
             $this->assertSame($before, $this->deadlockCount(), 'no deadlock between the two records');
             $this->assertSame([], $this->childErrors($dir), 'nothing was logged as an error or a warning');
             $outcomes = DB::table('plaid_statement_downloads')->pluck('outcome')->all();
@@ -86,6 +90,42 @@ class StatementStoreBoundRaceTest extends RealDatabaseTestCase
             $server->stop();
             $this->removeDir($dir);
         }
+    }
+
+    /**
+     * A worker that stops at its first statement on the store lock's table until the
+     * other worker has reached its own (a bounded wait, since the right order makes the
+     * second worker wait for the first at that very statement). A record that has read
+     * anything before it takes the lock is then holding a snapshot older than the other's
+     * commit, so the race no longer depends on timing.
+     */
+    private function workerHeldBeforeTheStoreLock(string $dir): callable
+    {
+        return function () use ($dir) {
+            $met = false;
+            $role = (string) getmypid();
+            DB::connection()->beforeExecuting(function (string $query) use (&$met, $dir, $role) {
+                if ($met || !str_contains($query, 'plaid_statement_store_locks')) {
+                    return;
+                }
+                $met = true;
+                self::meetAt($dir, 'beforelock', $role, 2, 3.0);
+            });
+
+            return \Illuminate\Support\Facades\Artisan::call('queue:work', ['connection' => 'database', '--once' => true, '--sleep' => 0, '--queue' => 'default']);
+        };
+    }
+
+    #[Test]
+    public function the_store_lock_is_taken_before_any_plain_read_so_a_record_held_until_the_other_is_ready_still_sees_the_other_one_stored_one_owner(): void
+    {
+        $this->race(false, true);
+    }
+
+    #[Test]
+    public function the_store_lock_is_taken_before_any_plain_read_so_a_record_held_until_the_other_is_ready_still_sees_the_other_one_stored_two_owners(): void
+    {
+        $this->race(true, true);
     }
 
     #[Test]

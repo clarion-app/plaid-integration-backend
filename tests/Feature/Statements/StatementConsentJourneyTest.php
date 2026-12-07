@@ -211,6 +211,25 @@ class StatementConsentJourneyTest extends TestCase
     }
 
     #[Test]
+    public function the_consent_start_of_a_link_with_two_products_asks_plaid_for_statements_as_its_own_product_with_a_range_and_never_as_an_additional_consented_one(): void
+    {
+        $id = $this->linkWithTwoProducts();
+        $tokenCalls = fn () => array_values(array_filter($this->server->requests(), fn (array $r) => $r['path'] === '/link/token/create'));
+        $before = count($tokenCalls());
+
+        $this->completeStatements($id)->assertOk();
+
+        $tokens = $tokenCalls();
+        $this->assertCount($before + 1, $tokens, 'premise: the step made one token call');
+        $body = end($tokens)['body'];
+        $this->assertSame(['statements'], $body['products'] ?? null);
+        $this->assertArrayHasKey('statements', $body);
+        $this->assertSame(['start_date', 'end_date'], array_keys($body['statements']));
+        $this->assertArrayNotHasKey('additional_consented_products', $body, 'Plaid refuses statements there');
+        $this->assertArrayNotHasKey('optional_products', $body);
+    }
+
+    #[Test]
     public function the_liability_and_investment_checks_keep_their_own_cadence_after_statements_are_added(): void
     {
         $id = $this->linkWithTwoProducts();

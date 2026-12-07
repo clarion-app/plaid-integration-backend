@@ -346,4 +346,31 @@ class StatementDownloadFailurePathTest extends TestCase
         $this->assertGreaterThan(1048576, strlen((string) $this->server->lastResponseBody()), 'premise: the stand-in sent over a mebibyte');
         $this->assertLessThan(262144, $large - $small, "a 1 MiB body added {$large} - {$small} bytes of peak memory; only 64 KiB of it may be read");
     }
+
+    /** G-memo for the document request: one document's plan refusal holds every other document of the link off. */
+    #[Test]
+    public function a_plan_refusal_of_one_document_holds_the_links_other_waiting_document_off_while_the_memo_lives(): void
+    {
+        $this->addStatement(self::SAVINGS, 'stmt-savings-new', Carbon::now()->subDays(2)->toDateString());
+        $this->at(0);
+        $this->runStatementCheck();
+        $this->assertSame(2, DB::table('plaid_statements')->where('document_state', 'waiting')->count(), 'premise: two documents wait');
+        $this->assertSame(1, $this->queuedDownloadJobs(), 'premise: a download is queued');
+
+        $this->bindDownloadFailure(StatementCases::table()['plan INVALID_PRODUCT']);
+        $this->workStatementQueueOnce();
+
+        $this->assertSame(1, $this->downloadsAsked(), 'premise: the first document was refused for the plan');
+        $this->assertSame(1, DB::table('plaid_action_memos')->where('plaid_item_id', $this->itemId)->where('action', 'statements')->count(), 'premise: the plan memo is live');
+        $this->server->scriptFor(self::STATEMENTS_DOWNLOAD_PATH, ['mode' => 'statement_pdf']);
+        $this->server->bind($this->app, 2.0);
+
+        foreach ([3700, 7400, 11100, 20000, 40000, 80000] as $seconds) {
+            $this->at($seconds);
+            $this->runStatementCheck();
+            $this->assertSame(0, $this->queuedDownloadJobs(), "no download is queued {$seconds} seconds in, inside the memo's 24 hours");
+        }
+        $this->assertSame(1, $this->downloadsAsked(), 'the other document was never asked for while the memo lived');
+        $this->assertSame(0, DB::table('plaid_statements')->where('document_state', 'stored')->count());
+    }
 }

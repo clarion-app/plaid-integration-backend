@@ -192,6 +192,56 @@ class StatementRemovalRaceTest extends RealDatabaseTestCase
         }
     }
 
+    #[Test]
+    public function a_document_arriving_after_the_removal_was_requested_but_before_its_job_ran_is_not_stored_and_its_file_is_deleted(): void
+    {
+        $this->requireForkOnMariaDb();
+        $this->ownerWithKeys();
+        $owner = $this->userId;
+        $a = $this->standInLinkOnMariaDb('rq', ['checking']);
+        $dir = $this->tempDir('plaid-statement-removal-requested');
+        $server = $this->startStandInOnMariaDb();
+
+        $pids = [];
+        try {
+            $this->listStatementsOnMariaDb();
+            $server->scriptFor('/statements/download', self::HELD);
+            $this->pushDownloadJobs($a, 1);
+            $before = $this->deadlockCount();
+
+            $pids['worker'] = $this->forkWorker($dir, 'worker');
+            $this->releaseWhenReady($dir, ['worker']);
+            $this->waitForDownloads($server, 1);
+
+            // The removal is asked for (the link is `removing`), but its job has not run.
+            $this->requestRemovalWithData($a, $owner);
+            $this->assertSame('removing', DB::table('plaid_item_sync_states')->where('plaid_item_id', $a)->value('status'), 'premise: the link is being removed');
+            $this->assertSame(1, DB::table('jobs')->whereNull('reserved_at')->count(), 'premise: the removal job is waiting');
+            $this->assertSame(4, $this->liveRows($a), 'premise: nothing of the link is removed yet');
+
+            $server->releasePause();
+            $this->waitForChildren($pids);
+            $this->assertWorkersFinished($dir, $pids, ['worker']);
+
+            $this->assertSame(0, DB::table('plaid_statements')->where('plaid_item_id', $a)->where('document_state', 'stored')->count(), 'the finished download stored nothing for a link that is being removed');
+            $this->assertSame(0, DB::table('plaid_statement_downloads')->where('plaid_item_id', $a)->where('outcome', 'stored')->count());
+            $this->assertSame([], $this->storeFileNames(), 'and its file is already gone');
+            $check = DB::table('plaid_statement_checks')->where('plaid_item_id', $a)->first();
+            $this->assertNotNull($check);
+            $this->assertNull($check->download_attempt_id, 'the claim is released');
+
+            $this->assertSame(0, $this->runRemovalJob(), 'the removal job ran');
+            $this->assertSame($before, $this->deadlockCount(), 'no deadlock');
+            $this->assertSame([0, 4], [$this->liveRows($a), $this->trashedRows($a)]);
+            $this->assertSame([], $this->storeFileNames());
+        } finally {
+            $server->releasePause();
+            $this->waitForChildren($pids);
+            $server->stop();
+            $this->removeDir($dir);
+        }
+    }
+
     #[DataProvider('orders')]
     #[Test]
     public function a_removal_with_the_data_and_the_same_links_list_record_leave_nothing_alive_in_either_order_and_a_list_after_the_removal_writes_nothing(string $order): void

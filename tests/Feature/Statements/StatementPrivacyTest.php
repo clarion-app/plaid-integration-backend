@@ -8,6 +8,8 @@ use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use ClarionApp\PlaidIntegration\Statements\DocumentCipher;
+use ClarionApp\PlaidIntegration\Statements\StatementStore;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\DownloadsStatements;
 use Tests\Support\Fixtures\PlaidResponses;
@@ -184,6 +186,48 @@ class StatementPrivacyTest extends TestCase
             chmod($store, 0700);
         }
         $this->openStatement($this->owner, $ownersId)->assertOk();
+    }
+
+    #[Test]
+    public function the_store_is_not_touched_at_all_for_another_users_or_an_unknown_id_and_is_for_the_owners_own(): void
+    {
+        $this->storeBothUsersDocuments();
+        $ownersId = $this->idOf($this->owner, 'owner', 'march');
+        $spy = new class($this->app->make(DocumentCipher::class)) extends StatementStore {
+            /** @var list<string> */
+            public array $touched = [];
+
+            public function directory(): string
+            {
+                $this->touched[] = 'directory';
+
+                return parent::directory();
+            }
+
+            public function verify(string $name, string $statementId): bool
+            {
+                $this->touched[] = 'verify';
+
+                return parent::verify($name, $statementId);
+            }
+
+            public function stream(string $name, string $statementId, bool $verified = false): \Generator
+            {
+                $this->touched[] = 'stream';
+
+                return parent::stream($name, $statementId, $verified);
+            }
+        };
+        $this->app->instance(StatementStore::class, $spy);
+
+        foreach ([true, false] as $download) {
+            $this->openStatement($this->other, $ownersId, $download)->assertStatus(404);
+            $this->openStatement($this->other, (string) Str::uuid(), $download)->assertStatus(404);
+        }
+        $this->assertSame([], $spy->touched, 'the store was never reached for a document that is not the signed-in user\'s');
+
+        $this->openStatement($this->owner, $ownersId)->assertOk()->streamedContent();
+        $this->assertContains('verify', $spy->touched, 'premise: the spy sees the owner\'s own request reach the store');
     }
 
     #[Test]

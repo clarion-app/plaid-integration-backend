@@ -51,6 +51,27 @@ class StatementEncryptionTest extends TestCase
     }
 
     #[Test]
+    public function no_file_holds_the_marker_or_the_pdf_header_in_the_middle_of_a_transfer_either(): void
+    {
+        $marker = 'MARKER-'.bin2hex(random_bytes(8));
+        $bytes = PlaidResponses::statementPdf(200000, $marker);
+        $sink = $this->newSink((string) Str::uuid(), self::STATEMENT);
+        $sink->begin($this->documentHeaders(strlen($bytes)));
+
+        $pieces = str_split($bytes, 30000);
+        $this->assertGreaterThan(4, count($pieces), 'premise: the transfer has several pieces');
+        foreach ($pieces as $index => $piece) {
+            $this->assertSame(strlen($piece), $sink->write($piece));
+            if ($index >= 3) {
+                $this->assertNotEmpty($this->storedFileNames(), 'premise: the store already holds the file being written');
+            }
+            $this->assertNoPlaintextOnDisk([$marker], 'after piece '.$index.' of the transfer');
+        }
+        $sink->finish();
+        $this->assertNoPlaintextOnDisk([$marker], 'after the transfer');
+    }
+
+    #[Test]
     public function verification_succeeds_only_with_the_right_key_and_statement_id(): void
     {
         [$name] = $this->storeDocument();

@@ -2,6 +2,9 @@
 
 namespace Tests\Feature\Statements;
 
+use ClarionApp\PlaidIntegration\Models\PlaidCredential;
+use ClarionApp\PlaidIntegration\Plaid\PlaidClient;
+use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Sync\StatementStatus;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
@@ -112,6 +115,41 @@ class StatementRefreshTest extends TestCase
             $this->assertSame($this->dateAt(self::DAY_SECONDS), $body['end_date'], 'the range ends today');
             $this->assertSame($this->daysBefore($age - 1, self::DAY_SECONDS), $body['start_date'], 'and starts the day after the newest statement held');
         }
+    }
+
+    #[Test]
+    public function the_list_and_the_refresh_are_each_made_by_the_client_built_for_them_and_never_by_another(): void
+    {
+        $this->refreshLink();
+        $this->addStatement(self::CHECKING, 'stmt-checking', $this->daysBefore(25, self::DAY_SECONDS));
+        $this->addStatement(self::SAVINGS, 'stmt-savings', $this->daysBefore(2, self::DAY_SECONDS));
+        $this->runAt(0);
+        $this->assertSame(0, $this->refreshesAsked(), 'premise: nothing on the first check');
+
+        $factory = new class($this->app) extends PlaidClientFactory {
+            /** @var list<string> */
+            public array $built = [];
+
+            public function forStatements(PlaidCredential $credential): PlaidClient
+            {
+                $this->built[] = 'list';
+
+                return parent::forStatements($credential);
+            }
+
+            public function forStatementRefresh(PlaidCredential $credential): PlaidClient
+            {
+                $this->built[] = 'refresh';
+
+                return parent::forStatementRefresh($credential);
+            }
+        };
+        $this->app->instance(PlaidClientFactory::class, $factory);
+
+        $this->runAt(self::DAY_SECONDS);
+
+        $this->assertSame(1, $this->refreshesAsked(), 'premise: the second check refreshed');
+        $this->assertSame(['list', 'refresh'], $factory->built, 'one client for the list, then the refresh client for the refresh');
     }
 
     /** @return array<string, array{0: string, 1: string, 2: int}> the first check's day, the second check's day and the refreshes expected */

@@ -419,6 +419,52 @@ class StatementCrossLinkLockTest extends RealDatabaseTestCase
     }
 
     #[Test]
+    public function two_links_document_records_at_once_when_the_store_lock_row_already_exists_do_not_deadlock_on_it(): void
+    {
+        $this->requireFork();
+        [$a, $b] = $this->recordLinks();
+        $dir = $this->tempDir('plaid-statement-records-existing');
+        $server = $this->startStandInOnMariaDb();
+
+        try {
+            $this->listStatementsOnMariaDb();
+            DB::table('plaid_statement_store_locks')->insert(['name' => 'store', 'locked_at' => now()]);
+            $this->assertSame(1, DB::table('plaid_statement_store_locks')->where('name', 'store')->count(), 'premise: the store lock row exists');
+            $this->pushDownloadJobs($a, 1);
+            $this->pushDownloadJobs($b, 1);
+            $this->meetWhenAnswered(['/statements/download'], 2);
+            $before = $this->deadlocks();
+
+            // Each record is held right after its first statement on the lock table until the other has
+            // run its own (a bounded wait: the right way of taking the lock makes the other wait for it).
+            $worker = function () use ($dir) {
+                $met = false;
+                $role = (string) getmypid();
+                Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($dir, $role, &$met) {
+                    if ($met || !str_contains($query->sql, 'plaid_statement_store_locks')) {
+                        return;
+                    }
+                    $met = true;
+                    self::meetAt($dir, 'lockrow', $role, 2, 3.0);
+                });
+
+                return Artisan::call('queue:work', ['connection' => 'database', '--once' => true, '--sleep' => 0, '--queue' => 'default']);
+            };
+            $values = $this->forkTogether($dir, ['first' => $worker, 'second' => $worker], meet: true);
+
+            $this->assertSame(['first' => 0, 'second' => 0], $values);
+            $this->assertCount(2, glob("{$dir}/lockrow-*") ?: [], 'premise: both records reached the lock row');
+            $this->assertSame($before, $this->deadlocks(), 'no deadlock on the existing lock row');
+            $this->assertSame([], $this->childErrors($dir));
+            $this->assertSame(2, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'both stored');
+            $this->assertCount(2, $this->storeFileNames());
+        } finally {
+            $server->stop();
+            $this->removeDir($dir);
+        }
+    }
+
+    #[Test]
     public function a_document_record_and_a_list_record_of_another_link_at_once_do_not_deadlock(): void
     {
         $this->requireFork();
