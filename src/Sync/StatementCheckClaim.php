@@ -9,21 +9,19 @@ use LogicException;
 /**
  * What a successful StatementCheckClaims::claim() hands the command: the
  * attempt that fences every record step, the link, the owner's keys, the
- * access token and, when a refresh is owed after the list, its date range.
+ * access token and whether a refresh may follow the list (never on a link's
+ * first completed check).
  * The token is never logged and never serialised: var_dump hides it and
  * serialize() refuses.
  */
 final class StatementCheckClaim
 {
-    /**
-     * @param array{start: string, end: string}|null $refreshDue the range to refresh after the list, or null
-     */
     public function __construct(
         public readonly string $attemptId,
         public readonly PlaidItem $item,
         public readonly PlaidCredential $credential,
         private readonly string $accessToken,
-        public readonly ?array $refreshDue = null,
+        public readonly bool $refreshAllowed = false,
     ) {
     }
 

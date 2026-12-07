@@ -87,7 +87,7 @@ class CheckStatementsCommand extends Command
                 if ($claim === null) {
                     continue;
                 }
-                $created = $this->requestAndRecord($factory, $writer, $id, $claim);
+                $created = $this->requestAndRecord($factory, $claims, $writer, $id, $claim);
                 // A list that reported a new waiting statement asks for its download at once.
                 if ($created) {
                     $this->askForDownload($dispatcher, $id);
@@ -260,7 +260,7 @@ class CheckStatementsCommand extends Command
     }
 
     /** The list call, counted and outside any transaction, then its record. */
-    private function requestAndRecord(PlaidClientFactory $factory, StatementCheckWriter $writer, string $itemId, StatementCheckClaim $claim): bool
+    private function requestAndRecord(PlaidClientFactory $factory, StatementCheckClaims $claims, StatementCheckWriter $writer, string $itemId, StatementCheckClaim $claim): bool
     {
         // The budget ended between the claim and the call: release the claim.
         if (Carbon::now()->gte($this->deadline)) {
@@ -283,7 +283,45 @@ class CheckStatementsCommand extends Command
             Log::warning('plaid-integration: statements check of item '.$itemId.' failed: '.get_class($e));
         }
 
-        return $writer->recordList($itemId, $claim->attemptId, $answer, $error, Carbon::now());
+        $created = $writer->recordList($itemId, $claim->attemptId, $answer, $error, Carbon::now());
+
+        // The refresh follows a successful list of the same claim, never a failed one.
+        if ($error === null && $answer !== null && $claim->refreshAllowed) {
+            $this->refresh($factory, $claims, $writer, $itemId, $claim);
+        }
+
+        return $created;
+    }
+
+    /** The refresh call, counted and outside any transaction, then its record. */
+    private function refresh(PlaidClientFactory $factory, StatementCheckClaims $claims, StatementCheckWriter $writer, string $itemId, StatementCheckClaim $claim): void
+    {
+        $cap = max(1, (int) config('plaid-integration.statements_calls_per_run', 20));
+        if ($this->calls >= $cap || Carbon::now()->gte($this->deadline)) {
+            return;
+        }
+
+        $range = $claims->refreshDue($itemId, Carbon::now());
+        if ($range === null) {
+            return;
+        }
+
+        $answer = null;
+        $error = null;
+
+        $this->calls++;
+        try {
+            $answer = $factory->forStatementRefresh($claim->credential)
+                ->refreshStatements($claim->accessToken(), $range['start'], $range['end']);
+        } catch (PlaidError $e) {
+            $error = $e;
+            Log::warning('plaid-integration: statements refresh of item '.$itemId.' failed: '.$e->errorCode);
+        } catch (Throwable $e) {
+            $error = new PlaidError(errorCode: PlaidError::CODE_UNKNOWN);
+            Log::warning('plaid-integration: statements refresh of item '.$itemId.' failed: '.get_class($e));
+        }
+
+        $writer->recordRefresh($itemId, $claim->attemptId, $answer, $error, Carbon::now());
     }
 
     private function credential(string $userId): ?PlaidCredential

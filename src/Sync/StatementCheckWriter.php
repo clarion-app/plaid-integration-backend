@@ -126,6 +126,7 @@ final class StatementCheckWriter
                 return null;
             }
             $check = $locked['check'];
+            // Only what the screen shows counts as a change: the check's outcome and the refresh sentence.
             $before = [$check->outcome, $check->message];
             $check->forceFill([
                 'state'       => 'idle',
@@ -141,9 +142,80 @@ final class StatementCheckWriter
         }
     }
 
-    /** Records the result of a refresh call; refresh is not asked for yet, so there is nothing to record. */
+    /**
+     * Records the result of a refresh call, fenced by the attempt of the claim
+     * that made it. The time of the call is kept whatever the answer, so a
+     * failed refresh is not asked again before 24 hours are over. A refusal of
+     * the plan or the institution holds only the refresh off; the memo is
+     * never touched. A link error pauses the link and ends the check as one.
+     *
+     * @param array<string, mixed>|null $answer
+     */
     public function recordRefresh(string $itemId, string $attemptId, ?array $answer, ?PlaidError $error, Carbon $now): void
     {
+        $now = $now->copy()->startOfSecond();
+        $this->linkErrored = false;
+        $userId = PlaidItem::withTrashed()->where('id', $itemId)->value('user_id');
+        if (!is_string($userId)) {
+            return;
+        }
+
+        $changed = DB::transaction(function () use ($itemId, $attemptId, $error, $answer, $now) {
+            $state = PlaidItemSyncState::where('plaid_item_id', $itemId)->lockForUpdate()->first();
+            $check = PlaidStatementCheck::where('plaid_item_id', $itemId)->lockForUpdate()->first();
+            if ($check === null || $check->attempt_id !== $attemptId) {
+                return null;
+            }
+            $item = PlaidItem::withTrashed()->find($itemId);
+            if ($state === null || TransactionSyncer::isStopped($state) || $item === null
+                || $item->trashed() || $item->disconnected_at !== null) {
+                return false;
+            }
+
+            // Only what the screen shows counts as a change: the check's outcome and the refresh sentence.
+            $before = [$check->outcome, $check->message, $check->refresh_unavailable_until?->getTimestamp()];
+            $outcome = 'ok';
+            $until = null;
+            if ($error !== null) {
+                $class = OnDemandCatalog::classify($error, OnDemandCatalog::ACTION_STATEMENTS_REFRESH);
+                if ($class['kind'] === OnDemandCatalog::KIND_UNAVAILABLE) {
+                    $outcome = 'unavailable';
+                    $until = $now->copy()->addDays(max(1, (int) config('plaid-integration.statements_refresh_unavailable_days', 7)));
+                } elseif ($class['kind'] === OnDemandCatalog::KIND_LINK) {
+                    $outcome = 'link_error';
+                    app(LinkErrorRecorder::class)->apply($state, $error, $class['outcome']);
+                    $state->save();
+                    $this->linkErrored = true;
+                } else {
+                    $outcome = 'failed';
+                }
+            } elseif ($answer === null) {
+                $outcome = 'failed';
+            }
+
+            $fill = [
+                'refreshed_at'              => $now,
+                'refresh_outcome'           => $outcome,
+                'refresh_unavailable_until' => $until,
+            ];
+            if ($outcome === 'link_error') {
+                $fill['outcome'] = 'link_error';
+                $fill['message'] = $class['message'];
+            }
+            $check->forceFill($fill)->save();
+
+            return $before !== [$check->outcome, $check->message, $check->refresh_unavailable_until?->getTimestamp()];
+        });
+
+        if ($changed === true) {
+            StatementBroadcast::send($userId, $itemId);
+        }
+        if ($this->linkErrored) {
+            $fresh = PlaidItem::find($itemId);
+            if ($fresh !== null) {
+                ItemStatusBroadcast::send($fresh);
+            }
+        }
     }
 
     /**

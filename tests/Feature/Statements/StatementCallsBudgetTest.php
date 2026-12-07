@@ -491,7 +491,7 @@ class StatementCallsBudgetTest extends TestCase
 
         // The day under test: two other links, statements consented and the command running.
         $this->calls = [];
-        $this->simulateStatementsDay('a', 'b', withStatements: true);
+        $dayIds = $this->simulateStatementsDay('a', 'b', withStatements: true);
 
         $this->assertSame([], $this->plaid->unscriptedCalls());
         $listsA = $this->times(self::STATEMENTS_LIST_PATH, 'a');
@@ -511,10 +511,12 @@ class StatementCallsBudgetTest extends TestCase
         $this->assertSame(0, count($this->times(self::STATEMENTS_REFRESH_PATH, 'c')) + count($this->times(self::STATEMENTS_REFRESH_PATH, 'd')), 'and the baseline day none');
 
         // Every document was downloaded once, each by the hourly queue or the command; the refresh is the only billed statements call.
-        $this->assertEqualsCanonicalizing(['stmt-a-1', 'stmt-b-1'], DB::table('plaid_statements')->pluck('plaid_statement_id')->all(), 'premise: one statement each');
-        $this->assertSame(2, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'each stored');
+        $this->assertEqualsCanonicalizing(['stmt-a-1', 'stmt-b-1'], DB::table('plaid_statements')->whereIn('plaid_item_id', $dayIds)->pluck('plaid_statement_id')->all(), 'premise: one statement each');
+        $this->assertSame(2, DB::table('plaid_statements')->whereIn('plaid_item_id', $dayIds)->where('document_state', 'stored')->count(), 'each stored');
         $downloads = array_values(array_filter($this->plaid->paths(), fn (string $p) => $p === self::STATEMENTS_DOWNLOAD_PATH));
-        $this->assertCount(2, $downloads, 'and each downloaded once');
+        // The health check also lets the two baseline links learn of their statements consent on this day, so their documents are downloaded too.
+        $this->assertSame(4, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'premise: the two other links stored theirs');
+        $this->assertCount(4, $downloads, 'and every stored document, the two of this day\'s links included, was downloaded once');
 
         // Downloads, account reads, liability and investment requests are exactly what they are without statements.
         foreach ($baseline as $path => $counts) {

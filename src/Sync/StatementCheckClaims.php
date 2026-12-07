@@ -13,7 +13,9 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidStatementCheck;
 use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
 use Illuminate\Support\Carbon;
+use ClarionApp\PlaidIntegration\Models\PlaidStatement;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
 /**
@@ -150,9 +152,108 @@ final class StatementCheckClaims
                 $item,
                 $credential,
                 (string) $secret->access_token,
-                null,
+                $check->completed_at !== null,
             );
         });
+    }
+
+    /**
+     * The date range to refresh after a successful list, or null when none is
+     * owed. Read after the list, from the rows it left, so a statement the
+     * list just brought in counts. Never while a refusal holds the refresh
+     * off, at most one in 24 hours. Owed when an open statement account that
+     * has a statement is stale, or when an open account has none and the
+     * link's last refresh is over the empty-account period old (or there was
+     * none). Closed accounts count for nothing. The caller has already ruled
+     * out a link's first completed check (StatementCheckClaim::$refreshAllowed).
+     *
+     * @return array{start: string, end: string}|null
+     */
+    public function refreshDue(string $itemId, Carbon $now): ?array
+    {
+        $now = $now->copy()->startOfSecond();
+        $check = PlaidStatementCheck::where('plaid_item_id', $itemId)->first();
+        if ($check === null) {
+            return null;
+        }
+        $accounts = PlaidAccount::where('plaid_item_id', $itemId)->get();
+        $at = $now->getTimestamp();
+        if ($check->refresh_unavailable_until !== null && $check->refresh_unavailable_until->getTimestamp() > $at) {
+            return null;
+        }
+        if ($check->refreshed_at !== null && $at < $check->refreshed_at->getTimestamp() + 86400) {
+            return null;
+        }
+
+        $open = [];
+        foreach ($accounts as $account) {
+            if (StatementAccounts::isOpenStatementAccount($account)) {
+                $open[(string) $account->id] = null;
+            }
+        }
+        if ($open === []) {
+            return null;
+        }
+
+        $today = $now->copy()->startOfDay();
+        foreach (PlaidStatement::where('plaid_item_id', $itemId)->get(['plaid_account_id', 'posted_on', 'period_year', 'period_month']) as $statement) {
+            $accountId = (string) $statement->plaid_account_id;
+            if (!array_key_exists($accountId, $open)) {
+                continue;
+            }
+            $date = self::issuedOn($statement);
+            if ($date !== null && ($open[$accountId] === null || $date->gt($open[$accountId]))) {
+                $open[$accountId] = $date;
+            }
+        }
+
+        $afterDays = max(1, (int) config('plaid-integration.statements_refresh_after_days', 25));
+        $stale = false;
+        $empty = false;
+        $oldest = null;
+        foreach ($open as $newest) {
+            if ($newest === null) {
+                $empty = true;
+
+                continue;
+            }
+            if ($today->diffInDays($newest, false) <= -$afterDays) {
+                $stale = true;
+            }
+            if ($oldest === null || $newest->lt($oldest)) {
+                $oldest = $newest;
+            }
+        }
+        if ($empty && !$stale) {
+            $stale = $check->refreshed_at === null
+                || $at >= $check->refreshed_at->getTimestamp() + $afterDays * 86400;
+        }
+        if (!$stale) {
+            return null;
+        }
+
+        $floor = $today->copy()->subDays(730);
+        $start = $oldest === null
+            ? $today->copy()->subDays(max(1, (int) config('plaid-integration.statements_refresh_window_days', 62)))
+            : $oldest->copy()->addDay();
+        if ($start->lt($floor)) {
+            $start = $floor;
+        }
+
+        return ['start' => $start->toDateString(), 'end' => $today->toDateString()];
+    }
+
+    /** The day a statement was issued: its date, or the last day of its period when Plaid gave none. */
+    private static function issuedOn(PlaidStatement $statement): ?Carbon
+    {
+        if ($statement->posted_on !== null) {
+            return Carbon::parse($statement->posted_on)->startOfDay();
+        }
+        if ($statement->period_year !== null && $statement->period_month !== null) {
+            return Carbon::create((int) $statement->period_year, (int) $statement->period_month, 1)->endOfMonth()->startOfDay();
+        }
+
+        return null;
     }
 
     /** Rule b: a granted confirmation in a later second than the last request (or no request yet). */

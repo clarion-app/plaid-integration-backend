@@ -528,7 +528,7 @@ class StatementRefreshTest extends TestCase
 
         $this->runAt($edge);
 
-        $this->assertSame(3, $this->listsAsked(), 'premise: the check was made');
+        $this->assertSame(4, $this->listsAsked(), 'premise: the check was made');
         $this->assertSame($expected, $this->refreshesAsked());
         $this->assertSame($this->dateAt($edge), $this->refreshesAsked() > 1 ? $this->refreshBodies()[1]['end_date'] : $this->dateAt($edge));
     }
