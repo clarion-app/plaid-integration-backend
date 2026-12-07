@@ -616,4 +616,66 @@ class InvestmentCallsBudgetTest extends TestCase
         $this->assertNull($row['history_settled_at'], 'premise: the history never settled, so every read was the full window');
         $this->assertSame([], $this->plaid->unscriptedCalls());
     }
+
+    // ---- a bank fetch and a real-time balance read during a day -------------------
+
+    /** @return int the requests Plaid saw on $path that carried link $key's token */
+    private function requestsOn(string $path, string $key): int
+    {
+        return count(array_filter($this->plaid->bodiesFor($path), fn (array $body) => ($body['access_token'] ?? null) === $this->accessTokenFor($key)));
+    }
+
+    #[Test]
+    public function a_bank_fetch_with_its_follow_up_downloads_and_a_real_time_balance_read_in_a_day_on_a_consented_link_add_no_investment_request_and_cost_what_they_cost_a_link_without_the_product(): void
+    {
+        $this->scriptDay();
+        $this->plaid->routeAlways('/accounts/balance/get', function (RequestInterface $request) {
+            $key = $this->keyOfRequest($request);
+            $this->logCall('/accounts/balance/get', $key);
+
+            return PlaidResponses::balanceGet([
+                PlaidResponses::account('acc-'.$key.'-card', name: 'Fixture card', mask: $this->maskFor($key.'-card'), type: 'credit', subtype: 'credit card', current: 55.0, available: 945.0),
+            ]);
+        });
+        $this->workDueJobs();
+        $with = $this->dayLink('x');
+        $without = $this->dayLink('y');
+        $this->recordInvestmentConsent([$with], 'investments,transactions');
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $without)->value('consented_products'), 'premise: the other link never consented');
+        $start = Carbon::now();
+        $this->calls = [];
+
+        for ($minute = 1; $minute <= self::DAY_MINUTES; $minute++) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+            if ($minute === 12) {
+                foreach ([$with, $without] as $id) {
+                    $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$id.'/bank-fetch'))->assertStatus(202);
+                }
+            }
+            if ($minute === 17 || $minute === 600) {
+                foreach (['x', 'y'] as $key) {
+                    $card = \ClarionApp\PlaidIntegration\Support\DeterministicId::account((string) $this->user->id, 'acc-'.$key.'-card');
+                    $this->actingAs($this->user, 'api')->postJson($this->api('/accounts/'.$card.'/realtime-balance'))->assertStatus(202);
+                }
+            }
+            $this->assertSame(0, Artisan::call('plaid:sync-items'));
+            if ($minute % 5 === 0) {
+                $this->assertSame(0, $this->runInvestmentCheck());
+            }
+            $this->workDueJobs();
+        }
+        $this->assertNoFailedJobs();
+
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        foreach (['/transactions/refresh', '/accounts/balance/get', '/transactions/sync', '/accounts/get'] as $path) {
+            $this->assertSame($this->requestsOn($path, 'y'), $this->requestsOn($path, 'x'), "{$path}: the consented link costs what the other link costs");
+        }
+        $this->assertSame(1, $this->requestsOn('/transactions/refresh', 'x'), 'premise: one bank fetch was billed');
+        $this->assertSame(2, $this->requestsOn('/accounts/balance/get', 'x'), 'premise: both readings were billed');
+        $this->assertGreaterThan(5, $this->requestsOn('/transactions/sync', 'x'), 'premise: the fetch and the hourly sweeps downloaded');
+        $this->assertSame(1, count($this->times(self::HOLDINGS_PATH, 'x')), 'the one investment check of the day, whatever else happened');
+        $this->assertSame(1, count($this->times(self::INVESTMENT_TRANSACTIONS_PATH, 'x')));
+        $this->assertSame([], $this->times(self::HOLDINGS_PATH, 'y'), 'and none for the link without the product');
+        $this->assertSame([], $this->times(self::INVESTMENT_TRANSACTIONS_PATH, 'y'));
+    }
 }

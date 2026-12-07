@@ -238,4 +238,101 @@ class InvestmentRolloutTest extends TestCase
         $again = $this->listItems($user);
         $this->assertSame('current', array_column($again, null, 'id')[$inv]['investments']['state']);
     }
+
+    // ---- the upgrade, from links made before the feature ---------------------
+
+    /** Two links made the spec 137 way and put in the state the migration leaves them in: one with a brokerage, one with only checking. */
+    private function upgradedLinks(User $user, ScriptedPlaidTransport $plaid): array
+    {
+        $inv = $this->linkInvestmentsLink($user, $plaid, 'inv', [['brokerage', 'investment', 'brokerage'], ['checking', 'depository', 'checking']]);
+        $plain = $this->linkInvestmentsLink($user, $plaid, 'plain', [['checking', 'depository', 'checking']]);
+        $this->predateInvestments($inv, allowEmpty: true);
+        $this->predateInvestments($plain, allowEmpty: true);
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $inv)->value('consented_products'), 'premise: the record names only transactions');
+
+        return [$inv, $plain];
+    }
+
+    #[Test]
+    public function two_links_made_before_the_feature_ask_nothing_after_the_upgrade_and_only_the_one_with_an_investment_account_offers_the_action(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-06 09:00:00'));
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        [$inv, $plain] = $this->upgradedLinks($user, $plaid);
+        $this->scriptHealth(
+            $plaid,
+            item: fn (array $body) => PlaidResponses::itemGet(lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(), institutionId: 'ins_fixture_1', consentedProducts: ['transactions']),
+            institution: fn (array $body) => PlaidResponses::institution((string) ($body['institution_id'] ?? 'ins_fixture_1'), products: ['investments', 'transactions']),
+        );
+        $this->answerBrokerageOfEachLink($plaid);
+        $this->answerInvestmentEntries($plaid, fn () => []);
+
+        for ($hour = 0; $hour < 30; $hour++) {
+            $this->travel(1)->hours();
+            $this->assertSame(0, $this->runHealthCheck());
+            $this->assertSame(0, $this->runInvestmentCheck());
+        }
+
+        $this->assertSame([], $this->investmentRequests($plaid), 'no investment request after the upgrade');
+        $this->assertGreaterThan(0, count($plaid->bodiesFor('/item/get')), 'premise: the health checks asked Plaid');
+        $items = array_column($this->listItems($user), null, 'id');
+        $this->assertArrayHasKey($inv, $items);
+        $this->assertArrayHasKey($plain, $items);
+        $this->assertSame(['not_consented', true], [$items[$inv]['investments']['state'], $items[$inv]['investments']['consent_offered']], 'Add investment details is offered on the link with an investment account');
+        $this->assertSame(['not_applicable', false], [$items[$plain]['investments']['state'], $items[$plain]['investments']['consent_offered']], 'and not on the other');
+        $refused = $this->actingAs($user, 'api')->postJson($this->api('/link-token'), ['item_id' => $plain, 'mode' => 'consent', 'product' => 'investments']);
+        $this->assertSame(409, $refused->getStatusCode(), 'the step cannot be started on the other');
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'no step row');
+        $this->assertSame([], $plaid->unscriptedCalls(), 'and nothing was asked of Plaid for it');
+        $this->assertSame(0, DB::table('plaid_investment_checks')->count() + DB::table('plaid_investment_accounts')->count() + DB::table('plaid_securities')->count(), 'no investment row of any kind');
+    }
+
+    #[Test]
+    public function a_health_check_that_finds_investments_added_outside_clarion_starts_the_checks_with_no_step_and_one_that_finds_it_withdrawn_stops_them_and_keeps_the_data_viewable(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-06 09:00:00'));
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        [$inv] = $this->upgradedLinks($user, $plaid);
+        $this->answerBrokerageOfEachLink($plaid);
+        $this->answerInvestmentEntries($plaid, fn () => []);
+
+        $this->runInvestmentCheck();
+        $this->assertSame([], $this->investmentRequests($plaid), 'premise: nothing is asked while the record lacks the product');
+
+        // The owner added the product at the bank's own site: the next health check reports it.
+        $this->grantInvestmentsByHealthCheck($plaid);
+        $this->assertSame('investments,transactions', DB::table('plaid_items')->where('id', $inv)->value('consented_products'), 'premise: the health check recorded it');
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'no consent step was taken');
+        $this->runInvestmentCheck();
+
+        $this->assertCount(1, $this->investmentRequests($plaid, self::HOLDINGS_PATH), 'the holdings are asked');
+        $this->assertCount(1, $this->investmentRequests($plaid, self::INVESTMENT_TRANSACTIONS_PATH), 'and the transactions');
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'still no step row');
+        $this->assertSame('current', $this->investmentLinkOf($user, $inv)['investments']['state']);
+        $listed = $this->listInvestments($user);
+        $account = $this->investmentAccountIn($listed, $user, 'acc-inv-brokerage');
+        $this->assertNotEmpty($account['holdings'], 'premise: positions are stored');
+        $this->assertNotNull($account['holdings_received_at'], 'premise: with the time they were received');
+
+        // A day on, the bank no longer reports it.
+        $this->travel(26)->hours();
+        $this->grantInvestmentsByHealthCheck($plaid, ['transactions'], ['investments', 'transactions']);
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $inv)->value('consented_products'), 'premise: the record lost the product');
+        $this->runInvestmentCheck();
+        $this->travel(26)->hours();
+        $this->runInvestmentCheck();
+
+        $this->assertCount(1, $this->investmentRequests($plaid, self::HOLDINGS_PATH), 'no more holdings requests');
+        $this->assertCount(1, $this->investmentRequests($plaid, self::INVESTMENT_TRANSACTIONS_PATH), 'and no more pages');
+        $after = $this->listInvestments($user);
+        $this->assertSame($account, $this->investmentAccountIn($after, $user, 'acc-inv-brokerage'), 'the stored holdings and their time are still served');
+        $state = $this->investmentLinkOf($user, $inv)['investments'];
+        $this->assertSame('not_consented', $state['state'], 'the screen says it is not consented');
+        $this->assertSame($account['holdings_received_at'], $state['holdings_received_at'], 'and keeps the last-updated time');
+        $this->assertSame([], $plaid->unscriptedCalls());
+    }
 }

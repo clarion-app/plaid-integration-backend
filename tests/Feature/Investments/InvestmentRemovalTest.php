@@ -6,6 +6,7 @@ use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
+use Illuminate\Support\Facades\Artisan;
 use ClarionApp\PlaidIntegration\Sync\InvestmentStatus;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -81,7 +82,7 @@ class InvestmentRemovalTest extends TestCase
 
     private function describe(string $securityId, string $key): array
     {
-        $names = ['sec-only-a' => 'Only A Fund', 'sec-shared' => $key === 'c' ? 'Other Description Fund' : 'Shared Fund', 'sec-b-trade' => 'B Traded Fund'];
+        $names = ['sec-only-a' => 'Only A Fund', 'sec-shared' => $key === 'c' ? 'Other Description Fund' : 'Shared Fund', 'sec-b-trade' => 'B Traded Fund', 'sec-p-only' => 'Only P Fund', 'sec-pq-shared' => 'P And Q Fund', 'sec-q-trade' => 'Q Traded Fund', 'sec-d-only' => 'D Fund'];
 
         return PlaidResponses::investmentSecurity($securityId, ['name' => $names[$securityId], 'ticker_symbol' => strtoupper(substr($securityId, 4, 6))]);
     }
@@ -166,10 +167,10 @@ class InvestmentRemovalTest extends TestCase
         }
     }
 
-    private function remove(string $key, bool $keepData): void
+    private function remove(string $key, bool $keepData, ?User $as = null, ?string $id = null): void
     {
-        $user = $key === 'c' ? $this->other : $this->owner;
-        $this->actingAs($user, 'api')->deleteJson($this->api('/items/'.$this->links[$key].'?keep_data='.($keepData ? 'true' : 'false')))->assertStatus(202);
+        $user = $as ?? ($key === 'c' ? $this->other : $this->owner);
+        $this->actingAs($user, 'api')->deleteJson($this->api('/items/'.($id ?? $this->links[$key]).'?keep_data='.($keepData ? 'true' : 'false')))->assertStatus(202);
         $this->workQueueOnce();
         $this->assertNoFailedJobs();
     }
@@ -402,5 +403,174 @@ class InvestmentRemovalTest extends TestCase
             $this->assertContains('Only A Fund', array_map(fn (array $t) => $t['security']['name'] ?? null, $transactions['data']), 'the transaction shows its name');
         }
         $this->assertSame(['sec-b-trade' => false, 'sec-only-a' => false, 'sec-shared' => false], $this->sorted($this->securityStates($this->owner)));
+    }
+
+    // ---- removal journeys on links made before the feature and then consented ----
+
+    /**
+     * Links made through POST /items and its queued download, put in the state
+     * a link made before the feature is in, and given investments through the
+     * real consent endpoints (the token and the confirmation come from the
+     * stand-in through the real client). Returns the link ids by key.
+     *
+     * @param list<string> $keys
+     * @return array<string, string>
+     */
+    private function consentedJourneyLinks(User $user, array $keys): array
+    {
+        $ids = [];
+        foreach ($keys as $key) {
+            $ids[$key] = $this->linkInvestmentsLink($user, $this->plaid, $key);
+            $this->predateInvestments($ids[$key], allowEmpty: true);
+            $this->assertSame('transactions', DB::table('plaid_items')->where('id', $ids[$key])->value('consented_products'), 'premise: link '.$key.' predates the product');
+        }
+        $server = $this->startPlaidStandIn();
+        foreach ($keys as $key) {
+            $server->scriptFor('/link/token/create', ['mode' => 'ok_json', 'body' => PlaidResponses::linkTokenCreate('link-sandbox-journey-'.$key)['body']]);
+            $server->scriptFor('/item/get', ['mode' => 'item_get', 'consented_products' => ['investments', 'transactions']]);
+        }
+        $server->bind($this->app);
+        foreach ($keys as $key) {
+            $this->assertSame('granted', $this->completeConsent($user, $ids[$key], 'investments')->json('consent.outcome'), 'premise: link '.$key.' consented through the steps');
+        }
+        $this->plaid->bind($this->app);
+
+        return $ids;
+    }
+
+    #[Test]
+    public function a_consented_link_removed_with_its_data_while_plaid_answers_a_transactions_page_writes_nothing_after_the_removal_and_leaves_the_other_links_security_live(): void
+    {
+        $this->held['p'] = [['sec-p-only', 1.0], ['sec-pq-shared', 2.0]];
+        $this->held['q'] = [['sec-pq-shared', 3.0]];
+        $this->traded['p'] = [['itx-p1', 'sec-p-only']];
+        $this->traded['q'] = [['itx-q1', 'sec-q-trade']];
+        $ids = $this->consentedJourneyLinks($this->owner, ['p', 'q']);
+        $during = [];
+        $this->onTransactions = function (string $key) use (&$during, $ids): void {
+            if ($key === 'p' && $during === []) {
+                $during[] = $this->actingAs($this->owner, 'api')->deleteJson($this->api('/items/'.$ids['p'].'?keep_data=false'))->getStatusCode();
+                $this->workQueueOnce();
+            }
+        };
+
+        $this->runInvestmentCheck();
+
+        $this->assertSame([202], $during, 'premise: the removal was accepted while the page was in flight');
+        $this->assertNoFailedJobs();
+        $this->assertTrue(PlaidItem::withTrashed()->findOrFail($ids['p'])->trashed(), 'the removal went through');
+        $check = DB::table('plaid_investment_checks')->where('plaid_item_id', $ids['p'])->first();
+        $this->assertNotNull($check, 'premise: the link has its check row');
+        $this->assertSame(['idle', 'stopped'], [$check->state, $check->outcome], 'the page was stopped');
+        $rows = $this->investmentRowsOf($ids['p']);
+        $this->assertSame([0, 0], [$rows['plaid_investment_transactions']['live'], $rows['plaid_investment_transactions']['trashed']], 'the page wrote no transaction');
+        $this->assertSame(0, $rows['plaid_investment_accounts']['live'] + $rows['plaid_investment_receipts']['live'], 'no live account or receipt row of the removed link');
+        $states = $this->securityStates($this->owner);
+        $this->assertTrue($states['sec-p-only'], 'the security only the removed link held is deleted');
+        $listed = $this->listInvestments($this->owner);
+        $this->assertContains($ids['q'], array_column($listed['data'], 'item_id'), 'the other link is listed');
+        $this->assertNotContains($ids['p'], array_column($listed['data'], 'item_id'), 'and the removed one is not');
+        $this->assertStringNotContainsString('Only P Fund', json_encode($listed));
+        $viaQ = $this->investmentAccountIn($listed, $this->owner, 'acc-q-brokerage');
+        $this->assertSame(['P And Q Fund'], array_column(array_column($viaQ['holdings'], 'security'), 'name'), 'the other link still shows the security it shares');
+        $this->assertFalse($states['sec-pq-shared'], 'and that security is live');
+    }
+
+    #[Test]
+    public function a_consented_link_removed_with_its_data_while_another_link_of_the_owner_that_shares_a_security_is_being_recorded_leaves_the_shared_security_live_and_shown(): void
+    {
+        $this->held['p'] = [['sec-p-only', 1.0], ['sec-pq-shared', 2.0]];
+        $this->held['q'] = [['sec-pq-shared', 3.0]];
+        $this->traded['p'] = [['itx-p1', 'sec-p-only']];
+        $this->traded['q'] = [['itx-q1', 'sec-q-trade']];
+        $ids = $this->consentedJourneyLinks($this->owner, ['p', 'q']);
+        $this->runInvestmentCheck();
+        $this->assertSame(['sec-p-only' => false, 'sec-pq-shared' => false, 'sec-q-trade' => false], array_intersect_key($this->sorted($this->securityStates($this->owner)), array_flip(['sec-p-only', 'sec-pq-shared', 'sec-q-trade'])), 'premise: the three securities are stored');
+
+        $this->travel(25)->hours();
+        $during = [];
+        $atRemoval = null;
+        $this->onHoldings = function (string $key) use (&$during, &$atRemoval, $ids): void {
+            if ($key === 'q' && $during === []) {
+                $during[] = $this->actingAs($this->owner, 'api')->deleteJson($this->api('/items/'.$ids['p'].'?keep_data=false'))->getStatusCode();
+                $this->workQueueOnce();
+                // Read at once, before q's own record could put anything back.
+                $atRemoval = $this->listInvestments($this->owner);
+            }
+        };
+        $this->runInvestmentCheck();
+
+        $this->assertSame([202], $during, 'premise: the removal was accepted while q\'s holdings were in flight');
+        $this->assertNotNull($atRemoval, 'premise: the owner read their investments the moment the removal finished');
+        $this->assertSame(['P And Q Fund'], array_column(array_column($this->investmentAccountIn($atRemoval, $this->owner, 'acc-q-brokerage')['holdings'], 'security'), 'name'), 'at that moment q still shows the security it shares, by name');
+        $this->assertNoFailedJobs();
+        $this->assertTrue(PlaidItem::withTrashed()->findOrFail($ids['p'])->trashed());
+        $rows = $this->investmentRowsOf($ids['p']);
+        $this->assertSame([0, 0, 0], [$rows['plaid_investment_accounts']['live'], $rows['plaid_investment_receipts']['live'], $rows['plaid_investment_transactions']['live']], 'nothing of the removed link is live');
+        $states = $this->securityStates($this->owner);
+        $this->assertTrue($states['sec-p-only'], 'the security only the removed link held is deleted');
+        $this->assertFalse($states['sec-pq-shared'], 'the shared security is live');
+        $this->assertFalse($states['sec-q-trade'], 'and the one the other link traded');
+        $listed = $this->listInvestments($this->owner);
+        $viaQ = $this->investmentAccountIn($listed, $this->owner, 'acc-q-brokerage');
+        $this->assertSame(['P And Q Fund'], array_column(array_column($viaQ['holdings'], 'security'), 'name'), 'it is named on the other link\'s holding');
+        $this->assertStringNotContainsString('Only P Fund', json_encode($listed));
+    }
+
+    private function applyBlock(string $raw): void
+    {
+        $block = ['vout' => [['items' => [['data' => bin2hex($raw)]]]]];
+        Artisan::registerCommand($this->app->make(\ClarionApp\EloquentMultiChainBridge\Commands\NewBlock::class));
+        $this->assertSame(0, Artisan::call('datastream:new-block', ['data' => json_encode($block)]));
+    }
+
+    #[Test]
+    public function a_consented_link_removed_with_its_data_kept_is_shown_to_a_peer_as_no_longer_updated_with_the_same_holdings_and_the_peer_asks_nobody(): void
+    {
+        $this->travelTo(Carbon::parse(self::T0));
+        $bridge = $this->enableRecordingBridge();
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $this->held['d'] = [['sec-d-only', 4.0]];
+        $this->traded['d'] = [['itx-d1', 'sec-d-only']];
+        $ids = $this->consentedJourneyLinks($user, ['d']);
+        $this->runInvestmentCheck();
+        $this->assertCount(1, $this->listInvestmentsOf($user), 'premise: node A shows the account');
+        $this->remove('d', keepData: true, as: $user, id: $ids['d']);
+        $this->assertSame('disconnected', PlaidItemSyncState::where('plaid_item_id', $ids['d'])->sole()->status, 'premise: the removal finished');
+        $nodeA = $this->listInvestments($user);
+        $account = $this->investmentAccountIn($nodeA, $user, 'acc-d-brokerage');
+        $this->assertTrue($account['link_removed'], 'premise: node A labels it removed');
+        $this->assertNotEmpty($account['holdings'], 'premise: and keeps its positions');
+        $transactions = $this->listInvestmentTransactions($user, $account['id']);
+        $published = $bridge->published;
+        $this->assertNotEmpty($published, 'premise: the bridge recorded what node A wrote');
+
+        foreach (DB::select("select name from sqlite_master where type = 'table' and name like 'plaid\\_%' escape '\\'") as $table) {
+            DB::table($table->name)->delete();
+        }
+        DB::table('jobs')->delete();
+        $this->plaid = $this->scriptPlaid();
+        foreach ($published as $entry) {
+            $this->applyBlock($entry['raw']);
+        }
+
+        $peer = $this->listInvestments($user);
+        $this->assertSame($nodeA['data'], $peer['data'], 'the peer shows the same account, holdings, securities and times');
+        $this->assertSame($transactions['data'], $this->listInvestmentTransactions($user, $account['id'])['data'], 'and the same transactions');
+        $link = collect($peer['links'])->firstWhere('item_id', $ids['d']);
+        $this->assertNotNull($link, 'the link is listed');
+        $this->assertSame(InvestmentStatus::STATE_REMOVED, $link['state'], 'as removed');
+        $this->assertSame(InvestmentStatus::REMOVED_MESSAGE, $link['message']);
+        $this->assertFalse($link['consent_offered']);
+        $this->assertSame(0, $this->runInvestmentCheck());
+        $this->assertSame(0, $this->plaid->requestCount(), 'the peer asked Plaid for nothing');
+        $this->assertSame(0, DB::table('plaid_investment_checks')->count() + DB::table('plaid_consent_steps')->count(), 'and wrote no per-node row');
+    }
+
+    /** @return list<array> the owner's listed investment accounts */
+    private function listInvestmentsOf(User $user): array
+    {
+        return $this->listInvestments($user)['data'];
     }
 }

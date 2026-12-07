@@ -488,4 +488,280 @@ class InvestmentConsentJourneyTest extends TestCase
 
         $this->assertSame($owed ? [2, 2] : [1, 1], [$this->holdingsAsked(), $this->pagesAsked()]);
     }
+
+    // ---- earlier state: liabilities, a failed download, first history, attention, expiry ----
+
+    /** @return list<array> the accounts of a link made by preFeatureLink($key), as /accounts/get lists them */
+    private function accountsOf(string $key): array
+    {
+        return [
+            PlaidResponses::account('acc-'.$key.'-brokerage', name: 'Fixture brokerage', mask: $this->maskFor($key.'-brokerage'), type: 'investment', subtype: 'brokerage', current: 1000.0, available: null),
+            PlaidResponses::account('acc-'.$key.'-card', name: 'Fixture card', mask: $this->maskFor($key.'-card'), type: 'credit', subtype: 'credit card'),
+        ];
+    }
+
+    private function liabilityRequestCount(): int
+    {
+        return count($this->plaid->bodiesFor('/liabilities/get'));
+    }
+
+    private function loginRequired(): array
+    {
+        return ['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'ITEM_LOGIN_REQUIRED'];
+    }
+
+    /** @return array<string, mixed> */
+    private function retryOf(string $id): array
+    {
+        return Arr::only((array) DB::table('plaid_item_sync_states')->where('plaid_item_id', $id)->first(), ['status', 'retry_count', 'next_retry_at', 'last_attempt_at', 'last_error_code', 'last_error_message', 'attention_reason', 'cursor']);
+    }
+
+    private function liabilityRows(string $id): array
+    {
+        return DB::table('plaid_liabilities')->where('plaid_item_id', $id)->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+    }
+
+    #[Test]
+    public function a_link_with_liabilities_consented_and_checked_gains_investments_and_its_liability_rows_step_and_daily_cadence_do_not_move(): void
+    {
+        $id = $this->preFeatureLink();
+        $this->grantLiabilities($id);
+        $rows = $this->liabilityRows($id);
+        $this->assertNotEmpty($rows, 'premise: liability rows are stored');
+        $step = $this->liabilitiesStep($id);
+        $this->assertNotNull($step, 'premise: the liabilities step row exists');
+        $check = (array) DB::table('plaid_liability_checks')->where('plaid_item_id', $id)->first();
+        $this->assertNotEmpty($check, 'premise: the liability check row exists');
+        $asked = $this->liabilityRequestCount();
+        $this->assertSame(1, $asked, 'premise: one liability request so far');
+        $claimedAt = Carbon::now();
+
+        $this->useStandIn();
+        $this->server->scriptFor('/link/token/create', $this->tokenOk('link-sandbox-both-then-1'));
+        $this->server->scriptFor('/item/get', $this->itemReports(['investments', 'liabilities', 'transactions']));
+        $this->assertSame('granted', $this->completeConsent($this->owner, $id, 'investments')->json('consent.outcome'));
+        $this->answerChecks();
+        $this->runInvestmentCheck();
+        $this->assertSame(1, $this->holdingsAsked(), 'premise: the investments check ran');
+
+        $this->assertSame($rows, $this->liabilityRows($id), 'the liability rows are what they were');
+        $this->assertSame($step, $this->liabilitiesStep($id), 'and the liabilities step row');
+        $this->assertSame($check, (array) DB::table('plaid_liability_checks')->where('plaid_item_id', $id)->first(), 'and the liability check row');
+
+        for ($hour = 1; $hour <= 26; $hour++) {
+            $this->travelTo($claimedAt->copy()->addHours($hour));
+            $this->runLiabilityCheck();
+            $this->runInvestmentCheck();
+        }
+        $this->assertSame($asked + 1, $this->liabilityRequestCount(), 'the liability check asked once more, a day after its last request');
+        $this->assertSame($claimedAt->copy()->addHours(24)->toDateTimeString(), Carbon::parse((string) DB::table('plaid_liability_checks')->where('plaid_item_id', $id)->value('requested_at'))->toDateTimeString(), 'exactly at its own 24-hour mark');
+        $this->assertSame(2, $this->holdingsAsked(), 'and the investments check its own, a day after its first');
+        $this->assertSame('current', $this->investmentLinkOf($this->owner, $id)['liabilities']['state']);
+    }
+
+    #[Test]
+    public function a_failed_link_with_a_retry_pending_from_a_real_download_failure_completes_the_consent_with_its_retry_timing_unchanged(): void
+    {
+        $id = $this->preFeatureLink();
+        $this->useStandIn();
+        $this->server->scriptFor('/transactions/sync', $this->plaidFails());
+        $this->requestSync($id);
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $state = DB::table('plaid_item_sync_states')->where('plaid_item_id', $id)->first();
+        $this->assertSame('failed', $state->status, 'premise: the download failed');
+        $this->assertNotNull($state->next_retry_at, 'premise: a retry is pending');
+        $retry = $this->retryOf($id);
+        $before = $this->linkSnapshot($id);
+        $this->assertTrue($this->investmentLinkOf($this->owner, $id)['investments']['consent_offered'], 'premise: a failed link is still offered the action');
+
+        $this->server->scriptFor('/link/token/create', $this->tokenOk('link-sandbox-failed-1'));
+        $this->server->scriptFor('/item/get', $this->itemReports(['investments', 'transactions']));
+        $this->travel(30)->seconds();
+        $response = $this->completeConsent($this->owner, $id, 'investments');
+
+        $this->assertSame('granted', $response->json('consent.outcome'));
+        $this->assertSame($retry, $this->retryOf($id), 'the retry time, count and error are as they were');
+        $this->assertSame($before, $this->linkSnapshot($id), 'and so is everything else of the link');
+        $this->assertSame([], $this->queuedJobPayloads(), 'no job was queued');
+        $this->assertSame('investments,transactions', $this->recordOf($id)[0]);
+
+        $this->answerChecks();
+        $this->runInvestmentCheck();
+        $this->assertSame([1, 1], [$this->holdingsAsked(), $this->pagesAsked()], 'a failed link is asked, as before');
+        $this->assertSame($retry, $this->retryOf($id), 'and the check did not touch the retry either');
+        $this->travelTo(Carbon::parse((string) $state->next_retry_at));
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('plaid:sync-items'));
+        $this->assertSame(1, DB::table('jobs')->count(), 'the sweep queues the retry at the time the failure set');
+    }
+
+    #[Test]
+    public function a_link_in_its_first_history_shows_the_waiting_sentence_offers_nothing_asks_nothing_and_offers_the_action_when_the_history_is_complete(): void
+    {
+        $this->useScript();
+        $id = $this->linkInvestmentsLink($this->owner, $this->plaid, 'main', [['brokerage', 'investment', 'brokerage'], ['card', 'credit', 'credit card']], historyComplete: false);
+        $this->predateInvestments($id, allowEmpty: true);
+        $this->assertSame('syncing_history', DB::table('plaid_item_sync_states')->where('plaid_item_id', $id)->value('status'), 'premise: the history is still downloading');
+        $this->answerChecks();
+
+        $item = $this->investmentLinkOf($this->owner, $id);
+        $this->assertSame('waiting', $item['investments']['state']);
+        $this->assertSame(InvestmentStatus::WAITING_HISTORY_MESSAGE, $item['investments']['message']);
+        $this->assertSame("Investment details will appear after this link's transactions have downloaded", rtrim($item['investments']['message'], '.'));
+        $this->assertFalse($item['investments']['consent_offered'], 'no action');
+        $response = $this->actingAs($this->owner, 'api')->postJson($this->api('/link-token'), ['item_id' => $id, 'mode' => 'consent', 'product' => 'investments']);
+        $response->assertStatus(409);
+        $this->assertSame('waiting', $response->json('error'));
+        $this->assertNull($this->investmentsStep($id), 'no step was started');
+
+        $this->recordInvestmentConsent([$id]);
+        for ($hour = 0; $hour < 3; $hour++) {
+            $this->runInvestmentCheck();
+            $this->travel(1)->hours();
+        }
+        $this->assertSame([], $this->investmentRequests($this->plaid), 'no request while the history downloads, even with the product recorded');
+        $this->assertSame(0, DB::table('plaid_investment_checks')->count(), 'and no check row');
+        $this->recordInvestmentConsent([$id], 'transactions');
+
+        $this->syncAgain($id, $this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-main-2', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')], $this->accountsOf('main'));
+        $item = $this->investmentLinkOf($this->owner, $id);
+        $this->assertSame(['not_consented', true], [$item['investments']['state'], $item['investments']['consent_offered']], 'the action is offered now');
+        $this->assertSame([], $this->investmentRequests($this->plaid), 'completing the history asked nothing');
+    }
+
+    /** Settle a consented link's history: a first check, then a full read seven days on. Returns the date that read went through. */
+    private function settledConsentedLink(): string
+    {
+        $id = $this->preFeatureLink();
+        $this->grantInvestmentsByHealthCheck($this->plaid);
+        $this->answerChecks();
+        $this->runInvestmentCheck();
+        $this->travel(7)->days();
+        $this->runInvestmentCheck();
+        $row = DB::table('plaid_investment_checks')->where('plaid_item_id', $id)->first();
+        $this->assertNotNull($row->history_settled_at, 'premise: the history settled');
+        $this->assertSame([2, 2], [$this->holdingsAsked(), $this->pagesAsked()], 'premise: two checks so far');
+
+        return $id.'|'.substr((string) $row->complete_through, 0, 10);
+    }
+
+    #[Test]
+    public function a_link_that_needs_attention_is_paused_with_no_action_or_request_and_after_repair_the_checks_resume_within_their_limits_and_the_next_window_covers_the_gap(): void
+    {
+        [$id, $through] = explode('|', $this->settledConsentedLink());
+        $this->travel(1)->days();
+
+        $this->useStandIn();
+        $this->server->scriptFor('/transactions/sync', $this->loginRequired());
+        $this->requestSync($id);
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $item = $this->investmentLinkOf($this->owner, $id);
+        $this->assertSame(['needs_attention', 'ITEM_LOGIN_REQUIRED'], [$item['status'], $item['attention_reason']], 'premise: a real login failure');
+        $this->assertSame(['paused', false], [$item['investments']['state'], $item['investments']['consent_offered']]);
+        $this->assertSame(InvestmentStatus::PAUSED_LINK_MESSAGE, $item['investments']['message']);
+        $stepBefore = $this->investmentsStep($id);
+        $response = $this->actingAs($this->owner, 'api')->postJson($this->api('/link-token'), ['item_id' => $id, 'mode' => 'consent', 'product' => 'investments']);
+        $response->assertStatus(409);
+        $this->assertSame('needs_repair', $response->json('error'));
+        $this->assertSame($stepBefore, $this->investmentsStep($id), 'no step was taken');
+
+        $this->useScript();
+        $asked = $this->holdingsAsked();
+        for ($hour = 0; $hour < 24; $hour++) {
+            $this->travel(1)->hours();
+            $this->runInvestmentCheck();
+        }
+        $this->assertSame($asked, $this->holdingsAsked(), 'no request while the link needs attention, a day past the last one');
+
+        $this->useStandIn();
+        $this->server->scriptFor('/link/token/create', $this->tokenOk('link-sandbox-repair-1'));
+        $this->actingAs($this->owner, 'api')->postJson($this->api('/link-token'), ['item_id' => $id, 'mode' => 'repair'])->assertOk();
+        $this->travel(1)->minutes();
+        $this->actingAs($this->owner, 'api')->postJson($this->api('/items/'.$id.'/repaired'), ['mode' => 'repair'])->assertOk();
+        $this->useScript();
+        $this->runQueuedSync($this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-main-9', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')], $this->accountsOf('main'));
+        $this->assertSame('active', $this->investmentLinkOf($this->owner, $id)['status']);
+
+        $start = Carbon::now();
+        for ($minute = 0; $minute < 26 * 60; $minute += 5) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+            $this->runInvestmentCheck();
+        }
+        $times = $this->investmentRequestTimes($this->plaid, self::HOLDINGS_PATH);
+        $this->assertSame([$start->getTimestamp(), $start->getTimestamp() + 86400], array_slice($times, 2), 'one request at the next run and one a day later');
+        $pages = $this->investmentRequests($this->plaid, self::INVESTMENT_TRANSACTIONS_PATH);
+        $resumed = $pages[2];
+        $this->assertLessThanOrEqual($through, $resumed['start_date'], 'the first window after repair starts no later than the day the last read went through');
+        $this->assertSame($start->copy()->setTimezone('UTC')->toDateString(), $resumed['end_date'], 'and ends today');
+        $this->assertSame('current', $this->investmentLinkOf($this->owner, $id)['investments']['state']);
+    }
+
+    #[Test]
+    public function a_link_whose_bank_permission_expires_is_paused_with_its_data_still_shown_and_resumes_after_repair_and_a_new_expiry_within_the_limits(): void
+    {
+        $id = $this->preFeatureLink();
+        $this->useScript();
+        $this->plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet(
+            consentExpiresAt: Carbon::now()->addHour()->toIso8601ZuluString(),
+            lastSuccess: Carbon::now()->subMinutes(10)->toIso8601ZuluString(),
+            institutionId: 'ins_fixture_1',
+            consentedProducts: ['investments', 'transactions'],
+        ));
+        $this->plaid->routeAlways('/institutions/get_by_id', fn () => PlaidResponses::institution(products: ['investments', 'transactions']));
+        $this->answerChecks();
+        $dueAt = DB::table('plaid_item_health_polls')->min('next_check_at');
+        if ($dueAt !== null && Carbon::parse($dueAt)->isFuture()) {
+            $this->travelTo(Carbon::parse($dueAt)->addMinute());
+        }
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame('investments,transactions', $this->recordOf($id)[0], 'premise: the health check recorded the product');
+        $this->runInvestmentCheck();
+        $this->assertSame(1, $this->holdingsAsked(), 'premise: asked and stored while the permission lasts');
+        $through = Carbon::now()->setTimezone('UTC')->toDateString();
+        $stored = $this->investmentAccountIn($this->listInvestments($this->owner), $this->owner, 'acc-main-brokerage');
+
+        $this->travel(2)->hours();
+        $item = $this->investmentLinkOf($this->owner, $id);
+        $this->assertSame(['needs_attention', 'consent_expired'], [$item['status'], $item['attention_reason']], 'the computed overlay of spec 140');
+        $this->assertSame(['paused', false], [$item['investments']['state'], $item['investments']['consent_offered']]);
+        $this->assertSame(InvestmentStatus::PAUSED_LINK_MESSAGE, $item['investments']['message']);
+        $this->assertSame($stored, $this->investmentAccountIn($this->listInvestments($this->owner), $this->owner, 'acc-main-brokerage'), 'the stored holdings are still served');
+        $expiredAt = Carbon::now();
+        for ($hour = 1; $hour <= 30; $hour++) {
+            $this->travelTo($expiredAt->copy()->addHours($hour));
+            $this->runInvestmentCheck();
+        }
+        $this->assertSame(1, $this->holdingsAsked(), 'no request for a day and more after the expiry');
+
+        $this->useStandIn();
+        $this->server->scriptFor('/link/token/create', $this->tokenOk('link-sandbox-repair-2'));
+        $this->actingAs($this->owner, 'api')->postJson($this->api('/link-token'), ['item_id' => $id, 'mode' => 'repair'])->assertOk();
+        $this->actingAs($this->owner, 'api')->postJson($this->api('/items/'.$id.'/repaired'), ['mode' => 'repair'])->assertOk();
+        $this->useScript();
+        $this->runQueuedSync($this->plaid, [PlaidResponses::syncPage(nextCursor: 'cursor-main-8', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')], $this->accountsOf('main'));
+        $this->assertNotSame('paused', $this->investmentLinkOf($this->owner, $id)['investments']['state'], 'the link is no longer paused');
+
+        $this->plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet(
+            consentExpiresAt: Carbon::now()->addDays(90)->toIso8601ZuluString(),
+            lastSuccess: Carbon::now()->subMinutes(10)->toIso8601ZuluString(),
+            institutionId: 'ins_fixture_1',
+            consentedProducts: ['investments', 'transactions'],
+        ));
+        $dueAt = DB::table('plaid_item_health_polls')->min('next_check_at');
+        if ($dueAt !== null && Carbon::parse($dueAt)->isFuture()) {
+            $this->travelTo(Carbon::parse($dueAt)->addMinute());
+        }
+        $this->assertSame(0, $this->runHealthCheck());
+        $this->assertSame('ok', $this->investmentLinkOf($this->owner, $id)['connection_health']['consent_state']);
+
+        $this->assertSame(0, $this->runInvestmentCheck());
+        $this->assertSame(2, $this->holdingsAsked(), 'one request at the next due run');
+        $this->runInvestmentCheck();
+        $this->assertSame(2, $this->holdingsAsked(), 'and not a second inside the hour');
+        $resumed = $this->investmentRequests($this->plaid, self::INVESTMENT_TRANSACTIONS_PATH)[1];
+        $this->assertLessThanOrEqual($through, $resumed['start_date'], 'the window starts no later than the day the last read went through');
+        $this->assertSame(Carbon::now()->setTimezone('UTC')->toDateString(), $resumed['end_date']);
+        $this->assertSame('current', $this->investmentLinkOf($this->owner, $id)['investments']['state']);
+    }
 }
