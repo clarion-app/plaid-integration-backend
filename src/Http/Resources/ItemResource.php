@@ -16,7 +16,10 @@ use ClarionApp\PlaidIntegration\Sync\InvestmentAccounts;
 use ClarionApp\PlaidIntegration\Sync\InvestmentStatus;
 use ClarionApp\PlaidIntegration\Sync\LiabilityAccounts;
 use ClarionApp\PlaidIntegration\Sync\LiabilityStatus;
+use ClarionApp\PlaidIntegration\Models\PlaidStatement;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
+use ClarionApp\PlaidIntegration\Sync\StatementAccounts;
+use ClarionApp\PlaidIntegration\Sync\StatementStatus;
 use ClarionApp\PlaidIntegration\Sync\SyncStamps;
 use DateTimeInterface;
 use Illuminate\Http\Request;
@@ -37,6 +40,8 @@ class ItemResource extends JsonResource
     private const FINGERPRINT_RELATION = 'keyFingerprint';
 
     private const KEYS_REFUSAL_RELATION = 'keysRefusal';
+
+    private const STATEMENTS_STORED_RELATION = 'statementsLastStored';
 
     private bool $withAccounts = true;
 
@@ -147,6 +152,7 @@ class ItemResource extends JsonResource
         $accounts = $item->relationLoaded('accounts') ? $item->accounts : $item->accounts()->get();
         $data['liabilities'] = $this->liabilityStatus($item, $state, $accounts, $institution, $keysChanged, $now);
         $data['investments'] = self::investmentView($item, $accounts, $now);
+        $data['statements'] = self::statementView($item, $accounts, $now);
 
         if ($this->withAccounts) {
             // One read of the link's liability rows serves every account row.
@@ -232,6 +238,69 @@ class ItemResource extends JsonResource
             $newest('transactions_received_at'),
             $now ?? Carbon::now(),
         );
+    }
+
+    /**
+     * The link's statements status block, the one call the Item and the
+     * Statements list both make. Every row it needs comes from a loaded
+     * relation when a list loaded it, otherwise from a query that loads no
+     * relation on the (possibly saved) model. `last_stored_at` is read once
+     * per list (shareStatementsStored()), never per link.
+     *
+     * @param iterable<\ClarionApp\PlaidIntegration\Models\PlaidAccount>|null $accounts
+     *
+     * @return array<string, mixed>
+     */
+    public static function statementView(PlaidItem $item, ?iterable $accounts = null, ?Carbon $now = null): array
+    {
+        $state = $item->relationLoaded('syncState') ? $item->syncState : $item->syncState()->first();
+        $accounts ??= $item->relationLoaded('accounts') ? $item->accounts : $item->accounts()->get();
+        $check = $item->relationLoaded('statementCheck') ? $item->statementCheck : $item->statementCheck()->first();
+        $memos = $item->relationLoaded('actionMemos') ? $item->actionMemos : $item->actionMemos()->get();
+        $steps = $item->relationLoaded('consentSteps') ? $item->consentSteps : $item->consentSteps()->get();
+
+        if ($item->relationLoaded(self::STATEMENTS_STORED_RELATION)) {
+            $lastStored = $item->getRelation(self::STATEMENTS_STORED_RELATION);
+        } else {
+            $newest = PlaidStatement::where('plaid_item_id', (string) $item->id)->max('stored_at');
+            $lastStored = $newest === null ? null : Carbon::parse($newest);
+        }
+
+        return StatementStatus::view(
+            $item,
+            $state,
+            $check,
+            $memos->firstWhere('action', OnDemandCatalog::ACTION_STATEMENTS),
+            $steps->where('product', 'statements')->first(),
+            self::hasSecret($item),
+            self::keysChanged($item),
+            StatementAccounts::hasAny($accounts),
+            StatementAccounts::hasAnyOpen($accounts),
+            self::keysRefusal($item, 'statements'),
+            $item->institutionRecord(),
+            $lastStored,
+            $now ?? Carbon::now(),
+        );
+    }
+
+    /**
+     * Set, on every item of a list, the newest time a statement document of
+     * the link was stored: one grouped query for the whole owner.
+     *
+     * @param iterable<PlaidItem> $items
+     */
+    public static function shareStatementsStored(iterable $items, string $userId): void
+    {
+        $newest = PlaidStatement::where('user_id', $userId)
+            ->whereNotNull('stored_at')
+            ->groupBy('plaid_item_id')
+            ->selectRaw('plaid_item_id, MAX(stored_at) as newest')
+            ->pluck('newest', 'plaid_item_id');
+
+        foreach ($items as $item) {
+            $value = $newest->get((string) $item->id);
+            $item->setRelation(self::STATEMENTS_STORED_RELATION, $value === null ? null : Carbon::parse($value));
+        }
     }
 
     /** The owner's live-or-not refusal of `liabilities` under the current keys: a list reads it once. */

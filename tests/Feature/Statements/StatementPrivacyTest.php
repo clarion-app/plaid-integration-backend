@@ -124,6 +124,8 @@ class StatementPrivacyTest extends TestCase
     #[Test]
     public function with_no_sign_in_the_list_is_the_usual_401_json(): void
     {
+        // The sign-ins of setUp() stay on the guard until it is reset.
+        $this->app['auth']->forgetGuards();
         $items = $this->getJson($this->api('/items'));
         $this->assertSame(401, $items->getStatusCode(), 'premise: an existing route answers 401 without a sign-in');
 

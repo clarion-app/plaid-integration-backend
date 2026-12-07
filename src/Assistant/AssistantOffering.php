@@ -49,6 +49,8 @@ class AssistantOffering
         '/api/clarion-app/plaid-integration/recurring/*',
         '/clarion-app/plaid-integration/investments*',
         '/api/clarion-app/plaid-integration/investments*',
+        '/clarion-app/plaid-integration/statements*',
+        '/api/clarion-app/plaid-integration/statements*',
     ];
 
     public function __invoke(OpenApi $openApi): void

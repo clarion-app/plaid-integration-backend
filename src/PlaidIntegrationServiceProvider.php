@@ -5,6 +5,7 @@ namespace ClarionApp\PlaidIntegration;
 use ClarionApp\Backend\ClarionPackageServiceProvider;
 use ClarionApp\PlaidIntegration\Assistant\AssistantOffering;
 use ClarionApp\PlaidIntegration\Console\CheckInvestmentsCommand;
+use ClarionApp\PlaidIntegration\Console\CheckStatementsCommand;
 use ClarionApp\PlaidIntegration\Console\CheckLiabilitiesCommand;
 use ClarionApp\PlaidIntegration\Console\CheckPlaidHealthCommand;
 use ClarionApp\PlaidIntegration\Console\CheckRecurringStreamsCommand;
@@ -51,7 +52,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([SyncPlaidItemsCommand::class, CheckPlaidHealthCommand::class, TendPlaidLogosCommand::class, CheckRecurringStreamsCommand::class, CheckLiabilitiesCommand::class, CheckInvestmentsCommand::class]);
+            $this->commands([SyncPlaidItemsCommand::class, CheckPlaidHealthCommand::class, TendPlaidLogosCommand::class, CheckRecurringStreamsCommand::class, CheckLiabilitiesCommand::class, CheckInvestmentsCommand::class, CheckStatementsCommand::class]);
         }
 
         $this->scheduleSweep();
@@ -126,6 +127,11 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             $schedule->command(CheckInvestmentsCommand::class)
                 ->everyFiveMinutes()
                 ->withoutOverlapping((int) config('plaid-integration.investments_mutex_minutes', 10))
+                ->runInBackground();
+
+            $schedule->command(CheckStatementsCommand::class)
+                ->everyMinute()
+                ->withoutOverlapping((int) config('plaid-integration.statements_mutex_minutes', 10))
                 ->runInBackground();
         });
     }

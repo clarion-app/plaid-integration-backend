@@ -53,13 +53,16 @@ class StatementCallsBudgetTest extends TestCase
     }
 
     /** The stand-in answers each link's downloads and $behaviour for the list request. */
-    private function standInFor(string $key, array $behaviour, float $timeout = 1.0): PlaidStandInServer
+    private function standInFor(string $key, array $behaviour, float $timeout = 1.0, array $accountKeys = []): PlaidStandInServer
     {
         $server = $this->startPlaidStandIn();
         $server->scriptFor(self::STATEMENTS_LIST_PATH, $behaviour);
         $server->scriptFor('/transactions/sync', ['mode' => 'ok_json', 'body' => PlaidResponses::syncPage(nextCursor: 'cursor-'.$key, updateStatus: 'HISTORICAL_UPDATE_COMPLETE')['body']]);
         $server->scriptFor('/accounts/get', ['mode' => 'ok_json', 'body' => PlaidResponses::accountsGet([
-            PlaidResponses::account('acc-'.$key.'-checking', name: 'Fixture checking', mask: $this->maskFor($key.'-checking'), type: 'depository', subtype: 'checking'),
+            ...array_map(
+                fn (string $accountKey) => PlaidResponses::account('acc-'.$accountKey.'-checking', name: 'Fixture checking', mask: $this->maskFor($accountKey.'-checking'), type: 'depository', subtype: 'checking'),
+                $accountKeys === [] ? [$key] : $accountKeys
+            ),
         ])['body']]);
         $server->bind($this->app, $timeout);
 
@@ -129,12 +132,16 @@ class StatementCallsBudgetTest extends TestCase
     #[Test]
     public function when_only_the_routine_rule_is_due_each_consented_link_is_asked_once_in_24_hours_and_again_when_the_day_is_up(): void
     {
-        $ids = [];
-        foreach (['p', 'q'] as $key) {
-            $ids[] = $this->linkStatementsLink($this->user, $this->plaid, $key);
-        }
+        // Two owners: one Plaid account id of one owner is one account row, so a second link of the same
+        // owner listing the same account ids would take them from the first at its hourly download.
+        $second = $this->makeUser();
+        $this->sentinelCredentials($second);
+        $ids = [
+            $this->linkStatementsLink($this->user, $this->plaid, 'p'),
+            $this->linkStatementsLink($second, $this->plaid, 'q'),
+        ];
         $this->recordStatementConsent($ids);
-        $server = $this->standInFor('p', ['mode' => 'statements_list']);
+        $server = $this->standInFor('p', ['mode' => 'statements_list'], accountKeys: ['p', 'q']);
         $start = Carbon::now();
 
         for ($tick = 0; $tick < 24 * 60; $tick++) {
@@ -261,7 +268,8 @@ class StatementCallsBudgetTest extends TestCase
     public function refresh_a_bank_fetch_the_screens_and_the_consent_start_never_ask_for_statements(): void
     {
         $itemId = $this->linkWithStatementAccounts($this->user, $this->plaid);
-        $this->grantStatementsByHealthCheck($this->plaid);
+        // The institution offers liabilities too, so the consent start below is one it accepts.
+        $this->grantStatementsByHealthCheck($this->plaid, institutionProducts: ['statements', 'transactions', 'liabilities']);
         $this->answerStatementsList($this->plaid, $this->fullStatementsAnswer());
         $this->plaid->routeAlways('/transactions/refresh', fn () => PlaidResponses::transactionsRefresh());
         $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());

@@ -7,6 +7,7 @@ use ClarionApp\PlaidIntegration\Controllers\ItemController;
 use ClarionApp\PlaidIntegration\Controllers\LinkTokenController;
 use ClarionApp\PlaidIntegration\Controllers\LogoController;
 use ClarionApp\PlaidIntegration\Controllers\RecurringController;
+use ClarionApp\PlaidIntegration\Controllers\StatementController;
 use ClarionApp\PlaidIntegration\Controllers\TransactionController;
 use ClarionApp\PlaidIntegration\Http\Middleware\AnswersJson;
 use Illuminate\Support\Facades\Route;
@@ -42,9 +43,13 @@ Route::group(['middleware'=>['auth:api'], 'prefix'=>$this->routePrefix ], functi
     // §Investments
     Route::get('investments', [InvestmentController::class, 'index']);
     Route::get('investments/transactions', [InvestmentController::class, 'transactions']);
+
+    // §Statements
+    Route::get('statements', [StatementController::class, 'index']);
 });
 
 // Logos: its own group so AnswersJson runs before authentication (contracts/api.md §New).
 Route::group(['middleware'=>[AnswersJson::class, 'auth:api'], 'prefix'=>$this->routePrefix ], function () {
     Route::get('logos/{id}', [LogoController::class, 'show'])->whereUuid('id');
+    Route::get('statements/{statement}/document', [StatementController::class, 'document'])->whereUuid('statement');
 });

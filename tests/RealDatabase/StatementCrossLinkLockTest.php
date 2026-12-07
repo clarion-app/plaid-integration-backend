@@ -229,15 +229,22 @@ class StatementCrossLinkLockTest extends RealDatabaseTestCase
         }
     }
 
-    /** @param array<string, string> $itemsByRole role => link id */
-    private function startConsentsTogether(array $itemsByRole): void
+    /**
+     * @param array<string, string> $itemsByRole role => link id
+     * @param array<string, string> $ownersByRole role => owner id, when the links have different owners
+     */
+    private function startConsentsTogether(array $itemsByRole, array $ownersByRole = []): void
     {
         $dir = $this->tempDir('plaid-statement-consent');
         $pids = [];
         try {
             foreach ($itemsByRole as $role => $itemId) {
-                $pids[$role] = $this->forkChild($dir, $role, function () use ($dir, $role, $itemId) {
+                $pids[$role] = $this->forkChild($dir, $role, function () use ($dir, $role, $itemId, $ownersByRole) {
                     self::awaitGo($dir, $role);
+                    // The start is made by the link's own owner.
+                    if (isset($ownersByRole[$role])) {
+                        $this->userId = $ownersByRole[$role];
+                    }
                     $met = false;
                     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($dir, $role, &$met) {
                         // Right after the start reads its step row FOR UPDATE.
@@ -294,15 +301,17 @@ class StatementCrossLinkLockTest extends RealDatabaseTestCase
     {
         $this->requireFork();
         $this->ownerWithKeys();
+        $owners = ['x1' => $this->userId];
         $ids = ['x1' => $this->statementLinkOnMariaDb('x1', 'transactions')];
         $this->ownerWithKeys();
+        $owners['x2'] = $this->userId;
         $ids['x2'] = $this->statementLinkOnMariaDb('x2', 'transactions');
         $plaid = ScriptedPlaidTransport::make();
         $plaid->bind($this->app);
         $plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
         $this->assertSame(2, DB::table('plaid_items')->distinct()->count('user_id'), 'premise: two owners');
 
-        $this->startConsentsTogether($ids);
+        $this->startConsentsTogether($ids, $owners);
     }
 
     #[Test]
