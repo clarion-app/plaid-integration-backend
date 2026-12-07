@@ -9,6 +9,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use PHPUnit\Framework\Attributes\Test;
@@ -431,5 +432,158 @@ class StatementRemovalTest extends TestCase
         $this->assertSame(200, $served->getStatusCode());
         $this->assertSame(PlaidResponses::statementPdf(3000, 'shared'), $this->servedBytes($served), 'and served under link b');
         $this->assertCount(2, $this->storeListing(), 'b\'s own document and the restored one');
+    }
+    // ---- journeys on a link that predates the feature and then consents ----------------------------
+
+    /**
+     * A third link made through POST /items before the feature, with the statements consent given
+     * the real way (POST /link-token, POST /items/{id}/repaired). The two other links list nothing.
+     */
+    private function predatedThenConsentedLink(array $statements): string
+    {
+        $this->listed['a'] = [];
+        $this->listed['b'] = [];
+        $id = $this->linkStatementsLink($this->owner, $this->plaid, 'c');
+        $this->predateStatements($id, allowEmpty: true);
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $id)->value('consented_products'), 'premise: a link of before the feature');
+        $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
+        $this->plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet(
+            lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(),
+            consentedProducts: ['statements', 'transactions'],
+        ));
+        $response = $this->completeConsent($this->owner, $id, 'statements');
+        $this->assertSame('granted', $response->json('consent.outcome'), 'premise: the consent step granted it');
+        $this->links['c'] = $id;
+        $this->listed['c'] = $statements;
+
+        return $id;
+    }
+
+    #[Test]
+    public function a_predated_consented_link_removed_with_its_data_while_a_document_downloads_keeps_nothing_of_it_and_leaves_the_other_links_alone(): void
+    {
+        $this->predatedThenConsentedLink([['c-april', 4, 2026], ['c-march', 3, 2026]]);
+        $this->runStatementCheck();
+        $this->assertSame(['c-april', 'c-march'], DB::table('plaid_statements')->where('plaid_item_id', $this->links['c'])->orderBy('plaid_statement_id')->pluck('plaid_statement_id')->all(), 'premise: the two statements wait');
+        $others = [$this->statementSnapshot($this->links['a'], allowEmpty: true), $this->statementSnapshot($this->links['b'], allowEmpty: true)];
+        unset($others[0]['store'], $others[1]['store']);
+        $during = [];
+        $this->onDocument = function (string $plaidId) use (&$during): void {
+            if ($during === []) {
+                $during[] = $plaidId;
+                $this->actingAs($this->owner, 'api')->deleteJson($this->api('/items/'.$this->links['c'].'?keep_data=false'))->assertStatus(202);
+                $this->workQueueOnce();
+            }
+        };
+
+        $this->workStatementQueueOnce();
+
+        $this->assertSame(['c-april'], $during, 'premise: the removal ran while the newest document was coming');
+        $this->assertTrue(PlaidItem::withTrashed()->findOrFail($this->links['c'])->trashed(), 'premise: the removal went through');
+        $this->assertSame(['live' => 0, 'trashed' => 2], $this->statementRowsOf('c'), 'both statements are soft-deleted');
+        $this->assertSame(0, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'nothing arrived as stored');
+        $this->assertSame(0, DB::table('plaid_statement_downloads')->count(), 'no download row');
+        $this->assertSame([], $this->storeListing(), 'no file, not even the one being written');
+        $this->assertCount(1, $this->statementRequests($this->plaid, self::STATEMENTS_DOWNLOAD_PATH), 'the document was asked for once');
+        $this->assertNoFailedJobs();
+        $this->assertSame(0, DB::table('jobs')->count());
+        $this->openStatement($this->owner, $this->idOf('c-april'))->assertStatus(404);
+        $after = [$this->statementSnapshot($this->links['a'], allowEmpty: true), $this->statementSnapshot($this->links['b'], allowEmpty: true)];
+        unset($after[0]['store'], $after[1]['store']);
+        $this->assertSame($others, $after, 'the other links\' statement data is as it was');
+
+        // Nothing comes back later.
+        for ($day = 0; $day < 3; $day++) {
+            $this->travel(1)->days();
+            $this->runStatementDownloads();
+        }
+        $this->assertSame(['live' => 0, 'trashed' => 2], $this->statementRowsOf('c'));
+        $this->assertSame([], $this->storeListing());
+        $this->assertCount(1, $this->statementRequests($this->plaid, self::STATEMENTS_DOWNLOAD_PATH), 'and nothing more was asked for');
+    }
+
+    #[Test]
+    public function a_predated_consented_link_removed_with_its_data_while_its_list_is_being_answered_records_nothing_and_asks_for_no_document(): void
+    {
+        $id = $this->predatedThenConsentedLink([['c-april', 4, 2026]]);
+        $this->runStatementDownloads();
+        $this->assertSame(['c-april'], $this->plaidIdsInState('stored'), 'premise: its first statement is stored');
+        $this->listed['c'][] = ['c-may', 5, 2026];
+        $this->travel(25)->hours();
+        $during = [];
+        $this->onList = function (string $key) use (&$during): void {
+            if ($key === 'c' && $during === []) {
+                $during[] = $this->actingAs($this->owner, 'api')->deleteJson($this->api('/items/'.$this->links['c'].'?keep_data=false'))->getStatusCode();
+                $this->workQueueOnce();
+            }
+        };
+        $downloads = count($this->statementRequests($this->plaid, self::STATEMENTS_DOWNLOAD_PATH));
+
+        $this->runStatementCheck();
+
+        $this->assertSame([202], $during, 'premise: the removal was accepted while the list was in flight');
+        $this->assertNoFailedJobs();
+        $this->assertTrue(PlaidItem::withTrashed()->findOrFail($id)->trashed(), 'premise: the removal went through');
+        $this->assertSame(0, DB::table('plaid_statements')->where('plaid_statement_id', 'c-may')->count(), 'the new statement was never written, not even trashed');
+        $this->assertSame(['live' => 0, 'trashed' => 1], $this->statementRowsOf('c'), 'the stored one is soft-deleted');
+        $this->assertSame([], $this->storeListing(), 'and its file is gone');
+        $this->assertSame(0, DB::table('plaid_statement_downloads')->count());
+        $check = DB::table('plaid_statement_checks')->where('plaid_item_id', $id)->first();
+        $this->assertNotNull($check, 'premise: the link has its check row');
+        $this->assertSame(['idle', 'stopped'], [$check->state, $check->outcome], 'the late record was stopped');
+        $this->assertSame(0, DB::table('jobs')->count(), 'no download was queued for the late list');
+        $this->assertSame($downloads, count($this->statementRequests($this->plaid, self::STATEMENTS_DOWNLOAD_PATH)), 'and none was asked for');
+    }
+
+    #[Test]
+    public function a_predated_consented_link_removed_with_its_data_kept_shows_a_peer_the_records_as_removed_or_kept_elsewhere_and_the_peer_asks_nobody(): void
+    {
+        $bridge = $this->enableRecordingBridge();
+        $id = $this->predatedThenConsentedLink([['c-april', 4, 2026], ['c-march', 3, 2026]]);
+        $this->runStatementCheck();
+        $this->workStatementQueueOnce();
+        $this->assertNoFailedJobs();
+        $this->assertSame(['c-april'], $this->plaidIdsInState('stored'), 'premise: the newest document is stored');
+        $this->assertSame(['c-march'], $this->plaidIdsInState('waiting'), 'premise: the other waits');
+        $this->remove('c', keepData: true);
+        $this->assertNotNull(DB::table('plaid_items')->where('id', $id)->value('disconnected_at'), 'premise: removed with the data kept');
+        $this->assertContains('plaid_statements', array_column($bridge->published, 'stream'), 'premise: the statements were published');
+        $published = $bridge->published;
+        $storedId = $this->idOf('c-april');
+        $waitingId = $this->idOf('c-march');
+
+        // A peer: nothing of its own, only what the bridge brings, applied in the order it was published.
+        foreach (DB::select("select name from sqlite_master where type = 'table' and name like 'plaid\\_%' escape '\\'") as $table) {
+            DB::table($table->name)->delete();
+        }
+        DB::table('jobs')->delete();
+        $this->plaid = $this->scriptPlaidRoutes();
+        Artisan::registerCommand($this->app->make(\ClarionApp\EloquentMultiChainBridge\Commands\NewBlock::class));
+        foreach ($published as $entry) {
+            $block = ['vout' => [['items' => [['data' => bin2hex($entry['raw'])]]]]];
+            $this->assertSame(0, Artisan::call('datastream:new-block', ['data' => json_encode($block)]));
+        }
+        $this->assertSame(0, DB::table('plaid_item_sync_states')->count() + DB::table('plaid_item_secrets')->count() + DB::table('plaid_credentials')->count() + DB::table('plaid_statement_checks')->count() + DB::table('plaid_statement_downloads')->count(), 'premise: the peer holds no per-node row');
+
+        $list = $this->actingAs($this->owner, 'api')->getJson($this->api('/statements'))->assertOk()->json();
+        $link = collect($list['links'])->firstWhere('item_id', $id);
+        $this->assertNotNull($link, 'the link is listed on the peer');
+        $this->assertSame(['removed', self::REMOVED_LINK_SENTENCE, false, null], [$link['status']['state'], $link['status']['message'], $link['status']['consent_offered'], $link['status']['next_check_at']]);
+        $byId = array_column($this->statementAccountIn($list, $this->owner, 'acc-c-checking')['statements'], null, 'id');
+        $this->assertSame(['elsewhere', 'This statement is kept on the node where this link was made.', false], [$byId[$storedId]['document']['state'], $byId[$storedId]['document']['message'], $byId[$storedId]['document']['openable']], 'the stored one is kept on the node that made the link');
+        $this->assertSame(['removed', self::REMOVED_STATEMENT_SENTENCE, false], [$byId[$waitingId]['document']['state'], $byId[$waitingId]['document']['message'], $byId[$waitingId]['document']['openable']], 'the waiting one says the link was removed');
+        $item = $this->actingAs($this->owner, 'api')->getJson($this->api('/items/'.$id))->assertOk()->json('data.statements');
+        $this->assertSame(['removed', false], [$item['state'], $item['consent_offered']]);
+        $document = $this->actingAs($this->owner, 'api')->get($this->api('/statements/'.$storedId.'/document'), ['Accept' => 'application/pdf']);
+        $this->assertSame([404, ['error' => 'not_on_this_node']], [$document->getStatusCode(), $document->json()]);
+
+        for ($day = 0; $day < 3; $day++) {
+            $this->travel(1)->days();
+            $this->runStatementDownloads();
+            $this->runHealthCheck();
+        }
+        $this->assertSame(0, $this->plaid->requestCount(), 'a peer asks Plaid for nothing');
+        $this->assertSame(0, DB::table('jobs')->count(), 'and queues nothing');
+        $this->assertSame(0, DB::table('plaid_statement_checks')->count() + DB::table('plaid_statement_downloads')->count(), 'and writes no per-node row');
     }
 }

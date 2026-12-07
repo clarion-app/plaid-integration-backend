@@ -4,6 +4,9 @@ namespace ClarionApp\PlaidIntegration\Sync;
 
 use ClarionApp\PlaidIntegration\Jobs\DownloadStatementJob;
 use ClarionApp\PlaidIntegration\Jobs\SyncPlaidItemJob;
+use ClarionApp\PlaidIntegration\Models\PlaidAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidCredential;
+use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Models\PlaidStatementCheck;
 use ClarionApp\PlaidIntegration\Statements\StatementStoreLock;
@@ -149,6 +152,14 @@ class SyncDispatcher
             // One upsert takes the queue lock before the first plain read of the node.
             app(StatementStoreLock::class)->acquireQueue($now);
 
+            // A link the download claim would refuse for the rules the candidate query cannot
+            // express (the bank permission has run out, the keys changed, the product was
+            // withdrawn) never takes the node's one download slot, or it would hold the slot
+            // from every link behind it. Read after the queue lock, which comes before any plain read.
+            if ($this->statementsRefused($itemId, $state, $now)) {
+                return self::NOT_SYNCABLE;
+            }
+
             $pending = $now->copy()->subSeconds(self::STATEMENT_QUEUED_PENDING_SECONDS);
             $running = $now->copy()->subSeconds(StatementDownloadClaims::inProgressBound());
             $busy = DB::table('plaid_statement_checks')
@@ -166,5 +177,20 @@ class SyncDispatcher
 
             return self::QUEUED;
         });
+    }
+
+    /** The claim's own eligibility rules, from plain reads under the link's sync-state lock. */
+    private function statementsRefused(string $itemId, PlaidItemSyncState $state, Carbon $now): bool
+    {
+        $item = PlaidItem::find($itemId);
+        if ($item === null) {
+            return true;
+        }
+        $credential = PlaidCredential::where('user_id', (string) $item->user_id)->first();
+        $keysChanged = LinkAvailability::keysChangedAgainst($item, LinkAvailability::fingerprintOf($credential));
+        $accounts = PlaidAccount::where('plaid_item_id', $itemId)->get();
+
+        return $credential === null
+            || StatementEligibility::refusal($item, $state, $keysChanged, true, StatementAccounts::hasAny($accounts), $now) !== null;
     }
 }

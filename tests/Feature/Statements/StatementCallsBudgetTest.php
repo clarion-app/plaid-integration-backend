@@ -6,6 +6,7 @@ use ClarionApp\Backend\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Psr\Http\Message\RequestInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
@@ -523,5 +524,113 @@ class StatementCallsBudgetTest extends TestCase
             $this->assertSame($counts, [count($this->times($path, 'a')), count($this->times($path, 'b'))], "{$path} counts equal the baseline day");
         }
         $this->assertSame(0, DB::table('jobs')->where('payload', 'like', '%Statement%')->where('payload', 'not like', '%DownloadStatementJob%')->count(), 'the command queued nothing but downloads');
+    }
+    // ------------------------------------------------------------------ a bank fetch and a real-time balance read
+
+    /**
+     * One simulated day for two links of the owner, made alike through POST /items; the first is
+     * consented to statements, the second never is. Both get, at the same minutes, a bank fetch
+     * (POST /items/{id}/bank-fetch, then the sweep's follow-up downloads) and a real-time balance
+     * read, while the statements command runs every minute. Plaid's calls are counted per link.
+     *
+     * @return array{0: string, 1: string} the consented link's id and the other's
+     */
+    private function simulateFetchDay(): array
+    {
+        $keys = ['f', 'g'];
+        $ids = [];
+        foreach ($keys as $key) {
+            $ids[$key] = $this->linkStatementsLink($this->user, $this->plaid, $key);
+            $this->travel(1)->minutes();
+        }
+        $this->recordStatementConsent([$ids['f']]);
+        $this->calls = [];
+        foreach (['/transactions/sync', '/accounts/get', '/transactions/refresh', '/accounts/balance/get', self::STATEMENTS_LIST_PATH, self::STATEMENTS_REFRESH_PATH, self::STATEMENTS_DOWNLOAD_PATH] as $path) {
+            $this->plaid->routeAlways($path, function (RequestInterface $request) use ($path) {
+                $key = $this->keyOfRequest($request);
+                $this->logCall($path, $key);
+
+                return match ($path) {
+                    // The bank's new transaction arrives with the second download, so the fetch ends with a change.
+                    '/transactions/sync'         => PlaidResponses::syncPage(
+                        added: count($this->calls[$path][$key]) === 2 ? [PlaidResponses::transaction('tx-'.$key.'-fetched', 'acc-'.$key.'-checking', 9.0, date: '2026-12-06')] : [],
+                        nextCursor: 'cursor-'.$key.'-'.count($this->calls[$path][$key]),
+                        updateStatus: 'HISTORICAL_UPDATE_COMPLETE',
+                    ),
+                    '/accounts/get'              => PlaidResponses::accountsGet([PlaidResponses::account('acc-'.$key.'-checking', name: 'Fixture checking', mask: $this->maskFor($key.'-checking'))]),
+                    '/transactions/refresh'      => PlaidResponses::transactionsRefresh(),
+                    '/accounts/balance/get'      => PlaidResponses::balanceGet([PlaidResponses::account('acc-'.$key.'-checking', name: 'Fixture checking', mask: $this->maskFor($key.'-checking'), current: 150.0, available: 140.0)]),
+                    self::STATEMENTS_LIST_PATH   => PlaidResponses::statementsList([PlaidResponses::statementAccount('acc-'.$key.'-checking', [PlaidResponses::statement('stmt-'.$key.'-1', 11, 2026, '2026-12-02')], ['account_mask' => $this->maskFor($key.'-checking')])]),
+                    self::STATEMENTS_REFRESH_PATH => new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], json_encode(['request_id' => 'req-refresh'])),
+                    default                      => $this->documentAnswer($request),
+                };
+            });
+        }
+        $start = Carbon::now();
+
+        for ($minute = 1; $minute <= 6 * 60; $minute++) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+            if ($minute === 1) {
+                foreach ($ids as $id) {
+                    $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$id.'/bank-fetch'))->assertStatus(202);
+                }
+            }
+            if ($minute === 30) {
+                foreach ($keys as $key) {
+                    $this->actingAs($this->user, 'api')->postJson($this->api('/accounts/'.DeterministicId::account((string) $this->user->id, 'acc-'.$key.'-checking').'/realtime-balance'))->assertStatus(202);
+                }
+            }
+            $this->assertSame(0, Artisan::call('plaid:sync-items'));
+            $this->runStatementCheck();
+            $this->workDueJobs();
+            $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk();
+            $this->actingAs($this->user, 'api')->getJson($this->api('/statements'))->assertOk();
+        }
+        $this->assertNoFailedJobs();
+
+        return [$ids['f'], $ids['g']];
+    }
+
+    private function documentAnswer(RequestInterface $request): \GuzzleHttp\Psr7\Response
+    {
+        $bytes = PlaidResponses::statementPdf(3000, (string) (json_decode((string) $request->getBody(), true)['statement_id'] ?? ''));
+
+        return new \GuzzleHttp\Psr7\Response(200, [
+            'Content-Type'       => 'application/pdf',
+            'Content-Length'     => (string) strlen($bytes),
+            'Plaid-Content-Hash' => hash('sha256', $bytes),
+        ], $bytes);
+    }
+
+    #[Test]
+    public function a_bank_fetch_with_its_follow_up_downloads_and_a_real_time_balance_read_on_a_consented_link_cost_no_extra_statements_request_and_change_none_of_their_own_calls(): void
+    {
+        [$consented, $other] = $this->simulateFetchDay();
+
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        $this->assertSame([1, 1], [DB::table('plaid_transactions')->where('plaid_transaction_id', 'tx-f-fetched')->count(), DB::table('plaid_transactions')->where('plaid_transaction_id', 'tx-g-fetched')->count()], 'premise: the fetch brought each link a new transaction, which stamps the link as changed');
+        foreach (['f' => 1, 'g' => 1] as $key => $expected) {
+            $this->assertSame($expected, count($this->times('/transactions/refresh', $key)), "premise: link {$key}'s bank fetch was accepted once");
+            $this->assertSame($expected, count($this->times('/accounts/balance/get', $key)), "premise: link {$key}'s balance was read once");
+        }
+        $acceptedAt = $this->times('/transactions/refresh', 'g')[0];
+        $followUps = array_filter($this->times('/transactions/sync', 'g'), fn (Carbon $at) => $at->gt($acceptedAt) && $at->lte($acceptedAt->copy()->addMinutes(16)));
+        $this->assertGreaterThanOrEqual(2, count($followUps), 'premise: the sweep requested follow-up downloads after the fetch was accepted');
+        foreach (['/transactions/sync', '/accounts/get', '/transactions/refresh', '/accounts/balance/get'] as $path) {
+            $this->assertSame(
+                array_map(fn (Carbon $at) => $at->getTimestamp(), $this->times($path, 'g')),
+                array_map(fn (Carbon $at) => $at->getTimestamp(), $this->times($path, 'f')),
+                "{$path}: the consented link's calls come at the same moments as the other link's, to the second"
+            );
+        }
+
+        $lists = $this->times(self::STATEMENTS_LIST_PATH, 'f');
+        $this->assertCount(1, $lists, 'one statements list in six hours: only the first check, whatever the fetch and the balance read did');
+        $this->assertSame([], $this->times(self::STATEMENTS_REFRESH_PATH, 'f'), 'no statements refresh');
+        $this->assertCount(1, $this->times(self::STATEMENTS_DOWNLOAD_PATH, 'f'), 'its one document was downloaded once');
+        $this->assertSame([], array_merge($this->times(self::STATEMENTS_LIST_PATH, 'g'), $this->times(self::STATEMENTS_REFRESH_PATH, 'g'), $this->times(self::STATEMENTS_DOWNLOAD_PATH, 'g')), 'the link that never consented was asked nothing');
+        $this->assertSame(1, DB::table('plaid_statements')->where('plaid_item_id', $consented)->where('document_state', 'stored')->count());
+        $this->assertSame(0, DB::table('plaid_statements')->where('plaid_item_id', $other)->count());
+        $this->assertSame(1, DB::table('plaid_statement_checks')->count(), 'one check row on the node');
     }
 }

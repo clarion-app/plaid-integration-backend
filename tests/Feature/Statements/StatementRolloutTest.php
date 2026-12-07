@@ -159,4 +159,132 @@ class StatementRolloutTest extends TestCase
         $this->assertSame([], $plaid->unscriptedCalls());
         $this->assertSame('current', array_column($this->actingAs($user, 'api')->getJson($this->api('/items'))->json('data'), null, 'id')[$dep]['statements']['state']);
     }
+    // ---- upgrade journeys: three links made before the feature, then the owner's own changes ---------
+
+    /**
+     * Three links made through POST /items (a checking account, only a
+     * brokerage, only a card), each put in the state a link made before
+     * statements is in. Returns [user, plaid, [dep, brk, crd]].
+     *
+     * @return array{0: \ClarionApp\Backend\Models\User, 1: \Tests\Support\ScriptedPlaidTransport, 2: array{0: string, 1: string, 2: string}}
+     */
+    private function threePredatedLinks(): array
+    {
+        $this->travelTo(Carbon::parse('2026-12-06 09:00:00'));
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $dep = $this->linkStatementsLink($user, $plaid, 'dep', [['checking', 'depository', 'checking']]);
+        $brk = $this->linkStatementsLink($user, $plaid, 'brk', [['brokerage', 'investment', 'brokerage']]);
+        $crd = $this->linkStatementsLink($user, $plaid, 'crd', [['card', 'credit', 'credit card']]);
+        foreach ([$dep, $brk, $crd] as $id) {
+            $this->predateStatements($id, allowEmpty: true);
+        }
+        $this->assertSame(['transactions'], array_unique(DB::table('plaid_items')->whereIn('id', [$dep, $brk, $crd])->pluck('consented_products')->all()), 'premise: every record names only transactions');
+
+        return [$user, $plaid, [$dep, $brk, $crd]];
+    }
+
+    #[Test]
+    public function three_links_made_before_the_feature_are_never_asked_offer_the_action_only_on_the_one_with_a_deposit_account_and_a_health_check_that_reports_the_product_starts_checks_for_that_one_alone_without_a_consent_step(): void
+    {
+        [$user, $plaid, [$dep, $brk, $crd]] = $this->threePredatedLinks();
+        $this->answerStatementsList($plaid, PlaidResponses::statementsList([
+            PlaidResponses::statementAccount('acc-dep-checking', [
+                PlaidResponses::statement('stmt-dep-april', 4, 2026, '2026-05-01'),
+                PlaidResponses::statement('stmt-dep-march', 3, 2026, '2026-04-01'),
+            ]),
+        ]));
+        $this->answerStatementPdf($plaid, fn (string $plaidId) => PlaidResponses::statementPdf(3000, $plaidId));
+        // The bank reports only what the links consented to when they were made.
+        $this->grantStatementsByHealthCheck($plaid, ['transactions'], ['statements', 'transactions']);
+        $this->assertGreaterThan(0, count($plaid->bodiesFor('/item/get')), 'premise: the health check asked Plaid');
+
+        for ($hour = 0; $hour < 30; $hour++) {
+            $this->travel(1)->hours();
+            $this->runHealthCheck();
+            $this->runStatementDownloads();
+        }
+
+        $this->assertSame([], $this->statementRequests($plaid), 'no statements request of any kind after the upgrade');
+        $this->assertSame(0, DB::table('jobs')->where('payload', 'like', '%DownloadStatementJob%')->count());
+        $items = array_column($this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk()->json('data'), null, 'id');
+        $this->assertSame([StatementStatus::STATE_NOT_CONSENTED, true], [$items[$dep]['statements']['state'], $items[$dep]['statements']['consent_offered']], 'Add statements on the link with a deposit account');
+        $this->assertSame([StatementStatus::STATE_NOT_APPLICABLE, false], [$items[$brk]['statements']['state'], $items[$brk]['statements']['consent_offered']], 'not on the brokerage-only link');
+        $this->assertSame([StatementStatus::STATE_NOT_APPLICABLE, false], [$items[$crd]['statements']['state'], $items[$crd]['statements']['consent_offered']], 'and not on the card-only link');
+        $screen = array_column($this->listStatements($user, allowEmpty: true)['links'], null, 'item_id');
+        $this->assertSame([$dep], array_keys($screen), 'the Statements screen lists only the link a statement account makes relevant');
+        $this->assertTrue($screen[$dep]['status']['consent_offered'], 'and offers the action on it alike');
+        foreach ([$brk, $crd] as $id) {
+            $this->assertSame(409, $this->actingAs($user, 'api')->postJson($this->api('/link-token'), ['item_id' => $id, 'mode' => 'consent', 'product' => 'statements'])->getStatusCode(), 'the step cannot be started on it');
+        }
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'no step row anywhere');
+
+        // The owner adds statements at the bank outside Clarion; the next health check reports them for every link.
+        $this->grantStatementsByHealthCheck($plaid);
+
+        $this->assertSame(['statements,transactions'], array_unique(DB::table('plaid_items')->whereIn('id', [$dep, $brk, $crd])->pluck('consented_products')->all()), 'premise: the record was brought in line for all three');
+        $this->assertSame([], $this->statementRequests($plaid), 'the health check itself asks for nothing');
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'and no consent step was needed');
+        $this->runStatementDownloads();
+        $this->assertNoFailedJobs();
+
+        $listTokens = array_count_values(array_map(fn (array $b) => (string) ($b['access_token'] ?? ''), $this->statementRequests($plaid, self::STATEMENTS_LIST_PATH)));
+        $this->assertSame([$this->accessTokenFor('dep') => 1], $listTokens, 'only the link with a deposit account was listed, once');
+        $this->assertSame(['stmt-dep-april', 'stmt-dep-march'], $this->plaidIdsInState('stored'), 'and both of its documents are stored');
+        $this->assertSame(0, DB::table('plaid_statement_checks')->whereIn('plaid_item_id', [$brk, $crd])->count(), 'the other two never had a check row');
+        $this->assertSame(StatementStatus::STATE_CURRENT, $this->statementLinkOf($user, $dep)['statements']['state']);
+        $this->assertSame([], $plaid->unscriptedCalls());
+    }
+
+    #[Test]
+    public function a_later_health_check_that_reports_the_product_withdrawn_stops_checks_and_the_waiting_download_and_the_stored_document_stays_servable_with_its_last_updated_time(): void
+    {
+        [$user, $plaid, [$dep]] = $this->threePredatedLinks();
+        $this->answerStatementsList($plaid, PlaidResponses::statementsList([
+            PlaidResponses::statementAccount('acc-dep-checking', [
+                PlaidResponses::statement('stmt-dep-april', 4, 2026, '2026-05-01'),
+                PlaidResponses::statement('stmt-dep-march', 3, 2026, '2026-04-01'),
+            ]),
+        ]));
+        $this->answerStatementPdf($plaid, fn (string $plaidId) => PlaidResponses::statementPdf(3000, $plaidId));
+        $this->grantStatementsByHealthCheck($plaid);
+        $this->runStatementCheck();
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $this->assertSame(['stmt-dep-april'], $this->plaidIdsInState('stored'), 'premise: the newest document is stored');
+        $this->assertSame(['stmt-dep-march'], $this->plaidIdsInState('waiting'), 'premise: the other waits');
+        $before = $this->statementLinkOf($user, $dep)['statements'];
+        $this->assertSame(StatementStatus::STATE_CURRENT, $before['state'], 'premise');
+        $this->assertNotNull($before['checked_at'], 'premise: it was last updated at a known time');
+        $lists = count($this->statementRequests($plaid, self::STATEMENTS_LIST_PATH));
+        $downloads = count($this->statementRequests($plaid, self::STATEMENTS_DOWNLOAD_PATH));
+        $this->assertSame([1, 1], [$lists, $downloads], 'premise: one list, one document');
+
+        // The owner withdraws statements at the bank; the next health check reports the narrower record.
+        $this->grantStatementsByHealthCheck($plaid, ['transactions'], ['statements', 'transactions']);
+
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $dep)->value('consented_products'), 'premise: the record follows Plaid');
+        for ($step = 0; $step < 6; $step++) {
+            $this->travel(13)->hours();
+            $this->runHealthCheck();
+            $this->runStatementDownloads();
+        }
+        $this->assertNoFailedJobs();
+
+        $this->assertSame($lists, count($this->statementRequests($plaid, self::STATEMENTS_LIST_PATH)), 'no further list, though a day passed several times over');
+        $this->assertSame($downloads, count($this->statementRequests($plaid, self::STATEMENTS_DOWNLOAD_PATH)), 'and the waiting statement was not downloaded');
+        $this->assertSame(['stmt-dep-march'], $this->plaidIdsInState('waiting'), 'it still waits');
+        $this->assertSame(0, DB::table('jobs')->where('payload', 'like', '%DownloadStatementJob%')->count(), 'with nothing queued for it');
+        $after = $this->statementLinkOf($user, $dep)['statements'];
+        $this->assertSame(StatementStatus::STATE_NOT_CONSENTED, $after['state'], 'the link says statements can be added again');
+        $this->assertSame($before['checked_at'], $after['checked_at'], 'and still shows when it was last updated');
+        $served = $this->documentOf($user, 'stmt-dep-april');
+        $this->assertSame(200, $served->getStatusCode(), 'the stored document opens');
+        $this->assertSame(PlaidResponses::statementPdf(3000, 'stmt-dep-april'), $this->servedBytes($served), 'with its own bytes');
+        $listed = $this->statementAccountIn($this->listStatements($user), $user, 'acc-dep-checking')['statements'];
+        $this->assertSame(['stored', 'waiting'], array_column(array_column($listed, 'document'), 'state'), 'the screen lists both as they are');
+        $this->assertTrue($listed[0]['document']['openable']);
+        $this->assertSame([], $plaid->unscriptedCalls());
+    }
 }
