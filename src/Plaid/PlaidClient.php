@@ -49,7 +49,8 @@ class PlaidClient
      * new link only. $productOptions (ConsentProducts' per-product objects, such
      * as the statements date range) is merged into a new-link body right after
      * optional_products and never into an update. With none of them, the body
-     * is exactly what it was.
+     * is exactly what it was. $locale carries the language and countries; null
+     * asks for the offered countries and English.
      */
     public function createLinkToken(
         string $clientUserId,
@@ -62,8 +63,8 @@ class PlaidClient
     ): array {
         $body = [
             'client_name'   => 'Clarion',
-            'language'      => 'en',
-            'country_codes' => $this->countryCodes(),
+            'language'      => $locale?->language ?? PlaidLanguage::FALLBACK,
+            'country_codes' => $locale?->countryCodes ?? self::offeredOrDefault(),
             'user'          => ['client_user_id' => $clientUserId],
         ];
 
@@ -133,12 +134,15 @@ class PlaidClient
         return $this->post('/item/get', ['access_token' => $accessToken]);
     }
 
-    /** /institutions/get_by_id with the optional metadata and the status block. */
+    /**
+     * /institutions/get_by_id with the optional metadata and the status block.
+     * $countryCodes is the list to ask for; null asks for the offered countries.
+     */
     public function getInstitutionById(string $institutionId, ?array $countryCodes = null): array
     {
         return $this->post('/institutions/get_by_id', [
             'institution_id' => $institutionId,
-            'country_codes'  => $this->countryCodes(),
+            'country_codes'  => $countryCodes === null || $countryCodes === [] ? self::offeredOrDefault() : array_values($countryCodes),
             'options'        => [
                 'include_optional_metadata' => true,
                 'include_status'            => true,
@@ -343,9 +347,11 @@ class PlaidClient
     }
 
     /** @return list<string> */
-    private function countryCodes(): array
+    private static function offeredOrDefault(): array
     {
-        return array_values((array) config('plaid-integration.country_codes', ['US']));
+        $offered = PlaidCountries::offered();
+
+        return $offered === [] ? PlaidCountries::DEFAULT : $offered;
     }
 
     /** JSON keys whose numbers are money and must never become a PHP float. */

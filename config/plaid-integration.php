@@ -12,8 +12,10 @@ return [
     // /transactions/sync `count` per page (Plaid's maximum is 500).
     'page_size' => (int) env('PLAID_PAGE_SIZE', 500),
 
-    // Link token country codes.
-    'country_codes' => ['US'],
+    // Countries offered on new links (read only by Plaid\PlaidCountries). A
+    // comma list such as 'US,GB' or an array of two-letter codes; case and
+    // spaces are ignored. Unset or empty means 'US'.
+    'country_codes' => env('PLAID_COUNTRY_CODES', 'US'),
 
     // SyncPlaidItemJob timeout, seconds. lock_seconds must exceed it (R5);
     // the service provider refuses to boot otherwise.

@@ -9,7 +9,10 @@ use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Plaid\ConsentCatalog;
 use ClarionApp\PlaidIntegration\Plaid\ConsentProducts;
 use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
-use ClarionApp\PlaidIntegration\Plaid\PlaidClient;
+use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
+use ClarionApp\PlaidIntegration\Plaid\LinkLocale;
+use ClarionApp\PlaidIntegration\Plaid\LinkTokenCalls;
+use ClarionApp\PlaidIntegration\Plaid\PlaidCountries;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Sync\ConsentSteps;
@@ -60,7 +63,7 @@ class LinkTokenController
 
         $userId = (string) $request->user()->id;
         if (($validated['mode'] ?? null) === 'consent') {
-            return $this->startConsent($userId, (string) $validated['item_id'], (string) $validated['product']);
+            return $this->startConsent($request, $userId, (string) $validated['item_id'], (string) $validated['product']);
         }
 
         $credential = PlaidCredential::where('user_id', $userId)->first();
@@ -68,7 +71,13 @@ class LinkTokenController
             return response()->json(['error' => 'credentials_missing'], 409);
         }
 
+        $isNewLink = !is_string($request->input('item_id')) || $request->input('item_id') === '';
+        if ($isNewLink && PlaidCountries::newLinkRefusal() !== null) {
+            return self::countriesUnsupported();
+        }
+
         $accessToken = null;
+        $item = null;
         $mode = $validated['mode'] ?? LinkAvailability::MODE_REPAIR;
         $itemId = $validated['item_id'] ?? null;
         if (is_string($itemId) && $itemId !== '') {
@@ -90,13 +99,16 @@ class LinkTokenController
             }
         }
 
-        $client = $this->factory->forCredential($credential);
+        $calls = new LinkTokenCalls(
+            $this->factory->forCredential($credential),
+            $item === null ? LinkLocale::forNewLink($request) : LinkLocale::forExistingLink($item, $request),
+        );
         $accountSelection = $accessToken !== null && $mode === LinkAvailability::MODE_ACCOUNTS;
 
         try {
             $token = $accessToken === null
-                ? $this->newLinkToken($client, $userId, $credential)
-                : $client->createLinkToken($userId, $accessToken, $accountSelection);
+                ? $this->newLinkToken($calls, $userId, $credential)
+                : $calls->create($userId, $accessToken, $accountSelection);
         } catch (PlaidError) {
             return self::unavailable();
         }
@@ -118,7 +130,7 @@ class LinkTokenController
      * nothing; only then is Plaid asked for a token that adds the product.
      * A refusal from Plaid ends the step with one fixed sentence.
      */
-    private function startConsent(string $userId, string $itemId, string $product): JsonResponse
+    private function startConsent(Request $request, string $userId, string $itemId, string $product): JsonResponse
     {
         $item = PlaidItem::where('user_id', $userId)->where('id', $itemId)->first();
         if ($item === null) {
@@ -139,8 +151,8 @@ class LinkTokenController
         $refused = null;
         if ($credential !== null && is_string($accessToken) && $accessToken !== '') {
             try {
-                $token = $this->factory->forCredential($credential)
-                    ->createLinkToken($userId, $accessToken, false, ConsentProducts::updateShape($product, CarbonImmutable::now('UTC')->startOfDay()));
+                $token = (new LinkTokenCalls($this->factory->forCredential($credential), LinkLocale::forExistingLink($item, $request)))
+                    ->create($userId, $accessToken, false, ConsentProducts::updateShape($product, CarbonImmutable::now('UTC')->startOfDay()));
             } catch (PlaidError $error) {
                 $token = null;
                 $refused = $error;
@@ -209,11 +221,11 @@ class LinkTokenController
      *
      * @throws PlaidError
      */
-    private function newLinkToken(PlaidClient $client, string $userId, PlaidCredential $credential): array
+    private function newLinkToken(LinkTokenCalls $client, string $userId, PlaidCredential $credential): array
     {
         $enabled = array_values(array_filter(ConsentProducts::NEW_LINK_OPTIONAL, fn (string $p) => ConsentProducts::onNewLinks($p)));
         if ($enabled === []) {
-            return $client->createLinkToken($userId);
+            return $client->create($userId);
         }
 
         $now = Carbon::now();
@@ -222,13 +234,13 @@ class LinkTokenController
         $refused = ProductRefusals::refusedForNewLink($userId, $fingerprint, $enabled, $now);
         $set = array_values(array_diff($enabled, $refused));
         if ($set === []) {
-            return $client->createLinkToken($userId);
+            return $client->create($userId);
         }
 
         // One call. Returns the token, or the kind of refusal ('plan', 'institution' or 'dropped') with its error; throws for any other failure.
         $attempt = function (array $products) use ($client, $userId, $today): array {
             try {
-                return ['token' => $client->createLinkToken($userId, optionalProducts: $products, productOptions: ConsentProducts::newLinkOptions($products, $today))];
+                return ['token' => $client->create($userId, optionalProducts: $products, productOptions: ConsentProducts::newLinkOptions($products, $today))];
             } catch (PlaidError $error) {
                 $class = OnDemandCatalog::classify($error, OnDemandCatalog::productOf(end($products)));
                 if (($class['kind'] ?? null) === OnDemandCatalog::KIND_UNAVAILABLE) {
@@ -284,7 +296,7 @@ class LinkTokenController
 
         $run = function (array $products) use (&$run, $attempt, $remember, $ladder, $client, $userId): array {
             if ($products === []) {
-                return $client->createLinkToken($userId);
+                return $client->create($userId);
             }
 
             $first = $attempt($products);
@@ -297,13 +309,18 @@ class LinkTokenController
                 return $run(array_values(array_diff($products, ['statements'])));
             }
             if ($first['kind'] === 'institution') {
-                return $client->createLinkToken($userId);
+                return $client->create($userId);
             }
 
-            return $ladder($products, $first['error'])['token'] ?? $client->createLinkToken($userId);
+            return $ladder($products, $first['error'])['token'] ?? $client->create($userId);
         };
 
         return $run($set);
+    }
+
+    public static function countriesUnsupported(): JsonResponse
+    {
+        return response()->json(['error' => 'countries_unsupported', 'message' => ErrorCatalog::COUNTRY_UNSUPPORTED_MESSAGE], 409);
     }
 
     public static function unavailable(): JsonResponse

@@ -8,6 +8,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Plaid\HealthCheckCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
+use ClarionApp\PlaidIntegration\Plaid\PlaidCountries;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
 use ClarionApp\PlaidIntegration\Sync\HealthWriter;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
@@ -266,7 +267,7 @@ class CheckPlaidHealthCommand extends Command
         $poll = fn () => PlaidInstitutionPoll::where('user_id', $userId)->where('institution_id', $institutionId);
 
         try {
-            $response = $factory->forHealthChecks($credential)->getInstitutionById($institutionId);
+            $response = $factory->forHealthChecks($credential)->getInstitutionById($institutionId, PlaidCountries::forInstitution($userId, $institutionId));
             $writer->institution($userId, $institutionId, $response);
             $poll()->update(['consecutive_failures' => 0, 'last_error_code' => null]);
         } catch (PlaidError $e) {

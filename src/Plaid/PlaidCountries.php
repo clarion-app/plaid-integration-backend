@@ -3,6 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Plaid;
 
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Sync\PollableLinks;
 
 /**
  * The one place that knows which countries Clarion offers and which a link
@@ -106,10 +107,31 @@ final class PlaidCountries
         return $own === [] ? self::DEFAULT : $own;
     }
 
-    /** @return list<string> */
+    /**
+     * The union of the own countries of the pair's pollable links, oldest
+     * link first, codes in first-seen order. Never reads the setting.
+     *
+     * @return list<string>
+     */
     public static function forInstitution(string $userId, string $institutionId): array
     {
-        return [];
+        $links = PollableLinks::query()
+            ->where('plaid_items.user_id', $userId)
+            ->where('plaid_items.institution_id', $institutionId)
+            ->orderBy('plaid_items.created_at')
+            ->orderBy('plaid_items.id')
+            ->get();
+
+        $codes = [];
+        foreach ($links as $link) {
+            foreach (self::forExistingLink($link) as $code) {
+                if (!in_array($code, $codes, true)) {
+                    $codes[] = $code;
+                }
+            }
+        }
+
+        return $codes === [] ? self::DEFAULT : $codes;
     }
 
     /** @param list<string> $codes */
