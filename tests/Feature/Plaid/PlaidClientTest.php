@@ -1934,4 +1934,71 @@ class PlaidClientTest extends TestCase
             $this->assertSame([], $e->namedFields);
         }
     }
+
+    /** @return array<string, array{0: array<string, mixed>, 1: list<string>}> the shape of the call, and the keys of its body */
+    public static function localeShapes(): array
+    {
+        $head = ['client_id', 'secret', 'client_name', 'language', 'country_codes', 'user'];
+
+        return [
+            'a new link'                         => [[], [...$head, 'products', 'transactions']],
+            'a new link with optional products'  => [['optionalProducts' => ['liabilities', 'investments', 'statements'], 'productOptions' => ['statements' => ['start_date' => '2024-12-05', 'end_date' => '2026-12-05']]], [...$head, 'products', 'transactions', 'optional_products', 'statements']],
+            'an update-mode token'               => [['accessToken' => self::SENTINEL_ACCESS_TOKEN], [...$head, 'access_token']],
+            'an update-mode token with accounts' => [['accessToken' => self::SENTINEL_ACCESS_TOKEN, 'accountSelection' => true], [...$head, 'access_token', 'update']],
+            'a consent token'                    => [['accessToken' => self::SENTINEL_ACCESS_TOKEN, 'updateProducts' => ['additional_consented_products' => ['liabilities']]], [...$head, 'access_token', 'additional_consented_products']],
+        ];
+    }
+
+    #[DataProvider('localeShapes')]
+    #[Test]
+    public function a_locale_sets_the_language_and_the_countries_of_every_shape_of_token_and_changes_nothing_else(array $arguments, array $keys): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate(), PlaidResponses::linkTokenCreate()]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $client->createLinkToken($user->id, ...$arguments);
+        $client->createLinkToken($user->id, ...$arguments, locale: new \ClarionApp\PlaidIntegration\Plaid\LinkLocale(['GB', 'FR'], 'fr'));
+
+        [$plain, $localised] = $transport->bodiesFor('/link/token/create');
+        $this->assertSame('fr', $localised['language'] ?? null);
+        $this->assertSame(['GB', 'FR'], $localised['country_codes'] ?? null);
+        $this->assertSame($keys, array_keys($localised), 'the keys and their order are unchanged');
+        $this->assertSame($keys, array_keys($plain), 'premise: the same call without a locale has those keys');
+        $this->assertSame(
+            array_diff_key($plain, ['language' => 1, 'country_codes' => 1]),
+            array_diff_key($localised, ['language' => 1, 'country_codes' => 1]),
+            'nothing but the language and the countries differs',
+        );
+    }
+
+    #[Test]
+    public function an_institution_lookup_carries_the_list_it_is_given_and_keeps_its_key_order(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::institution('ins_x')]);
+
+        $this->clientFor($this->sentinelCredentials($user))->getInstitutionById('ins_x', ['CA', 'US']);
+
+        $body = $transport->bodiesFor('/institutions/get_by_id')[0] ?? [];
+        $this->assertSame(['CA', 'US'], $body['country_codes'] ?? null);
+        $this->assertSame(['client_id', 'secret', 'institution_id', 'country_codes', 'options'], array_keys($body));
+    }
+
+    #[Test]
+    public function with_no_locale_and_no_list_an_all_invalid_setting_asks_for_the_us_in_english(): void
+    {
+        config(['plaid-integration.country_codes' => 'XX']);
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate(), PlaidResponses::institution('ins_x')]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        $client->createLinkToken($user->id);
+        $client->getInstitutionById('ins_x');
+
+        $token = $transport->bodiesFor('/link/token/create')[0] ?? [];
+        $this->assertSame(['US'], $token['country_codes'] ?? null);
+        $this->assertSame('en', $token['language'] ?? null);
+        $this->assertSame(['US'], $transport->bodiesFor('/institutions/get_by_id')[0]['country_codes'] ?? null);
+    }
 }

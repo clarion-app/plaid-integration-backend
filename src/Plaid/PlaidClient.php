@@ -58,6 +58,7 @@ class PlaidClient
         ?array $updateProducts = null,
         ?array $optionalProducts = null,
         ?array $productOptions = null,
+        ?LinkLocale $locale = null,
     ): array {
         $body = [
             'client_name'   => 'Clarion',
@@ -133,7 +134,7 @@ class PlaidClient
     }
 
     /** /institutions/get_by_id with the optional metadata and the status block. */
-    public function getInstitutionById(string $institutionId): array
+    public function getInstitutionById(string $institutionId, ?array $countryCodes = null): array
     {
         return $this->post('/institutions/get_by_id', [
             'institution_id' => $institutionId,
