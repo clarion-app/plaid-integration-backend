@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Psr\Http\Message\RequestInterface;
 use Tests\Feature\Concerns\ChecksHealth;
+use Tests\Feature\Concerns\ChecksStatements;
 use Tests\Feature\Concerns\FetchesFromBank;
 use Tests\Feature\Concerns\ReadsRealtimeBalance;
 use Tests\Support\Fixtures\PlaidResponses;
@@ -25,7 +26,7 @@ use Tests\TestCase;
  */
 class BilledCallsBudgetTest extends TestCase
 {
-    use ChecksHealth, FetchesFromBank, ReadsRealtimeBalance;
+    use ChecksHealth, FetchesFromBank, ReadsRealtimeBalance, ChecksStatements;
 
     /** @var array<string, string> access token => the link's key, for the scripted /accounts/get */
     private array $keysByToken = [];
@@ -238,5 +239,117 @@ class BilledCallsBudgetTest extends TestCase
 
         $this->assertSame(1, $this->callsTo('/transactions/refresh'), 'the failed fetch was never retried');
         $this->assertSame(1, $this->balanceCalls(), 'the failed reading was never retried');
+    }
+
+    // ---- Spec 146: /statements/refresh is a billed call, asked only under its own rule ----------
+
+    /** Every billed call of the package: the two of spec 142 and the statements refresh. */
+    private function billedCallsWithStatements(): int
+    {
+        return $this->billedCalls() + $this->callsTo(self::STATEMENTS_REFRESH_PATH);
+    }
+
+    /**
+     * Two owners' links with one checking account each, consented to statements,
+     * the first holding a statement 40 days old and the second one two days old
+     * (relative to the day the test starts), Plaid scripted for the list, the
+     * refresh and the downloads.
+     *
+     * @return array{0: string, 1: string} the two link ids
+     */
+    private function statementsDay(): array
+    {
+        $this->travelTo(Carbon::parse(self::T0));
+        $this->user = $this->makeUser();
+        $second = $this->makeUser();
+        $this->sentinelCredentials($this->user);
+        $this->sentinelCredentials($second);
+        $this->plaid = $this->scriptPlaidRoutes();
+        $ids = [
+            $this->linkStatementsLink($this->user, $this->plaid, 'old'),
+            $this->linkStatementsLink($second, $this->plaid, 'new'),
+        ];
+        $this->recordStatementConsent($ids);
+        $this->plaid->routeAlways(self::STATEMENTS_LIST_PATH, function (RequestInterface $request) {
+            $body = json_decode((string) $request->getBody(), true) ?? [];
+            $key = $this->statementLinkKeyOfToken((string) ($body['access_token'] ?? ''));
+            $posted = Carbon::parse(self::T0)->subDays($key === 'old' ? 40 : 2);
+
+            return PlaidResponses::statementsList([
+                PlaidResponses::statementAccount('acc-'.$key.'-checking', [
+                    PlaidResponses::statement('stmt-'.$key, (int) $posted->format('n'), (int) $posted->format('Y'), $posted->toDateString()),
+                ], ['account_mask' => $this->maskFor($key.'-checking')]),
+            ]);
+        });
+        $this->plaid->routeAlways(self::STATEMENTS_REFRESH_PATH, fn () => new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], json_encode(['request_id' => 'req-statements-refresh-1'])));
+        $this->answerStatementPdf($this->plaid, fn (string $id) => PlaidResponses::statementPdf(2048, $id));
+
+        return $ids;
+    }
+
+    /** Run the statements command every five minutes and the queued downloads, as the schedule does, and the screens that list them. */
+    private function statementsMinutes(int $from, int $to, Carbon $start, array $ids): void
+    {
+        for ($minute = $from; $minute <= $to; $minute += 5) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+            $this->runStatementCheck();
+            $this->workDueJobs();
+            $this->actingAs($this->user, 'api')->getJson($this->api('/statements'))->assertOk();
+            $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk();
+        }
+    }
+
+    #[Test]
+    public function the_statements_refresh_is_a_billed_call_asked_only_for_a_stale_link_and_never_on_its_first_check(): void
+    {
+        $ids = $this->statementsDay();
+        $start = Carbon::now();
+
+        $this->statementsMinutes(5, 1435, $start, $ids);
+        $this->assertNoFailedJobs();
+
+        $this->assertSame(2, $this->callsTo(self::STATEMENTS_LIST_PATH), 'premise: each link was listed on its first check');
+        $this->assertSame(0, $this->callsTo(self::STATEMENTS_REFRESH_PATH), 'no refresh on a first check, although one link is stale');
+        $this->assertSame(0, $this->billedCallsWithStatements(), 'so nothing billed in the first day');
+
+        $this->statementsMinutes(1440, 1440 + 60, $start, $ids);
+        $this->assertSame(4, $this->callsTo(self::STATEMENTS_LIST_PATH), 'premise: the routine check of the second day listed both');
+        $this->assertSame(1, $this->callsTo(self::STATEMENTS_REFRESH_PATH), 'one refresh: the stale link\'s, after its list');
+        $this->assertSame(1, $this->billedCallsWithStatements(), 'the refresh is the only billed call');
+        $this->assertSame(0, $this->callsTo('/transactions/refresh') + $this->callsTo(self::BALANCE_PATH), 'none of spec 142\'s two billed calls');
+        $accessTokens = array_values(array_filter(array_map(
+            fn (array $request) => $request['path'] === self::STATEMENTS_REFRESH_PATH ? (string) ($request['body']['access_token'] ?? '') : null,
+            $this->plaid->requests()
+        )));
+        $this->assertSame([$this->accessTokenFor('old')], $accessTokens, 'and only for the stale link');
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+    }
+
+    #[Test]
+    public function listing_and_downloading_statements_never_trigger_a_billed_call(): void
+    {
+        $ids = $this->statementsDay();
+        // Both links hold fresh statements and no empty open account: the refresh rule is never due.
+        $this->plaid->routeAlways(self::STATEMENTS_LIST_PATH, function (RequestInterface $request) {
+            $body = json_decode((string) $request->getBody(), true) ?? [];
+            $key = $this->statementLinkKeyOfToken((string) ($body['access_token'] ?? ''));
+            $posted = Carbon::now()->subDays(2);
+
+            return PlaidResponses::statementsList([
+                PlaidResponses::statementAccount('acc-'.$key.'-checking', [
+                    PlaidResponses::statement('stmt-'.$key.'-'.$posted->toDateString(), (int) $posted->format('n'), (int) $posted->format('Y'), $posted->toDateString()),
+                ], ['account_mask' => $this->maskFor($key.'-checking')]),
+            ]);
+        });
+        $start = Carbon::now();
+
+        $this->statementsMinutes(5, 3 * 1440, $start, $ids);
+        $this->assertNoFailedJobs();
+
+        $this->assertSame(6, $this->callsTo(self::STATEMENTS_LIST_PATH), 'premise: three days of routine lists for two links');
+        $this->assertGreaterThanOrEqual(2, $this->callsTo(self::STATEMENTS_DOWNLOAD_PATH), 'premise: documents were downloaded');
+        $this->assertSame(0, $this->billedCallsWithStatements(), 'a list and a download never cost a billed call');
+        $this->assertSame(0, DB::table('plaid_bank_fetches')->count() + DB::table('plaid_balance_reads')->count(), 'nor a bank fetch or a reading');
+        $this->assertSame([], $this->plaid->unscriptedCalls());
     }
 }

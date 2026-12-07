@@ -6,8 +6,10 @@ use ClarionApp\Backend\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Psr\Http\Message\RequestInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\Feature\Concerns\ChecksInvestments;
 use Tests\Feature\Concerns\ChecksStatements;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\Support\PlaidStandInServer;
@@ -24,7 +26,10 @@ use Tests\TestCase;
  */
 class StatementCallsBudgetTest extends TestCase
 {
-    use ChecksStatements;
+    use ChecksStatements, ChecksInvestments {
+        ChecksStatements::linkSnapshot insteadof ChecksInvestments;
+        ChecksStatements::advanceClockWhenAnswered insteadof ChecksInvestments;
+    }
 
     private const T0 = '2026-12-06 09:00:00';
 
@@ -293,5 +298,228 @@ class StatementCallsBudgetTest extends TestCase
         $this->runStatementCheck();
         $this->assertCount(1, $this->statementRequests($this->plaid, self::STATEMENTS_LIST_PATH), 'only the command asks, once');
         $this->assertSame([], $this->plaid->unscriptedCalls());
+    }
+
+    // ------------------------------------------------------------------ a simulated day with every automatic path
+
+    private const DAY_MINUTES = 1440;
+
+    /** The minutes of the day at which the first link's owner completes the statements consent step again. */
+    private const COMPLETION_MINUTES = [120, 180, 300];
+
+    /** @var array<string, array<string, list<Carbon>>> path => link key => the times Plaid was asked */
+    private array $calls = [];
+
+    /** @var list<string> what Plaid reports a link consented to, now */
+    private array $dayProducts = ['investments', 'liabilities', 'transactions'];
+
+    private function keyOfRequest(RequestInterface $request): string
+    {
+        $body = json_decode((string) $request->getBody(), true) ?? [];
+
+        return $this->linkKeyOfToken((string) ($body['access_token'] ?? ''));
+    }
+
+    private function logCall(string $path, string $key): void
+    {
+        $this->calls[$path][$key][] = Carbon::now();
+    }
+
+    /** @return list<Carbon> */
+    private function times(string $path, string $key): array
+    {
+        return $this->calls[$path][$key] ?? [];
+    }
+
+    /** @return list<array> the checking account, the brokerage and the card of a link of its own */
+    private function dayAccounts(string $key): array
+    {
+        return [
+            PlaidResponses::account('acc-'.$key.'-checking', name: 'Fixture checking', mask: $this->maskFor($key.'-checking'), type: 'depository', subtype: 'checking'),
+            PlaidResponses::account('acc-'.$key.'-brokerage', name: 'Fixture brokerage', mask: $this->maskFor($key.'-brokerage'), type: 'investment', subtype: 'brokerage', current: 1000.0, available: null),
+            PlaidResponses::account('acc-'.$key.'-card', name: 'Fixture card', mask: $this->maskFor($key.'-card'), type: 'credit', subtype: 'credit card'),
+        ];
+    }
+
+    private function dayLink(string $key): string
+    {
+        return $this->linkStatementsLink($this->user, $this->plaid, $key, [['checking', 'depository', 'checking'], ['brokerage', 'investment', 'brokerage'], ['card', 'credit', 'credit card']]);
+    }
+
+    /** Every path an automatic day touches, answered for any link by the token the request carries. */
+    private function scriptDay(): void
+    {
+        $this->scriptHealth(
+            $this->plaid,
+            item: fn (array $body) => PlaidResponses::itemGet(lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(), institutionId: 'ins_fixture_1', consentedProducts: $this->dayProducts),
+            institution: fn (array $body) => PlaidResponses::institution((string) ($body['institution_id'] ?? 'ins_fixture_1'), products: $this->dayProducts),
+        );
+        $this->plaid->routeAlways('/transactions/sync', function (RequestInterface $request) {
+            $key = $this->keyOfRequest($request);
+            $this->logCall('/transactions/sync', $key);
+            $n = count($this->calls['/transactions/sync'][$key]);
+
+            return PlaidResponses::syncPage(
+                added: [PlaidResponses::transaction("txn-{$key}-{$n}", 'acc-'.$key.'-checking', amount: 5, date: '2026-12-01', name: 'DAY '.$n)],
+                nextCursor: "cursor-{$key}-{$n}",
+                updateStatus: 'HISTORICAL_UPDATE_COMPLETE',
+            );
+        });
+        $this->plaid->routeAlways('/accounts/get', function (RequestInterface $request) {
+            $key = $this->keyOfRequest($request);
+            $this->logCall('/accounts/get', $key);
+
+            return PlaidResponses::accountsGet($this->dayAccounts($key));
+        });
+        $this->plaid->routeAlways('/transactions/refresh', fn () => PlaidResponses::transactionsRefresh());
+        $this->plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate());
+        $this->plaid->routeAlways('/transactions/recurring/get', fn () => PlaidResponses::recurringGet([], []));
+        $this->plaid->routeAlways('/liabilities/get', function (RequestInterface $request) {
+            $key = $this->keyOfRequest($request);
+            $this->logCall('/liabilities/get', $key);
+
+            return PlaidResponses::liabilitiesGet(credit: [PlaidResponses::creditLiability('acc-'.$key.'-card')]);
+        });
+        $this->plaid->routeAlways(self::HOLDINGS_PATH, function (RequestInterface $request) {
+            $key = $this->keyOfRequest($request);
+            $this->logCall(self::HOLDINGS_PATH, $key);
+
+            return $this->brokerageHoldingsFor($key);
+        });
+        $this->plaid->routeAlways(self::INVESTMENT_TRANSACTIONS_PATH, function (RequestInterface $request) {
+            $key = $this->keyOfRequest($request);
+            $this->logCall(self::INVESTMENT_TRANSACTIONS_PATH, $key);
+
+            return PlaidResponses::investmentTransactions([], 0, [PlaidResponses::account('acc-'.$key.'-brokerage', name: 'Fixture brokerage', mask: $this->maskFor($key.'-brokerage'), type: 'investment', subtype: 'brokerage', current: 1000.0, available: null)], [PlaidResponses::investmentSecurity('sec-'.$key)]);
+        });
+        // Statements: the link "a" holds a statement 40 days old (stale), every other link one issued two days before the day began.
+        $this->plaid->routeAlways(self::STATEMENTS_LIST_PATH, function (RequestInterface $request) {
+            $key = $this->keyOfRequest($request);
+            $this->logCall(self::STATEMENTS_LIST_PATH, $key);
+            $posted = Carbon::parse(self::T0)->subDays(in_array($key, ['a', 'c'], true) ? 40 : 2);
+
+            return PlaidResponses::statementsList([
+                PlaidResponses::statementAccount('acc-'.$key.'-checking', [
+                    PlaidResponses::statement('stmt-'.$key.'-1', (int) $posted->format('n'), (int) $posted->format('Y'), $posted->toDateString()),
+                ], ['account_mask' => $this->maskFor($key.'-checking')]),
+            ]);
+        });
+        $this->plaid->routeAlways(self::STATEMENTS_REFRESH_PATH, function (RequestInterface $request) {
+            $this->logCall(self::STATEMENTS_REFRESH_PATH, $this->keyOfRequest($request));
+
+            return new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], json_encode(['request_id' => 'req-statements-refresh-1']));
+        });
+        $this->answerStatementPdf($this->plaid, fn (string $id) => PlaidResponses::statementPdf(2048, $id));
+    }
+
+    /**
+     * One simulated day for two links of their own (keys $a and $b), each
+     * consented to investments and liabilities. With $withStatements both are
+     * also consented to statements, the command runs every minute, and the
+     * first link's owner completes the statements consent step again at
+     * minutes 120, 180 and 300 (the record having just stopped naming it). The
+     * sweep, health, logo, recurring, liabilities and investments commands run
+     * on their own schedules, Refresh every ten minutes, a bank fetch at the
+     * first minute, and GET /items and GET /statements every minute.
+     *
+     * @return array{0: string, 1: string} the two link ids
+     */
+    private function simulateStatementsDay(string $a, string $b, bool $withStatements): array
+    {
+        $this->workDueJobs();
+        $ids = [$this->dayLink($a), $this->dayLink($b)];
+        $plain = 'investments,liabilities,transactions';
+        $all = 'investments,liabilities,statements,transactions';
+        $this->dayProducts = $withStatements ? ['investments', 'liabilities', 'statements', 'transactions'] : ['investments', 'liabilities', 'transactions'];
+        $this->recordStatementConsent($ids, $withStatements ? $all : $plain);
+        $start = Carbon::now();
+        $this->calls = [];
+
+        for ($minute = 1; $minute <= self::DAY_MINUTES; $minute++) {
+            $this->travelTo($start->copy()->addMinutes($minute));
+
+            if ($minute === 1) {
+                $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$ids[0].'/bank-fetch'))->assertStatus(202);
+            }
+            if ($withStatements && in_array($minute, self::COMPLETION_MINUTES, true)) {
+                $this->recordStatementConsent([$ids[0]], $plain);
+                $response = $this->completeConsent($this->user, $ids[0], 'statements');
+                $response->assertOk();
+                $this->assertSame('granted', $response->json('consent.outcome'), "the consent completion at minute {$minute} was granted");
+            }
+            $this->assertSame(0, Artisan::call('plaid:sync-items'));
+            if ($minute % 5 === 0) {
+                $this->assertSame(0, $this->runHealthCheck());
+                $this->assertSame(0, $this->runRecurringCheck());
+                $this->assertSame(0, $this->runLiabilityCheck());
+                $this->assertSame(0, $this->runInvestmentCheck());
+            }
+            if ($withStatements) {
+                $this->runStatementCheck();
+            }
+            $this->assertSame(0, Artisan::call('plaid:tend-logos'));
+            $this->workDueJobs();
+
+            if ($minute % 10 === 0) {
+                foreach ($ids as $id) {
+                    $this->actingAs($this->user, 'api')->postJson($this->api('/items/'.$id.'/refresh'))->assertStatus(202, "refresh at minute {$minute}");
+                }
+            }
+            $this->actingAs($this->user, 'api')->getJson($this->api('/items'))->assertOk();
+            $this->actingAs($this->user, 'api')->getJson($this->api('/statements'))->assertOk();
+        }
+        $this->assertNoFailedJobs();
+
+        return $ids;
+    }
+
+    #[Test]
+    public function over_a_simulated_day_a_link_costs_at_most_four_lists_and_one_refresh_none_within_an_hour_and_nothing_else_costs_more(): void
+    {
+        $this->scriptDay();
+
+        // The baseline day: two links, the same day, without statements.
+        $this->simulateStatementsDay('c', 'd', withStatements: false);
+        $baseline = [];
+        foreach (['/transactions/sync', '/accounts/get', '/liabilities/get', self::HOLDINGS_PATH, self::INVESTMENT_TRANSACTIONS_PATH] as $path) {
+            $baseline[$path] = [count($this->times($path, 'c')), count($this->times($path, 'd'))];
+        }
+        $this->assertGreaterThanOrEqual(20, $baseline['/transactions/sync'][0], 'premise: the baseline day downloaded hourly or more');
+        $this->assertGreaterThanOrEqual(1, $baseline['/liabilities/get'][0], 'premise: the baseline day asked for liabilities');
+        $this->assertGreaterThanOrEqual(1, $baseline[self::HOLDINGS_PATH][0], 'premise: the baseline day asked for holdings');
+        $this->assertSame([], $this->times(self::STATEMENTS_LIST_PATH, 'c'), 'premise: no statements request on the baseline day');
+
+        // The day under test: two other links, statements consented and the command running.
+        $this->calls = [];
+        $this->simulateStatementsDay('a', 'b', withStatements: true);
+
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        $listsA = $this->times(self::STATEMENTS_LIST_PATH, 'a');
+        $listsB = $this->times(self::STATEMENTS_LIST_PATH, 'b');
+        $this->assertLessThanOrEqual(4, count($listsA), 'at most four list claims a day');
+        for ($i = 1; $i < count($listsA); $i++) {
+            $this->assertGreaterThan(3600, $listsA[$i]->getTimestamp() - $listsA[$i - 1]->getTimestamp(), 'lists '.$i.' and '.($i + 1).' are more than 3600 s apart');
+        }
+        $first = $listsA[0];
+        $this->assertSame([0, 119, 180, 299], array_map(fn (Carbon $at) => (int) $first->diffInMinutes($at), $listsA), 'the first link: the first check, then the check each completion owes (a completion within the hour of the last request waits for the interval)');
+        $this->assertCount(1, $listsB, 'the second link: only the routine rule is due, so exactly one check, on its first');
+
+        $refreshA = $this->times(self::STATEMENTS_REFRESH_PATH, 'a');
+        $this->assertCount(1, $refreshA, 'the stale first link asked for one refresh in the day');
+        $this->assertSame($listsA[1]->getTimestamp(), $refreshA[0]->getTimestamp(), 'on its second check, never on the first, after that check\'s list');
+        $this->assertSame([], $this->times(self::STATEMENTS_REFRESH_PATH, 'b'), 'a link with no stale or empty account asks for none');
+        $this->assertSame(0, count($this->times(self::STATEMENTS_REFRESH_PATH, 'c')) + count($this->times(self::STATEMENTS_REFRESH_PATH, 'd')), 'and the baseline day none');
+
+        // Every document was downloaded once, each by the hourly queue or the command; the refresh is the only billed statements call.
+        $this->assertEqualsCanonicalizing(['stmt-a-1', 'stmt-b-1'], DB::table('plaid_statements')->pluck('plaid_statement_id')->all(), 'premise: one statement each');
+        $this->assertSame(2, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'each stored');
+        $downloads = array_values(array_filter($this->plaid->paths(), fn (string $p) => $p === self::STATEMENTS_DOWNLOAD_PATH));
+        $this->assertCount(2, $downloads, 'and each downloaded once');
+
+        // Downloads, account reads, liability and investment requests are exactly what they are without statements.
+        foreach ($baseline as $path => $counts) {
+            $this->assertSame($counts, [count($this->times($path, 'a')), count($this->times($path, 'b'))], "{$path} counts equal the baseline day");
+        }
+        $this->assertSame(0, DB::table('jobs')->where('payload', 'like', '%Statement%')->where('payload', 'not like', '%DownloadStatementJob%')->count(), 'the command queued nothing but downloads');
     }
 }
