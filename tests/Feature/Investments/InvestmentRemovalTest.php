@@ -68,7 +68,7 @@ class InvestmentRemovalTest extends TestCase
         $this->sentinelCredentials($this->owner);
         $this->sentinelCredentials($this->other);
         $this->plaid = $this->scriptPlaidRoutes();
-        $this->plaid->route('/item/remove', PlaidResponses::itemRemove());
+        $this->plaid->routeAlways('/item/remove', fn () => PlaidResponses::itemRemove());
         $this->links['a'] = $this->linkInvestmentsLink($this->owner, $this->plaid, 'a');
         $this->links['b'] = $this->linkInvestmentsLink($this->owner, $this->plaid, 'b');
         $this->links['c'] = $this->linkInvestmentsLink($this->other, $this->plaid, 'c');

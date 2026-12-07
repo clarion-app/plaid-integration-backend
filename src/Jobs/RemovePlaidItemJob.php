@@ -5,6 +5,9 @@ namespace ClarionApp\PlaidIntegration\Jobs;
 use ClarionApp\PlaidIntegration\Models\PlaidAccount;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentAccount;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentReceipt;
+use ClarionApp\PlaidIntegration\Models\PlaidInvestmentTransaction;
 use ClarionApp\PlaidIntegration\Models\PlaidLiability;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
@@ -13,8 +16,10 @@ use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use ClarionApp\PlaidIntegration\Plaid\ErrorCatalog;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
+use ClarionApp\PlaidIntegration\Sync\InvestmentOwnerLock;
 use ClarionApp\PlaidIntegration\Sync\ItemStatusBroadcast;
 use ClarionApp\PlaidIntegration\Sync\LinkAvailability;
+use ClarionApp\PlaidIntegration\Sync\SecurityCleanup;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -191,6 +196,12 @@ class RemovePlaidItemJob implements ShouldQueue, ShouldBeUnique
                 return false;
             }
 
+            if ($state->removal_keep_data === false) {
+                // Serialises this removal with every investment check of the
+                // owner; taken before the first plain read of the transaction.
+                (new InvestmentOwnerLock())->acquire((string) $item->user_id, Carbon::now());
+            }
+
             foreach (PlaidItemSecret::withTrashed()->where('plaid_item_id', $item->id)->get() as $secret) {
                 $secret->forceDelete();
             }
@@ -218,6 +229,16 @@ class RemovePlaidItemJob implements ShouldQueue, ShouldBeUnique
                 foreach (PlaidLiability::where('plaid_item_id', $item->id)->get() as $liability) {
                     $liability->delete();
                 }
+                foreach (PlaidInvestmentTransaction::where('plaid_item_id', $item->id)->get() as $row) {
+                    $row->delete();
+                }
+                foreach (PlaidInvestmentAccount::where('plaid_item_id', $item->id)->get() as $row) {
+                    $row->delete();
+                }
+                foreach (PlaidInvestmentReceipt::where('plaid_item_id', $item->id)->get() as $row) {
+                    $row->delete();
+                }
+                (new SecurityCleanup())->forOwner((string) $item->user_id);
                 $item->delete();
             }
 
