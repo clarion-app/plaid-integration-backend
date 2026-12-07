@@ -1866,4 +1866,72 @@ class PlaidClientTest extends TestCase
         $this->assertSame(['/statements/download'], $transport->paths(), 'the bound client carried the request');
         $this->assertSame(2048, $sink->result()['plaintextBytes'] ?? null);
     }
+
+    /** @return array<string, array{0: mixed}> */
+    public static function unreadableMessages(): array
+    {
+        return [
+            'null'    => [null],
+            'integer' => [123],
+            'array'   => [['country_codes']],
+        ];
+    }
+
+    #[DataProvider('unreadableMessages')]
+    #[Test]
+    public function an_error_message_that_is_not_a_string_names_no_field(mixed $message): void
+    {
+        $transport = $this->scriptPlaid([]);
+        $transport->push(['status' => 400, 'body' => ['error_type' => 'INVALID_REQUEST', 'error_code' => 'INVALID_FIELD', 'error_message' => $message, 'request_id' => 'req-x']]);
+        $client = $this->clientFor($this->sentinelCredentials($this->makeUser()));
+
+        try {
+            $client->getItem(self::SENTINEL_ACCESS_TOKEN);
+            $this->fail('expected a PlaidError');
+        } catch (PlaidError $e) {
+            $this->assertSame('INVALID_FIELD', $e->errorCode);
+            $this->assertSame([], $e->namedFields);
+        }
+    }
+
+    #[Test]
+    public function the_fields_are_matched_in_any_case_and_listed_in_a_fixed_order(): void
+    {
+        $transport = $this->scriptPlaid([]);
+        $transport->push(['status' => 400, 'body' => ['error_type' => 'INVALID_REQUEST', 'error_code' => 'INVALID_FIELD', 'error_message' => 'the LANGUAGE and then Country_Codes are wrong', 'request_id' => 'req-x']]);
+        $client = $this->clientFor($this->sentinelCredentials($this->makeUser()));
+
+        try {
+            $client->getItem(self::SENTINEL_ACCESS_TOKEN);
+            $this->fail('expected a PlaidError');
+        } catch (PlaidError $e) {
+            $this->assertSame(['country_codes', 'language'], $e->namedFields);
+        }
+    }
+
+    #[Test]
+    public function an_error_built_directly_names_no_field(): void
+    {
+        $e = new PlaidError(400, 'INVALID_REQUEST', 'INVALID_FIELD', 'req-x', 'a display message');
+
+        $this->assertSame([], $e->namedFields);
+    }
+
+    #[Test]
+    public function a_statement_download_error_of_another_type_names_no_field(): void
+    {
+        $transport = $this->scriptPlaid([]);
+        $transport->push(new \GuzzleHttp\Psr7\Response(400, ['Content-Type' => 'application/json'], json_encode([
+            'error_type' => 'ITEM_ERROR', 'error_code' => 'ITEM_LOGIN_REQUIRED', 'error_message' => 'country_codes and language', 'request_id' => 'req-x',
+        ])));
+        $sink = $this->newSink();
+
+        try {
+            $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+            $this->fail('expected a PlaidError');
+        } catch (PlaidError $e) {
+            $this->assertSame('ITEM_LOGIN_REQUIRED', $e->errorCode);
+            $this->assertSame([], $e->namedFields);
+        }
+    }
 }

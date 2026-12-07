@@ -31,6 +31,12 @@ final class ErrorCatalog
 
     public const CONSENT_EXPIRED_MESSAGE = 'Your permission to share this institution\'s data has expired. Use Repair to renew it.';
 
+    public const COUNTRY_UNSUPPORTED_MESSAGE = '';
+
+    public const COUNTRY_NOT_ENABLED_MESSAGE = '';
+
+    public const COUNTRY_OR_PRODUCT_MESSAGE = '';
+
     public const TRANSACTIONS_UNAVAILABLE_MESSAGE = 'This institution does not provide transaction history through Plaid.';
 
     /** Item errors that need the user (R5): code => plain sentence. */
@@ -74,6 +80,23 @@ final class ErrorCatalog
     public static function outageMessage(string $institutionName, ?string $message): string
     {
         return 'Plaid reports that '.$institutionName.' is having problems right now. '.($message ?? '');
+    }
+
+    /** @param list<string> $tokenCountries */
+    public static function isCountryRefusal(PlaidError $error, array $tokenCountries): bool
+    {
+        return false;
+    }
+
+    public static function isLanguageRefusal(PlaidError $error): bool
+    {
+        return false;
+    }
+
+    /** @param list<string> $tokenCountries */
+    public static function isUnnamedCountryOrProductRefusal(PlaidError $error, array $tokenCountries): bool
+    {
+        return false;
     }
 
     /** @return string one of the OUTCOME_* constants */

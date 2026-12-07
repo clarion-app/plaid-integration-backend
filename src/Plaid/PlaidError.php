@@ -41,6 +41,7 @@ class PlaidError extends RuntimeException
         public readonly string $errorCode = self::CODE_UNKNOWN,
         public readonly ?string $requestId = null,
         public readonly ?string $displayMessage = null,
+        public readonly array $namedFields = [],
     ) {
         parent::__construct('Plaid request failed: '.$errorCode.($httpStatus !== null ? ' (HTTP '.$httpStatus.')' : ''));
 

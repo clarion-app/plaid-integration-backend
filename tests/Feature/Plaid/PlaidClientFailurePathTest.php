@@ -163,4 +163,86 @@ class PlaidClientFailurePathTest extends TestCase
         $this->assertStringContainsString(self::SENTINEL_SECRET, $sent['error_message']);
         $this->assertStringContainsString(self::SENTINEL_ACCESS_TOKEN, $sent['error_message']);
     }
+
+    /** The refusal text a stand-in sends: names the fields, echoes both secrets, carries a marker word. */
+    private function fieldMessage(string $names, string $before = ''): string
+    {
+        return $before.'zebra-marker '.$names.' rejected for '.self::SENTINEL_SECRET.' '.self::SENTINEL_ACCESS_TOKEN.' '.self::SENTINEL_CLIENT_ID;
+    }
+
+    /** Ask the real client for a link token against a stand-in answering $behaviour; return what it threw. */
+    private function refusedLinkToken(array $behaviour, bool $refusedPort = false): PlaidError
+    {
+        $credential = $this->sentinelCredentials($this->makeUser());
+        if ($refusedPort) {
+            PlaidStandInServer::bindRefused($this->app);
+        } else {
+            $server = $this->startPlaidStandIn();
+            $server->script($behaviour);
+            $server->bind($this->app);
+        }
+
+        try {
+            $this->app->make(PlaidClientFactory::class)
+                ->forCredential($credential)
+                ->createLinkToken('client-user-1', self::SENTINEL_ACCESS_TOKEN);
+        } catch (PlaidError $e) {
+            return $e;
+        }
+
+        $this->fail('expected a PlaidError');
+    }
+
+    /** @return array<string, array{0: array, 1: list<string>}> */
+    public static function namedFieldCases(): array
+    {
+        $long = 'zebra-marker country_codes';
+
+        return [
+            'INVALID_FIELD country_codes'    => [['mode' => 'plaid_error', 'error_type' => 'INVALID_REQUEST', 'error_code' => 'INVALID_FIELD', 'error_message' => $long], ['country_codes']],
+            'INVALID_PRODUCT country codes'  => [['mode' => 'plaid_error', 'error_type' => 'INVALID_INPUT', 'error_code' => 'INVALID_PRODUCT', 'error_message' => 'zebra-marker the country codes are wrong'], ['country_codes']],
+            'bare word country'              => [['mode' => 'plaid_error', 'error_type' => 'INVALID_REQUEST', 'error_code' => 'INVALID_FIELD', 'error_message' => 'zebra-marker not available in this country'], []],
+            'language'                       => [['mode' => 'plaid_error', 'error_type' => 'INVALID_REQUEST', 'error_code' => 'INVALID_FIELD', 'error_message' => 'zebra-marker language is not supported'], ['language']],
+            'padded past 1024 bytes'         => [['mode' => 'plaid_error_padded', 'padding_bytes' => 2048, 'error_type' => 'INVALID_REQUEST', 'error_code' => 'INVALID_FIELD', 'error_message' => str_repeat('x', 1100).' country_codes'], []],
+            'ITEM_ERROR names the field'     => [['mode' => 'plaid_error', 'error_type' => 'ITEM_ERROR', 'error_code' => 'INVALID_FIELD', 'error_message' => $long], []],
+            'html 502'                       => [['mode' => 'html_502'], []],
+            'rate limited'                   => [['mode' => 'rate_limited', 'error_message' => $long], []],
+            '5xx JSON body'                  => [['mode' => 'plaid_error', 'status' => 500, 'error_type' => 'API_ERROR', 'error_code' => 'INTERNAL_SERVER_ERROR', 'error_message' => $long], []],
+        ];
+    }
+
+    #[DataProvider('namedFieldCases')]
+    #[Test]
+    public function a_refused_link_token_names_only_the_fields_the_message_names(array $behaviour, array $expected): void
+    {
+        $e = $this->refusedLinkToken($behaviour);
+
+        $this->assertSame($expected, $e->namedFields);
+    }
+
+    #[Test]
+    public function a_refused_port_names_no_field(): void
+    {
+        $e = $this->refusedLinkToken([], refusedPort: true);
+
+        $this->assertSame(PlaidError::CODE_NETWORK, $e->errorCode);
+        $this->assertSame([], $e->namedFields);
+    }
+
+    #[Test]
+    public function a_named_field_brings_nothing_else_of_the_message_into_the_error(): void
+    {
+        $e = $this->refusedLinkToken([
+            'mode' => 'plaid_error', 'error_type' => 'INVALID_REQUEST', 'error_code' => 'INVALID_FIELD',
+            'error_message' => $this->fieldMessage('country_codes language'),
+        ]);
+
+        $this->assertSame(['country_codes', 'language'], $e->namedFields);
+        $this->assertSame('req-standin-invalid_field', $e->requestId);
+
+        $text = var_export(get_object_vars($e), true).' '.$e->getMessage().' '.(string) $e.' '.json_encode($e);
+        foreach ([self::SENTINEL_SECRET, self::SENTINEL_CLIENT_ID, self::SENTINEL_ACCESS_TOKEN, 'zebra-marker', 'rejected for'] as $leak) {
+            $this->assertStringNotContainsString($leak, $text, "'{$leak}' must not reach the error");
+        }
+    }
 }
