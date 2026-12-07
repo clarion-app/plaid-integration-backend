@@ -677,4 +677,155 @@ class AssistantReadScopeTest extends TestCase
         $this->assertSame($checkBefore, DB::table('plaid_investment_checks')->count(), 'no check row was made');
         $this->assertSame(0, DB::table('plaid_investment_checks')->where('plaid_item_id', $ownerItem)->count());
     }
+
+    // ---- statements (spec 146 G33, FR-033, SC-012) ------------------------------
+
+    /** The words of a statement that no answer the assistant is given may carry. */
+    private const STATEMENT_WORDS = ['stmt-own', 'stmt-oth', '2026-03', '2026-04', '.pdf', 'file_name', 'document_state', 'document_bytes', 'posted_on', 'period_year', '/document'];
+
+    /**
+     * An owner and another user, each with a link that has a checking account,
+     * consented to statements, listed by the real `plaid:check-statements`
+     * with two statements each; the owner's newest document is downloaded by a
+     * real worker and the other waits. The owner also has one bank transaction.
+     * The offered operations are indexed.
+     *
+     * @return array{owner: \ClarionApp\Backend\Models\User, other: \ClarionApp\Backend\Models\User, ownerItem: string, otherItem: string, plaid: \Tests\Support\ScriptedPlaidTransport}
+     */
+    private function ownerWithStatements(): array
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $owner = $this->makeUser();
+        $other = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $this->sentinelCredentials($other);
+        $plaid = $this->scriptPlaidRoutes();
+        $ownerItem = $this->linkInvestmentsLink($owner, $plaid, 'own', [['checking', 'depository', 'checking']]);
+        $otherItem = $this->linkInvestmentsLink($other, $plaid, 'oth', [['checking', 'depository', 'checking']]);
+        $changed = DB::table('plaid_items')->whereIn('id', [$ownerItem, $otherItem])->update(['consented_products' => 'statements,transactions', 'consented_products_at' => Carbon::now()]);
+        $this->assertSame(2, $changed, 'premise: both links consented');
+        $plaid->routeAlways('/statements/list', function ($request) {
+            $key = $this->linkKeyOfToken((string) (json_decode((string) $request->getBody(), true)['access_token'] ?? ''));
+
+            return PlaidResponses::statementsList([
+                PlaidResponses::statementAccount('acc-'.$key.'-checking', [
+                    PlaidResponses::statement('stmt-'.$key.'-2026-04', 4, 2026, '2026-05-01'),
+                    PlaidResponses::statement('stmt-'.$key.'-2026-03', 3, 2026, '2026-04-01'),
+                ]),
+            ]);
+        });
+        $plaid->routeAlways('/statements/download', function ($request) {
+            $bytes = PlaidResponses::statementPdf(3000, (string) (json_decode((string) $request->getBody(), true)['statement_id'] ?? ''));
+
+            return new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/pdf', 'Content-Length' => (string) strlen($bytes), 'Plaid-Content-Hash' => hash('sha256', $bytes)], $bytes);
+        });
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('plaid:check-statements'));
+        $this->assertSame(4, DB::table('plaid_statements')->count(), 'premise: both users\' statements were listed');
+        $this->assertGreaterThan(0, DB::table('jobs')->count(), 'premise: documents were requested');
+        $this->workQueueOnce();
+        $this->assertGreaterThan(0, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'premise: a document was stored');
+        $this->assertGreaterThan(0, DB::table('plaid_statements')->where('document_state', 'waiting')->count(), 'premise: and one still waits');
+        (new ReindexOperationsJob())->handle();
+
+        return compact('owner', 'other', 'ownerItem', 'otherItem', 'plaid');
+    }
+
+    #[Test]
+    public function links_list_and_links_show_called_as_the_assistant_would_carry_the_statements_status_and_no_statement_period_state_file_name_or_document_address_of_anyone(): void
+    {
+        ['owner' => $owner, 'ownerItem' => $ownerItem, 'otherItem' => $otherItem] = $this->ownerWithStatements();
+        $list = $this->offeredCall('plaidIntegration.links.list');
+        $show = $this->offeredCall('plaidIntegration.links.show');
+
+        $listed = $this->actingAs($owner, 'api')->json($list['method'], $list['path'])->assertOk();
+        $shown = $this->actingAs($owner, 'api')->json($show['method'], str_replace('{id}', $ownerItem, $show['path']))->assertOk();
+
+        $this->assertSame([$ownerItem], array_column($listed->json('data'), 'id'), 'only the owner\'s link');
+        foreach ([$listed->json('data.0'), $shown->json('data')] as $item) {
+            $this->assertArrayHasKey('statements', $item, 'the status block is carried');
+            $this->assertSame(['checked_at', 'consent_offered', 'downloading', 'last_stored_at', 'message', 'next_check_at', 'reason', 'state'], $this->sortedKeys($item['statements']), 'and it holds only the status fields, no list of statements');
+            $this->assertSame('current', $item['statements']['state']);
+            $this->assertSame(['statements', 'transactions'], $item['consented_products'], 'with the record');
+        }
+        $keys = array_merge($this->everyKeyIn($listed->json()), $this->everyKeyIn($shown->json()));
+        $this->assertNotEmpty($keys, 'premise: the answers have keys');
+        foreach (['plaid_statement_id', 'statement_id', 'period', 'period_year', 'period_month', 'document', 'document_state', 'document_bytes', 'file_name', 'posted_on', 'openable', 'accounts_statements'] as $forbidden) {
+            $this->assertNotContains($forbidden, $keys, "no {$forbidden} key in what the assistant is given");
+        }
+        $text = $listed->getContent().$shown->getContent();
+        foreach (array_merge(self::STATEMENT_WORDS, [$otherItem, 'acc-oth', self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'req-']) as $word) {
+            $this->assertStringNotContainsString($word, $text, "the assistant is never given {$word}");
+        }
+        foreach (DB::table('plaid_statements')->pluck('id') as $id) {
+            $this->assertStringNotContainsString((string) $id, $text, 'no statement id of anyone');
+        }
+        $this->actingAs($owner, 'api')->json($show['method'], str_replace('{id}', $otherItem, $show['path']))->assertStatus(404);
+    }
+
+    private function sortedKeys(array $block): array
+    {
+        $keys = array_keys($block);
+        sort($keys);
+
+        return $keys;
+    }
+
+    #[Test]
+    public function the_transactions_and_recurring_streams_the_assistant_lists_carry_nothing_of_a_statement_and_the_total_counts_bank_transactions_only(): void
+    {
+        ['owner' => $owner] = $this->ownerWithStatements();
+        $this->assertSame(1, DB::table('plaid_transactions')->where('user_id', (string) $owner->id)->count(), 'premise: the owner has one bank transaction');
+        $transactions = $this->offeredCall('plaidIntegration.transactions.list');
+        $recurring = $this->offeredCall('plaidIntegration.recurring.list');
+
+        $bank = $this->actingAs($owner, 'api')->json($transactions['method'], $transactions['path'])->assertOk();
+        $streams = $this->actingAs($owner, 'api')->json($recurring['method'], $recurring['path'])->assertOk();
+
+        $this->assertSame(1, $bank->json('meta.total'), 'only the bank transaction is counted');
+        foreach ([$bank, $streams] as $response) {
+            $keys = $this->everyKeyIn($response->json());
+            foreach (['statements', 'document', 'document_state', 'plaid_statement_id', 'file_name'] as $forbidden) {
+                $this->assertNotContains($forbidden, $keys, "no {$forbidden} key");
+            }
+            foreach (self::STATEMENT_WORDS as $word) {
+                $this->assertStringNotContainsString($word, $response->getContent(), "nothing of a statement: {$word}");
+            }
+        }
+        $query = $this->actingAs($owner, 'api')->json($transactions['method'], $transactions['path'].'?'.http_build_query([$transactions['params'][array_search('q', $transactions['params'], true)] => 'stmt']))->assertOk();
+        $this->assertSame([], $query->json('data'), 'a search by a statement\'s name finds nothing');
+    }
+
+    #[Test]
+    public function no_offered_operation_reads_a_statement_starts_the_statements_consent_step_or_asks_plaid_for_statement_data(): void
+    {
+        ['owner' => $owner, 'ownerItem' => $ownerItem, 'plaid' => $plaid] = $this->ownerWithStatements();
+        $checks = DB::table('plaid_statement_checks')->get()->map(fn ($r) => (array) $r)->all();
+        $statements = DB::table('plaid_statements')->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+
+        $offered = DB::table('operation_search_index')->where('operation_id', 'like', 'plaidIntegration.%')->orderBy('operation_id')->get();
+        $this->assertSame(
+            ['plaidIntegration.links.list', 'plaidIntegration.links.refresh', 'plaidIntegration.links.show', 'plaidIntegration.recurring.list', 'plaidIntegration.transactions.list'],
+            $offered->pluck('operation_id')->all(),
+            'exactly the five offered operations, none of them a statements one'
+        );
+        foreach ($offered as $row) {
+            $details = ApiManager::getOperationDetails($row->operation_id);
+            $this->assertStringNotContainsString('statement', strtolower((string) $details['path']), "{$row->operation_id}: names no statements route");
+        }
+
+        $before = $plaid->requestCount();
+        foreach ($offered as $row) {
+            $details = ApiManager::getOperationDetails($row->operation_id);
+            $path = str_replace('{id}', $ownerItem, '/api'.$details['path']);
+            // Even a body naming the consent step changes nothing: no offered route reads it.
+            $this->actingAs($owner, 'api')->json(strtoupper($details['method']), $path, ['mode' => 'consent', 'product' => 'statements']);
+        }
+
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'no consent step was started');
+        $this->assertSame('statements,transactions', DB::table('plaid_items')->where('id', $ownerItem)->value('consented_products'), 'and no record changed');
+        $this->assertSame([], array_values(array_filter(array_slice($plaid->paths(), $before), fn (string $p) => str_contains($p, 'statement') || str_contains($p, 'link/token') || str_contains($p, '/item/get'))), 'nothing asked Plaid for statements, a token or consent');
+        $this->assertSame($checks, DB::table('plaid_statement_checks')->get()->map(fn ($r) => (array) $r)->all(), 'no check row moved');
+        $this->assertSame($statements, DB::table('plaid_statements')->orderBy('id')->get()->map(fn ($r) => (array) $r)->all(), 'and no statement row');
+    }
 }
+

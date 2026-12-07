@@ -856,4 +856,151 @@ class PeerViewTest extends TestCase
         $this->assertNull(DB::table('plaid_investment_accounts')->where('id', $brokerageRow)->value('deleted_at'), 'an update applied after the delete brings the row back');
         $this->assertSame(1, DB::table('plaid_investment_accounts')->where('id', $brokerageRow)->count());
     }
+
+    // ---- statements -------------------------------------------------------------------------------
+
+    /** Statements before the account, the institution and the link they belong to. */
+    private const STATEMENTS_HOSTILE_ORDER = ['plaid_statements', 'plaid_transactions', 'plaid_accounts', 'plaid_institutions', 'plaid_items'];
+
+    /**
+     * Node A for statements: a writing node (keys, a link with a checking
+     * account and the bridge recording from before the link exists). Three
+     * statements are listed and the newest document is downloaded; the other
+     * two still wait. Returns the blocks published and what the owner saw.
+     *
+     * @return array{user: User, itemId: string, published: list<array>, list: array, item: array}
+     */
+    private function statementsNodeA(): array
+    {
+        $this->travelTo(Carbon::parse(self::T0));
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+        $itemId = $this->linkWithInvestmentAccounts($user, $plaid);
+        // Through the model, as a health check records it, so the record is published too.
+        \ClarionApp\PlaidIntegration\Models\PlaidItem::findOrFail($itemId)->forceFill(['consented_products' => 'statements,transactions', 'consented_products_at' => Carbon::now()])->save();
+        $plaid->routeAlways('/statements/list', fn () => PlaidResponses::statementsList([
+            PlaidResponses::statementAccount('acc-checking', [
+                PlaidResponses::statement('stmt-peer-may', 5, 2026, '2026-06-01'),
+                PlaidResponses::statement('stmt-peer-april', 4, 2026, '2026-05-01'),
+                PlaidResponses::statement('stmt-peer-march', 3, 2026, '2026-04-01'),
+            ]),
+        ]));
+        $plaid->routeAlways('/statements/download', function ($request) {
+            $bytes = PlaidResponses::statementPdf(3000, (string) (json_decode((string) $request->getBody(), true)['statement_id'] ?? ''));
+
+            return new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/pdf', 'Content-Length' => (string) strlen($bytes), 'Plaid-Content-Hash' => hash('sha256', $bytes)], $bytes);
+        });
+
+        $this->assertSame(0, Artisan::call('plaid:check-statements'));
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $this->assertSame(['stmt-peer-may'], DB::table('plaid_statements')->where('document_state', 'stored')->pluck('plaid_statement_id')->all(), 'premise: the newest document is stored');
+        $this->assertSame(2, DB::table('plaid_statements')->where('document_state', 'waiting')->count(), 'premise: two wait');
+
+        return [
+            'user'      => $user,
+            'itemId'    => $itemId,
+            'published' => $bridge->published,
+            'list'      => $this->actingAs($user, 'api')->getJson($this->api('/statements'))->assertOk()->json(),
+            'item'      => $this->actingAs($user, 'api')->getJson($this->api('/items/'.$itemId))->assertOk()->json('data'),
+        ];
+    }
+
+    #[Test]
+    public function a_peer_applying_node_as_statement_blocks_in_a_hostile_order_answers_throughout_lists_the_records_as_elsewhere_serves_no_document_and_asks_nobody(): void
+    {
+        $a = $this->statementsNodeA();
+        $user = $a['user'];
+        $this->assertContains('plaid_statements', array_column($a['published'], 'stream'), 'premise: node A published its statements');
+        $this->assertSame(['stored', 'waiting', 'waiting'], array_column(array_column($a['list']['accounts'][0]['statements'], 'document'), 'state'), 'premise: node A shows a stored and two waiting statements');
+        $statementIds = array_column($a['list']['accounts'][0]['statements'], 'id');
+        $this->assertCount(3, $statementIds, 'premise: node A lists three statements');
+        $this->becomeAPeer();
+        $this->assertSame(0, DB::table('plaid_item_sync_states')->count() + DB::table('plaid_item_secrets')->count() + DB::table('plaid_credentials')->count() + DB::table('plaid_statement_checks')->count() + DB::table('plaid_statement_downloads')->count(), 'premise: a peer has only what the bridge brings');
+        $storedId = DeterministicId::statement((string) $user->id, 'stmt-peer-may');
+
+        $blocks = 0;
+        $this->applyPublished($a['published'], self::STATEMENTS_HOSTILE_ORDER, function (string $stream) use ($user, &$blocks) {
+            $blocks++;
+            $list = $this->actingAs($user, 'api')->getJson($this->api('/statements'))->assertOk()->json();
+            $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+            foreach ($list['accounts'] as $account) {
+                foreach ($account['statements'] as $statement) {
+                    $this->assertSame('elsewhere', $statement['document']['state'], "after block {$blocks} ({$stream}): never openable here");
+                    $this->assertFalse($statement['document']['openable']);
+                }
+            }
+        });
+        $this->assertGreaterThan(3, $blocks, 'premise: several blocks were applied');
+
+        $list = $this->actingAs($user, 'api')->getJson($this->api('/statements'))->assertOk()->json();
+        $this->assertCount(1, $list['accounts']);
+        $byId = array_column($list['accounts'][0]['statements'], null, 'id');
+        $this->assertEqualsCanonicalizing($statementIds, array_keys($byId), 'the same three records');
+        $this->assertSame(['elsewhere', 'This statement is kept on the node where this link was made.', false], [
+            $byId[$storedId]['document']['state'], $byId[$storedId]['document']['message'], $byId[$storedId]['document']['openable'],
+        ], 'a stored statement says it is kept where the link was made');
+        foreach (array_diff(array_keys($byId), [$storedId]) as $id) {
+            $this->assertSame(['elsewhere', 'This statement has not been downloaded yet on the node where this link was made.', false], [
+                $byId[$id]['document']['state'], $byId[$id]['document']['message'], $byId[$id]['document']['openable'],
+            ], 'a waiting one says it has not been downloaded yet there');
+        }
+        $this->assertSame(['year' => 2026, 'month' => 5], $byId[$storedId]['period'], 'with the period node A had');
+        $item = $this->actingAs($user, 'api')->getJson($this->api('/items/'.$a['itemId']))->assertOk()->json('data.statements');
+        $this->assertSame('other_node', $item['state'], 'the block says another node holds the link');
+        $this->assertFalse($item['consent_offered'], 'no action is offered on a peer');
+        $this->assertSame('other_node', collect($list['links'])->firstWhere('item_id', $a['itemId'])['status']['state'], 'and so does the list');
+
+        $document = $this->actingAs($user, 'api')->get($this->api('/statements/'.$storedId.'/document'), ['Accept' => 'application/pdf']);
+        $this->assertSame(404, $document->getStatusCode());
+        $this->assertSame(['error' => 'not_on_this_node'], $document->json());
+        $this->assertStringNotContainsString('%PDF', $document->getContent());
+
+        $this->assertSame(0, Artisan::call('plaid:check-statements'));
+        $this->assertSame(0, $this->plaid->requestCount(), 'a node without the keys asks Plaid for nothing');
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        $this->assertSame(0, DB::table('jobs')->count(), 'and queues nothing');
+        $this->assertSame(0, DB::table('plaid_statement_checks')->count() + DB::table('plaid_statement_downloads')->count() + DB::table('plaid_consent_steps')->count() + DB::table('plaid_action_memos')->count() + DB::table('plaid_product_refusals')->count(), 'and writes no per-node row');
+        foreach ([
+            'start'  => $this->actingAs($user, 'api')->postJson($this->api('/link-token'), ['item_id' => $a['itemId'], 'mode' => 'consent', 'product' => 'statements']),
+            'finish' => $this->actingAs($user, 'api')->postJson($this->api('/items/'.$a['itemId'].'/repaired'), ['mode' => 'consent', 'product' => 'statements']),
+        ] as $which => $response) {
+            $this->assertSame(409, $response->getStatusCode(), "{$which}: refused");
+            $this->assertSame('other_node', $response->json('error'), "{$which}: because another node holds the link");
+        }
+        $this->assertSame(0, DB::table('jobs')->count(), 'nothing was queued by the refusals');
+        $this->assertSame(0, $this->plaid->requestCount(), 'and no call was made');
+    }
+
+    #[Test]
+    public function a_peer_that_received_only_the_statement_blocks_answers_the_list_with_null_safe_groups_and_the_document_route_with_not_on_this_node(): void
+    {
+        $a = $this->statementsNodeA();
+        $user = $a['user'];
+        $statementBlocks = array_values(array_filter($a['published'], fn (array $p) => $p['stream'] === 'plaid_statements'));
+        $this->assertNotEmpty($statementBlocks, 'premise: statement blocks were published');
+        $this->becomeAPeer();
+
+        $this->applyPublished($statementBlocks, ['plaid_statements']);
+
+        $list = $this->actingAs($user, 'api')->getJson($this->api('/statements'))->assertOk()->json();
+        $this->assertNotEmpty($list['accounts'], 'the statements are listed although neither the account nor the link has arrived');
+        foreach ($list['accounts'] as $account) {
+            $this->assertNull($account['name'], 'the account\'s name is null, not an error');
+            $this->assertCount(3, $account['statements']);
+            foreach ($account['statements'] as $statement) {
+                $this->assertSame('elsewhere', $statement['document']['state']);
+                $this->assertFalse($statement['document']['openable']);
+            }
+        }
+        $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        $stored = DB::table('plaid_statements')->where('document_state', 'stored')->value('id');
+        $this->assertNotNull($stored, 'premise: the stored record arrived');
+        $response = $this->actingAs($user, 'api')->get($this->api('/statements/'.$stored.'/document'), ['Accept' => 'application/pdf']);
+        $this->assertSame([404, ['error' => 'not_on_this_node']], [$response->getStatusCode(), $response->json()]);
+        $this->assertSame(0, $this->plaid->requestCount());
+    }
 }
+

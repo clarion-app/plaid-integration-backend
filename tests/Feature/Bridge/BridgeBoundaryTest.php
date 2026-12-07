@@ -1091,4 +1091,164 @@ class BridgeBoundaryTest extends TestCase
             $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
         }
     }
+
+    // ---- statements -------------------------------------------------------------------------------
+
+    /** The columns the data model gives plaid_statements, and nothing else. */
+    private const STATEMENT_COLUMNS = [
+        'id', 'user_id', 'plaid_item_id', 'plaid_account_id', 'plaid_statement_id', 'period_year', 'period_month', 'posted_on',
+        'document_state', 'document_bytes', 'stored_at', 'created_at', 'updated_at', 'deleted_at',
+    ];
+
+    /** @var list<string> keys a relation or a per-node table would add to a published statement row */
+    private const STATEMENT_FOREIGN_KEYS = [
+        'item', 'account', 'user', 'download', 'downloads', 'statement_check', 'statementCheck', 'check', 'sync_state', 'syncState',
+        'accounts', 'statements', 'attempt_id', 'file_name', 'file_bytes', 'download_attempt_id', 'download_statement_id', 'download_started_at',
+        'download_queued_at', 'recent_requests', 'outcome', 'message', 'next_attempt_at', 'attempts', 'retry_at', 'storage_full_at',
+    ];
+
+    /**
+     * A user with a link that has one checking account, consented to
+     * statements, the bridge recording from before the link exists, Plaid's
+     * list and documents scripted; nothing listed yet.
+     *
+     * @return array{0: \ClarionApp\Backend\Models\User, 1: \Tests\Support\ScriptedPlaidTransport, 2: string, 3: RecordingMultiChain}
+     */
+    private function statementBridgeLink(): array
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+        $itemId = $this->linkAndSync($user, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], [PlaidResponses::account('acc-1')]);
+        \ClarionApp\PlaidIntegration\Models\PlaidItem::findOrFail($itemId)->forceFill(['consented_products' => 'statements,transactions', 'consented_products_at' => Carbon::now()])->save();
+        $plaid->routeAlways('/statements/list', fn () => PlaidResponses::statementsList([
+            PlaidResponses::statementAccount('acc-1', [
+                PlaidResponses::statement('stmt-bridge-april', 4, 2026, '2026-05-01'),
+                PlaidResponses::statement('stmt-bridge-march', 3, 2026, '2026-04-01'),
+            ]),
+        ]));
+        $plaid->routeAlways('/statements/download', function ($request) {
+            $bytes = PlaidResponses::statementPdf(3000, (string) (json_decode((string) $request->getBody(), true)['statement_id'] ?? ''));
+
+            return new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/pdf', 'Content-Length' => (string) strlen($bytes), 'Plaid-Content-Hash' => hash('sha256', $bytes)], $bytes);
+        });
+
+        return [$user, $plaid, $itemId, $bridge];
+    }
+
+    /** Run the real list check, then a real worker for each queued download job. */
+    private function listAndDownloadStatements(): void
+    {
+        $this->assertSame(0, Artisan::call('plaid:check-statements'));
+        for ($i = 0; $i < 10 && DB::table('jobs')->where('payload', 'like', '%DownloadStatementJob%')->count() > 0; $i++) {
+            $this->workQueueOnce();
+            Artisan::call('plaid:check-statements');
+        }
+        $this->assertNoFailedJobs();
+    }
+
+    #[Test]
+    public function every_published_statement_row_carries_only_the_data_models_columns_as_scalars_with_the_deterministic_id_and_no_relation_or_per_node_key(): void
+    {
+        [$user, , $itemId, $bridge] = $this->statementBridgeLink();
+        $bridge->reset();
+
+        $this->listAndDownloadStatements();
+
+        $payloads = $bridge->payloadsFor('plaid_statements');
+        $this->assertNotSame([], $payloads, 'premise: statements were published');
+        foreach ($payloads as $entry) {
+            $this->assertSame('plaid_statements', $entry['tableName']);
+            $data = $entry['tableData'];
+            $this->assertSame([], array_values(array_diff(array_keys($data), self::STATEMENT_COLUMNS)), 'no column the data model does not give');
+            foreach ($data as $key => $value) {
+                $this->assertTrue($value === null || is_scalar($value), "plaid_statements.{$key} is a scalar or null, never an array or object");
+            }
+            $this->assertSame([], array_values(array_intersect($this->allKeys($data), self::STATEMENT_FOREIGN_KEYS)), 'no relation or per-node key rides along');
+            $this->assertSame(DeterministicId::statement((string) $user->id, (string) $data['plaid_statement_id']), $data['id'], 'the id is the deterministic one, never a random uuid');
+            $this->assertSame($itemId, $data['plaid_item_id']);
+            $this->assertSame((string) $user->id, $data['user_id']);
+        }
+        $last = [];
+        foreach ($payloads as $entry) {
+            $last[$entry['tableData']['id']] = $entry['tableData'];
+        }
+        $this->assertCount(2, $last, 'the two statements');
+        foreach ($last as $data) {
+            $this->assertSame('stored', $data['document_state'], 'the last publish of each is its stored state');
+            $this->assertSame(3000, (int) $data['document_bytes']);
+            $this->assertNotNull($data['stored_at']);
+        }
+    }
+
+    #[Test]
+    public function a_document_record_publishes_one_update_per_statement_carrying_the_stored_state_and_a_later_identical_check_publishes_nothing(): void
+    {
+        [, $plaid, , $bridge] = $this->statementBridgeLink();
+        $this->assertSame(0, Artisan::call('plaid:check-statements'));
+        $this->assertCount(2, $bridge->payloadsFor('plaid_statements'), 'premise: the list published each statement once');
+        $this->assertSame(['waiting', 'waiting'], array_column(array_column($bridge->payloadsFor('plaid_statements'), 'tableData'), 'document_state'));
+        $bridge->reset();
+
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+
+        $first = $bridge->payloadsFor('plaid_statements');
+        $this->assertCount(1, $first, 'one document recorded, one update');
+        $this->assertSame('stored', $first[0]['tableData']['document_state']);
+        $this->assertSame('stmt-bridge-april', $first[0]['tableData']['plaid_statement_id'], 'the newest period came first');
+        $bridge->reset();
+        $this->listAndDownloadStatements();
+        $this->assertCount(1, $bridge->payloadsFor('plaid_statements'), 'the other document, one more update');
+        $this->assertSame('stmt-bridge-march', $bridge->payloadsFor('plaid_statements')[0]['tableData']['plaid_statement_id']);
+        $bridge->reset();
+
+        $this->travel(25)->hours();
+        $this->listAndDownloadStatements();
+
+        $this->assertCount(2, array_filter($plaid->requests(), fn (array $r) => $r['path'] === '/statements/list'), 'premise: Plaid was asked again');
+        $this->assertSame([], $bridge->payloadsFor('plaid_statements'), 'an identical answer publishes nothing');
+    }
+
+    #[Test]
+    public function the_check_row_the_download_row_the_store_lock_the_memo_and_every_secret_and_file_name_stay_off_the_bridge_after_a_check_a_download_and_a_failed_list(): void
+    {
+        [$user, $plaid, , $bridge] = $this->statementBridgeLink();
+        $echo = 'ECHO-'.self::SENTINEL_SECRET.'-'.self::SENTINEL_ACCESS_TOKEN;
+        $this->listAndDownloadStatements();
+        $this->assertSame(2, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'premise: both documents are stored');
+        $files = DB::table('plaid_statement_downloads')->pluck('file_name')->all();
+        $this->assertCount(2, $files, 'premise: the download rows name their files');
+
+        // A failed answer leaves a memo carrying echoed words.
+        $plaid->routeAlways('/statements/list', fn () => PlaidResponses::error('INVALID_REQUEST', 'PRODUCTS_NOT_SUPPORTED', $echo, 400, $echo));
+        $this->travel(25)->hours();
+        $this->assertSame(0, Artisan::call('plaid:check-statements'));
+        $this->assertGreaterThan(0, DB::table('plaid_action_memos')->where('action', 'statements')->count(), 'premise: the failure left a memo');
+        $this->assertGreaterThan(0, DB::table('plaid_statement_checks')->count(), 'premise: the check row exists');
+        $this->assertGreaterThan(0, DB::table('plaid_statement_store_locks')->count(), 'premise: the store lock row exists');
+
+        $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        $this->actingAs($user, 'api')->getJson($this->api('/statements'))->assertOk();
+
+        $this->assertNotSame([], $bridge->published, 'premise: something was published');
+        foreach (['plaid_statement_checks', 'plaid_statement_downloads', 'plaid_statement_store_locks', 'plaid_action_memos', 'plaid_consent_steps', 'plaid_product_refusals', 'plaid_item_sync_states', 'plaid_credentials', 'plaid_item_secrets'] as $table) {
+            $this->assertNotContains($table, $bridge->streams(), "{$table} is never published");
+        }
+        $this->assertSame([], array_values(array_diff(array_unique($bridge->streams()), ['plaid_items', 'plaid_accounts', 'plaid_transactions', 'plaid_institutions', 'plaid_statements'])), 'only the bridged streams');
+        foreach ($bridge->published as $published) {
+            $keys = $this->allKeys($published['entry'] ?? []);
+            foreach (['attempt_id', 'recent_requests', 'download_attempt_id', 'download_queued_at', 'file_name', 'file_bytes', 'refresh_outcome', 'refresh_unavailable_until', 'storage_full_at', 'next_attempt_at', 'retry_at'] as $perNode) {
+                $this->assertNotContains($perNode, $keys, "no published row carries the per-node column {$perNode}");
+            }
+        }
+        $text = $bridge->allPayloadText();
+        $forbidden = array_merge([self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'access_token', 'ECHO-', $echo, 'SENTINEL-FULL-NUMBER', '.cps', '%PDF'], $files);
+        foreach ($forbidden as $word) {
+            $this->assertStringNotContainsString($word, $text, "no bridge payload carries {$word}");
+        }
+    }
 }
+

@@ -3,6 +3,7 @@
 namespace Tests\Feature\Statements;
 
 use ClarionApp\Backend\Models\User;
+use ClarionApp\PlaidIntegration\Events\PlaidStatementsChanged;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -233,5 +234,125 @@ class StatementPrivacyTest extends TestCase
         $this->assertStringContainsString('application/json', (string) $response->headers->get('Content-Type'));
         $this->assertStringNotContainsString('%PDF', $response->getContent());
         $this->assertStringNotContainsString('stmt-owner', $response->getContent());
+    }
+
+    // ---- a user without links, the item answers, the consent step and the broadcasts ---------------
+
+    #[Test]
+    public function a_user_without_links_and_another_user_get_one_404_body_from_every_filter_and_the_document_route_and_an_empty_list_otherwise(): void
+    {
+        $this->storeBothUsersDocuments();
+        $nobody = $this->makeUser();
+        $ownersAccount = DeterministicId::account((string) $this->owner->id, 'acc-owner-checking');
+        $ownersStatement = $this->idOf($this->owner, 'owner', 'march');
+        $this->openStatement($this->owner, $ownersStatement)->assertOk();
+
+        $this->assertSame(['links' => [], 'accounts' => []], $this->listStatements($nobody, allowEmpty: true), 'premise: the list is empty, not an error');
+        $requests = [
+            'item filter'    => fn (User $u, string $id) => $this->actingAs($u, 'api')->getJson($this->api('/statements').'?item_id='.$id),
+            'account filter' => fn (User $u, string $id) => $this->actingAs($u, 'api')->getJson($this->api('/statements').'?account_id='.$id),
+            'document'       => fn (User $u, string $id) => $this->openStatement($u, $id),
+            'download'       => fn (User $u, string $id) => $this->openStatement($u, $id, true),
+        ];
+        $foreignIds = ['item filter' => $this->ownerItem, 'account filter' => $ownersAccount, 'document' => $ownersStatement, 'download' => $ownersStatement];
+        foreach ($requests as $label => $ask) {
+            $unknown = $ask($nobody, (string) Str::uuid());
+            $this->assertSame(404, $unknown->getStatusCode(), "{$label}: a user with no links gets a 404 for an unknown id");
+            foreach (['a user with no links' => $nobody, 'another user' => $this->other] as $who => $user) {
+                $foreign = $ask($user, $foreignIds[$label]);
+                $this->assertSame(404, $foreign->getStatusCode(), "{$label}, {$who}: 404, never 403");
+                $this->assertSame($unknown->getContent(), $foreign->getContent(), "{$label}, {$who}: the body of an unknown id");
+                $this->assertStringNotContainsString('%PDF', $foreign->getContent());
+                foreach (['owner', 'stmt-', (string) $this->owner->id, $this->ownerItem] as $word) {
+                    $this->assertStringNotContainsString($word, $foreign->getContent(), "{$label}, {$who}: nothing of the owner's ({$word})");
+                }
+            }
+        }
+    }
+
+    #[Test]
+    public function another_users_link_is_a_404_from_the_item_route_with_no_statement_in_it_and_the_owners_own_answer_carries_the_block(): void
+    {
+        $own = $this->actingAs($this->owner, 'api')->getJson($this->api('/items/'.$this->ownerItem))->assertOk();
+        $this->assertSame('current', $own->json('data.statements.state'), 'premise: the owner\'s own answer carries the statements block');
+
+        $foreign = $this->actingAs($this->other, 'api')->getJson($this->api('/items/'.$this->ownerItem));
+        $unknown = $this->actingAs($this->other, 'api')->getJson($this->api('/items/'.Str::uuid()));
+
+        $this->assertSame(404, $foreign->getStatusCode());
+        $this->assertSame($unknown->getContent(), $foreign->getContent(), 'the body of an unknown id');
+        foreach (['statements', 'stmt-owner', 'acc-owner', 'Fixture'] as $word) {
+            $this->assertStringNotContainsString($word, $foreign->getContent(), "nothing of the owner's: {$word}");
+        }
+    }
+
+    #[Test]
+    public function the_consent_step_of_another_users_link_is_a_404_in_both_modes_and_writes_and_asks_nothing(): void
+    {
+        $record = fn () => DB::table('plaid_items')->where('id', $this->ownerItem)->get(['consented_products', 'consented_products_at', 'updated_at'])->map(fn ($r) => (array) $r)->all();
+        $before = $record();
+        $asked = $this->plaid->requestCount();
+        $jobs = DB::table('jobs')->count();
+
+        foreach ([$this->ownerItem, (string) Str::uuid()] as $position => $itemId) {
+            $start = $this->actingAs($this->other, 'api')->postJson($this->api('/link-token'), ['item_id' => $itemId, 'mode' => 'consent', 'product' => 'statements']);
+            $finish = $this->actingAs($this->other, 'api')->postJson($this->api('/items/'.$itemId.'/repaired'), ['mode' => 'consent', 'product' => 'statements']);
+            $this->assertSame(404, $start->getStatusCode(), 'start: 404');
+            $this->assertSame(404, $finish->getStatusCode(), 'finish: 404');
+            $this->assertSame(['error' => 'not_found'], $start->json(), 'start: the documented body');
+            foreach (['owner', 'stmt-', 'statements'] as $word) {
+                $this->assertStringNotContainsString($word, $finish->getContent(), "finish: nothing of the owner's ({$word})");
+            }
+            $bodies[$position] = [$start->getContent(), $finish->getContent()];
+        }
+        $this->assertSame($bodies[0], $bodies[1], 'another user\'s link and an unknown id answer alike, in both modes');
+
+        $this->assertSame($asked, $this->plaid->requestCount(), 'Plaid was not asked');
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'no step row was written');
+        $this->assertSame($jobs, DB::table('jobs')->count(), 'nothing was queued');
+        $this->assertSame($before, $record(), 'the owner\'s link is as it was');
+        $this->assertCount(1, $before, 'premise: the record was read');
+    }
+
+    #[Test]
+    public function every_announcement_goes_only_to_the_channel_of_the_user_whose_link_it_is(): void
+    {
+        $this->travel(25)->hours();
+        $this->plaid->routeAlways(self::STATEMENTS_LIST_PATH, function ($request) {
+            $key = $this->statementLinkKeyOfToken((string) (json_decode((string) $request->getBody(), true)['access_token'] ?? ''));
+
+            return PlaidResponses::statementsList([
+                PlaidResponses::statementAccount('acc-'.$key.'-checking', [
+                    PlaidResponses::statement('stmt-'.$key.'-march', 3, 2026, '2026-04-01'),
+                    PlaidResponses::statement('stmt-'.$key.'-april', 4, 2026, '2026-05-01'),
+                    PlaidResponses::statement('stmt-'.$key.'-may', 5, 2026, '2026-06-01'),
+                ]),
+            ]);
+        });
+        $this->answerStatementPdf($this->plaid, fn (string $plaidId) => PlaidResponses::statementPdf(3000, $plaidId));
+        $recorder = $this->recordBroadcasts();
+
+        $this->runStatementDownloads();
+        $this->assertNoFailedJobs();
+
+        $this->assertSame(6, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'premise: each link found and stored a new statement');
+        $events = array_values(array_filter($recorder->broadcasts, fn (array $b) => $b['event'] === PlaidStatementsChanged::class));
+        $this->assertNotEmpty($events, 'premise: the changes were announced');
+        $perChannel = [];
+        foreach ($events as $event) {
+            $this->assertCount(1, $event['channels'], 'one channel each');
+            $perChannel[$event['channels'][0]][] = $event['payload'];
+        }
+        $this->assertEqualsCanonicalizing(['private-User.'.$this->owner->id, 'private-User.'.$this->other->id], array_keys($perChannel), 'exactly the two owners\' channels');
+        $this->assertSame([['item_id' => $this->ownerItem]], array_values(array_unique($perChannel['private-User.'.$this->owner->id], SORT_REGULAR)), 'the owner hears only of their own link');
+        $this->assertSame([['item_id' => $this->otherItem]], array_values(array_unique($perChannel['private-User.'.$this->other->id], SORT_REGULAR)), 'and the other user only of theirs');
+        foreach ($recorder->broadcasts as $broadcast) {
+            $text = json_encode($broadcast['payload']);
+            $channel = $broadcast['channels'][0] ?? '';
+            $theirs = $channel === 'private-User.'.$this->owner->id ? [$this->otherItem, 'stmt-other'] : [$this->ownerItem, 'stmt-owner'];
+            foreach ($theirs as $word) {
+                $this->assertStringNotContainsString($word, $text, "{$broadcast['event']} on {$channel} never names {$word}");
+            }
+        }
     }
 }
