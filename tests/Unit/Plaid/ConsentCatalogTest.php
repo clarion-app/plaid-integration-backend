@@ -5,6 +5,7 @@ namespace Tests\Unit\Plaid;
 use ClarionApp\PlaidIntegration\Plaid\ConsentCatalog;
 use ClarionApp\PlaidIntegration\Plaid\ConsentProducts;
 use ClarionApp\PlaidIntegration\Plaid\OnDemandCatalog;
+use Carbon\CarbonImmutable;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
@@ -46,7 +47,7 @@ class ConsentCatalogTest extends TestCase
     #[Test]
     public function the_consentable_products_and_their_update_mode_shape(): void
     {
-        $this->assertSame(['liabilities', 'investments'], ConsentProducts::CONSENTABLE);
+        $this->assertSame(['liabilities', 'investments', 'statements'], ConsentProducts::CONSENTABLE);
         $this->assertSame(['liabilities', 'investments'], ConsentProducts::NEW_LINK_OPTIONAL);
         $this->assertSame(['additional_consented_products' => ['liabilities']], ConsentProducts::updateShape('liabilities'));
     }
@@ -65,9 +66,50 @@ class ConsentCatalogTest extends TestCase
     }
 
     #[Test]
+    public function statements_has_its_own_update_mode_shape_with_a_date_range_and_no_additional_consented_products(): void
+    {
+        $shape = ConsentProducts::updateShape('statements', CarbonImmutable::parse('2026-12-06', 'UTC'));
+
+        $this->assertSame(['products' => ['statements'], 'statements' => ['start_date' => '2024-12-05', 'end_date' => '2026-12-05']], $shape);
+        $this->assertArrayNotHasKey('additional_consented_products', $shape, 'Plaid refuses statements as an additional consented product');
+
+        $leap = ConsentProducts::updateShape('statements', CarbonImmutable::parse('2028-03-02', 'UTC'));
+        $this->assertSame(['products' => ['statements'], 'statements' => ['start_date' => '2026-03-02', 'end_date' => '2028-03-01']], $leap, 'seven hundred and thirty days across a leap day');
+        $days = CarbonImmutable::parse($leap['statements']['start_date'], 'UTC')->diffInDays(CarbonImmutable::parse($leap['statements']['end_date'], 'UTC'));
+        $this->assertSame(730, (int) $days);
+    }
+
+    #[Test]
+    public function the_statements_range_is_the_history_setting_in_months_but_never_over_730_days(): void
+    {
+        $today = CarbonImmutable::parse('2026-12-06', 'UTC');
+
+        config(['plaid-integration.statements_history_months' => 3]);
+        $this->assertSame(['start_date' => '2026-09-05', 'end_date' => '2026-12-05'], ConsentProducts::updateShape('statements', $today)['statements']);
+
+        config(['plaid-integration.statements_history_months' => 60]);
+        $this->assertSame(['start_date' => '2024-12-05', 'end_date' => '2026-12-05'], ConsentProducts::updateShape('statements', $today)['statements'], 'capped at 730 days');
+    }
+
+    #[Test]
+    public function the_older_products_ignore_the_date_and_statements_reads_its_own_new_link_switch(): void
+    {
+        $today = CarbonImmutable::parse('2026-12-06', 'UTC');
+        $this->assertSame(['additional_consented_products' => ['liabilities']], ConsentProducts::updateShape('liabilities', $today));
+        $this->assertSame(['additional_consented_products' => ['investments']], ConsentProducts::updateShape('investments', $today));
+
+        foreach ([[true, false], [false, true], [true, true], [false, false]] as [$statements, $investments]) {
+            config(['plaid-integration.statements_on_new_links' => $statements, 'plaid-integration.investments_on_new_links' => $investments]);
+
+            $this->assertSame($statements, ConsentProducts::onNewLinks('statements'), 'statements reads statements_on_new_links');
+            $this->assertSame($investments, ConsentProducts::onNewLinks('investments'), 'investments is not changed by it');
+        }
+    }
+
+    #[Test]
     public function an_unknown_product_has_no_update_shape(): void
     {
-        foreach (['transactions', 'statements', '', 'LIABILITIES'] as $product) {
+        foreach (['transactions', 'assets', '', 'LIABILITIES'] as $product) {
             try {
                 ConsentProducts::updateShape($product);
                 $this->fail("updateShape('{$product}') must throw");

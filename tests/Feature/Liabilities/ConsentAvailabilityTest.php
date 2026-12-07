@@ -289,7 +289,7 @@ class ConsentAvailabilityTest extends TestCase
         return [
             'no product'           => [['mode' => 'consent']],
             'an empty product'     => [['mode' => 'consent', 'product' => '']],
-            'an unknown product'   => [['mode' => 'consent', 'product' => 'statements']],
+            'an unknown product'   => [['mode' => 'consent', 'product' => 'assets']],
             'a product list'       => [['mode' => 'consent', 'product' => ['liabilities']]],
         ];
     }

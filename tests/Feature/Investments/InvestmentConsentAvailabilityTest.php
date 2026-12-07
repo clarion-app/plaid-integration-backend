@@ -670,7 +670,7 @@ class InvestmentConsentAvailabilityTest extends TestCase
         $id = $this->bothLink();
         $this->okTokens(1);
 
-        foreach (['transactions', 'statements', 'INVESTMENTS', 'investment'] as $product) {
+        foreach (['transactions', 'assets', 'INVESTMENTS', 'investment'] as $product) {
             $start = $this->startFor($product, $id);
             $finish = $this->finishFor($product, $id);
 

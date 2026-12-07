@@ -592,6 +592,48 @@ class HealthValuesTest extends TestCase
         ];
     }
 
+    // ---- fromInstitution: does the institution offer statements ----------
+
+    public static function statementOffers(): array
+    {
+        return [
+            'offers it'                       => [['transactions', 'statements'], true],
+            'all three'                       => [['transactions', 'liabilities', 'investments', 'statements'], true],
+            'the others without it'           => [['transactions', 'liabilities', 'investments'], false],
+            'transactions only'               => [['transactions'], false],
+            'an empty list'                   => [[], false],
+            'non-strings ignored, one found'  => [['transactions', 7, null, 'statements'], true],
+            'only non-strings'                => [[7, null, ['statements']], false],
+            'a different case is not a match' => [['Statements'], false],
+            'a longer name is not a match'    => [['statements_extra', 'statement'], false],
+        ];
+    }
+
+    #[DataProvider('statementOffers')]
+    #[Test]
+    public function an_institution_products_list_gives_supports_statements_and_leaves_the_other_two_flags_as_they_were(array $products, bool $expected): void
+    {
+        $out = HealthValues::fromInstitution($this->institutionProducts($products));
+
+        $this->assertArrayHasKey('supports_statements', $out);
+        $this->assertSame($expected, $out['supports_statements']);
+        $this->assertArrayHasKey('supports_liabilities', $out);
+        $this->assertArrayHasKey('supports_investments', $out);
+        $this->assertSame(in_array('liabilities', $products, true), $out['supports_liabilities']);
+        $this->assertSame(in_array('investments', $products, true), $out['supports_investments']);
+    }
+
+    #[DataProvider('institutionProductsUnusable')]
+    #[Test]
+    public function an_institution_without_a_products_list_leaves_the_statements_key_absent_and_the_others_too(mixed $products, bool $present): void
+    {
+        $out = HealthValues::fromInstitution($this->institutionProducts($products, $present));
+
+        $this->assertArrayNotHasKey('supports_statements', $out);
+        $this->assertArrayNotHasKey('supports_liabilities', $out);
+        $this->assertArrayNotHasKey('supports_investments', $out);
+    }
+
     #[Test]
     public function the_products_list_changes_none_of_the_other_institution_keys(): void
     {
@@ -599,8 +641,8 @@ class HealthValuesTest extends TestCase
         $without = HealthValues::fromInstitution($this->institutionProducts(null, false));
 
         $this->assertEqualsCanonicalizing(['name', 'website', 'oauth', 'health'], array_keys($without), 'no product key beside the four existing ones');
-        $this->assertEqualsCanonicalizing(['name', 'website', 'oauth', 'health', 'supports_liabilities', 'supports_investments'], array_keys($with), 'exactly two product keys');
-        unset($with['supports_liabilities'], $with['supports_investments']);
+        $this->assertEqualsCanonicalizing(['name', 'website', 'oauth', 'health', 'supports_liabilities', 'supports_investments', 'supports_statements'], array_keys($with), 'exactly three product keys');
+        unset($with['supports_liabilities'], $with['supports_investments'], $with['supports_statements']);
         $this->assertEquals($without, $with);
     }
 
