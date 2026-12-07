@@ -10,8 +10,16 @@ final class LinkTokenCalls
 {
     public function __construct(
         private readonly PlaidClient $client,
-        private readonly LinkLocale $locale,
+        private LinkLocale $locale,
     ) {
+    }
+
+    private bool $retriedInEnglish = false;
+
+    /** True once this request's one English retry has been made. */
+    public function retriedInEnglish(): bool
+    {
+        return $this->retriedInEnglish;
     }
 
     public function locale(): LinkLocale
@@ -28,7 +36,7 @@ final class LinkTokenCalls
         ?array $optionalProducts = null,
         ?array $productOptions = null,
     ): array {
-        return $this->client->createLinkToken(
+        $call = fn () => $this->client->createLinkToken(
             $clientUserId,
             $accessToken,
             $accountSelection,
@@ -37,5 +45,24 @@ final class LinkTokenCalls
             $productOptions,
             locale: $this->locale,
         );
+
+        try {
+            return $call();
+        } catch (PlaidError $error) {
+            // A refusal that names the language is retried once in English; a country refusal is never retried.
+            if (
+                $this->retriedInEnglish
+                || $this->locale->language === PlaidLanguage::FALLBACK
+                || ! ErrorCatalog::isLanguageRefusal($error)
+                || ErrorCatalog::isCountryRefusal($error, $this->locale->countryCodes)
+            ) {
+                throw $error;
+            }
+
+            $this->retriedInEnglish = true;
+            $this->locale = $this->locale->english();
+
+            return $call();
+        }
     }
 }

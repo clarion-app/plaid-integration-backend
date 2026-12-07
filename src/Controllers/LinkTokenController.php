@@ -242,6 +242,11 @@ class LinkTokenController
             try {
                 return ['token' => $client->create($userId, optionalProducts: $products, productOptions: ConsentProducts::newLinkOptions($products, $today))];
             } catch (PlaidError $error) {
+                // A language refusal after the English retry is spent ends the click; nothing is remembered.
+                if ($client->retriedInEnglish() && ErrorCatalog::isLanguageRefusal($error)) {
+                    throw $error;
+                }
+
                 $class = OnDemandCatalog::classify($error, OnDemandCatalog::productOf(end($products)));
                 if (($class['kind'] ?? null) === OnDemandCatalog::KIND_UNAVAILABLE) {
                     return ['error' => $error, 'kind' => ($class['reason'] ?? null) === OnDemandCatalog::REASON_PLAN ? 'plan' : 'institution'];
