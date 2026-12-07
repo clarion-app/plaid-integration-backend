@@ -39,7 +39,7 @@ class PeopleReferenceTest extends TestCase
     ];
 
     /** @var list<string> */
-    private const ALL_EIGHTEEN = [
+    private const ALL_TWENTY = [
         'plaidIntegration.transactions.list',
         'plaidIntegration.links.list',
         'plaidIntegration.links.show',
@@ -58,6 +58,8 @@ class PeopleReferenceTest extends TestCase
         'plaidIntegration.recurring.show',
         'plaidIntegration.investments.list',
         'plaidIntegration.investments.transactions',
+        'plaidIntegration.statements.list',
+        'plaidIntegration.statements.document',
     ];
 
     /** @return array<string, array> id => operation, for the eleven */
@@ -183,7 +185,7 @@ class PeopleReferenceTest extends TestCase
 
     #[DataProvider('bootOrders')]
     #[Test]
-    public function all_eighteen_operations_are_in_the_description_with_text_for_people(string $order): void
+    public function all_twenty_operations_are_in_the_description_with_text_for_people(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -192,12 +194,12 @@ class PeopleReferenceTest extends TestCase
             $byId[$operation['operationId']] = $operation;
         }
 
-        foreach (self::ALL_EIGHTEEN as $id) {
+        foreach (self::ALL_TWENTY as $id) {
             $this->assertArrayHasKey($id, $byId, "[$order] $id: missing from the description");
             $text = trim((string) ($byId[$id]['description'] ?? '')).trim((string) ($byId[$id]['summary'] ?? ''));
             $this->assertNotSame('', $text, "[$order] $id: has neither a description nor a summary");
         }
-        $this->assertCount(18, $byId, "[$order] the description must hold exactly the eighteen Plaid operations");
+        $this->assertCount(20, $byId, "[$order] the description must hold exactly the twenty Plaid operations");
 
         $summaries = [
             'plaidIntegration.investments.list'         => "List the owner's investment accounts with their current holdings and securities, grouped by link",

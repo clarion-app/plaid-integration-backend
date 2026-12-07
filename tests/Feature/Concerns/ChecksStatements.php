@@ -102,6 +102,173 @@ trait ChecksStatements
         $this->runHealthCheck();
     }
 
+    /**
+     * A link of $user's, made through POST /items with its own accounts,
+     * token and mask, and its queued first download. $accounts is a list of
+     * [suffix, type, subtype]; the first account carries the one
+     * transaction. Returns the link's id.
+     *
+     * @param list<array{0: string, 1: string, 2: string}> $accounts
+     */
+    protected function linkStatementsLink(User $user, ScriptedPlaidTransport $plaid, string $key, array $accounts = [['checking', 'depository', 'checking']], bool $historyComplete = true): string
+    {
+        $specs = [];
+        $list = [];
+        foreach ($accounts as [$suffix, $type, $subtype]) {
+            $id = 'acc-'.$key.'-'.$suffix;
+            $mask = $this->maskFor($key.'-'.$suffix);
+            $specs[] = ['id' => $id, 'mask' => $mask, 'type' => $type, 'subtype' => $subtype];
+            $list[] = PlaidResponses::account($id, name: 'Fixture '.$suffix, mask: $mask, type: $type, subtype: $subtype);
+        }
+
+        $response = $this->postItem(
+            $user,
+            $plaid,
+            $this->linkRequestBody('ins_fixture_1', 'First Platypus Bank', $specs, 'public-sandbox-'.$key),
+            'item-'.$key,
+            $this->accessTokenFor($key),
+        );
+        $response->assertStatus(201);
+        $itemId = (string) $response->json('data.id');
+
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(
+                added: [PlaidResponses::transaction('tx-'.$key, $specs[0]['id'])],
+                nextCursor: 'cursor-'.$key,
+                updateStatus: $historyComplete ? 'HISTORICAL_UPDATE_COMPLETE' : 'INITIAL_UPDATE_COMPLETE',
+            ),
+        ], $list);
+
+        return $itemId;
+    }
+
+    /**
+     * Record that the named links consented to $products, the way a health
+     * check does (the two columns the check writes).
+     *
+     * @param list<string> $itemIds
+     */
+    protected function recordStatementConsent(array $itemIds, string $products = 'statements,transactions'): void
+    {
+        $changed = DB::table('plaid_items')->whereIn('id', $itemIds)->update(['consented_products' => $products, 'consented_products_at' => Carbon::now()]);
+        $this->assertSame(count($itemIds), $changed, 'recordStatementConsent: every named link exists');
+    }
+
+    /** The link key a request's access token was made for (linkStatementsLink()). */
+    protected function statementLinkKeyOfToken(string $token): string
+    {
+        return substr($token, strlen(self::SENTINEL_ACCESS_TOKEN) + 1);
+    }
+
+    /**
+     * The /statements/list answer of the links' fixture: acc-checking with
+     * four statements (two for March), acc-card, acc-closed and acc-brokerage
+     * with one each, and acc-unknown (an account Clarion does not hold) with
+     * one. acc-savings is not listed.
+     */
+    protected function fullStatementsAnswer(): array
+    {
+        return PlaidResponses::statementsList($this->fullStatementAccounts());
+    }
+
+    /** @return list<array> the account entries of fullStatementsAnswer() */
+    protected function fullStatementAccounts(): array
+    {
+        return [
+            PlaidResponses::statementAccount('acc-checking', [
+                PlaidResponses::statement('stmt-checking-2026-01', 1, 2026, '2026-02-01'),
+                PlaidResponses::statement('stmt-checking-2026-02', 2, 2026, '2026-03-01'),
+                PlaidResponses::statement('stmt-checking-2026-03', 3, 2026, '2026-04-01'),
+                PlaidResponses::statement('stmt-checking-2026-03-b', 3, 2026, '2026-04-02'),
+            ]),
+            PlaidResponses::statementAccount('acc-card', [
+                PlaidResponses::statement('stmt-card-2026-03', 3, 2026, '2026-04-01'),
+            ], ['account_mask' => '4444', 'account_name' => 'Fixture Card', 'account_type' => 'credit', 'account_subtype' => 'credit card']),
+            PlaidResponses::statementAccount('acc-closed', [
+                PlaidResponses::statement('stmt-closed-2026-02', 2, 2026, '2026-03-01'),
+            ], ['account_mask' => '2222', 'account_name' => 'Fixture Old Checking']),
+            PlaidResponses::statementAccount('acc-unknown', [
+                PlaidResponses::statement('stmt-unknown-2026-03', 3, 2026, '2026-04-01'),
+            ], ['account_mask' => '3333', 'account_name' => 'Fixture Unknown']),
+            PlaidResponses::statementAccount('acc-brokerage', [
+                PlaidResponses::statement('stmt-brokerage-2026-03', 3, 2026, '2026-04-01'),
+            ], ['account_mask' => '8801', 'account_name' => 'Fixture Brokerage', 'account_type' => 'investment', 'account_subtype' => 'brokerage']),
+        ];
+    }
+
+    /**
+     * Make the simulated clock move $seconds forward whenever the bound
+     * client has an answer, or a failure such as a timeout, for $path. The
+     * client stays real; only the clock the commands read moves.
+     */
+    protected function advanceClockWhenAnswered(string $path, int $seconds): void
+    {
+        $stack = $this->app->make(\GuzzleHttp\Client::class)->getConfig('handler');
+        $this->assertInstanceOf(\GuzzleHttp\HandlerStack::class, $stack, 'premise: the bound client has a handler stack');
+        $stack->push(function (callable $handler) use ($path, $seconds) {
+            return function (\Psr\Http\Message\RequestInterface $request, array $options) use ($handler, $path, $seconds) {
+                $move = function () use ($request, $path, $seconds) {
+                    if ($request->getUri()->getPath() === $path) {
+                        $this->travelTo(Carbon::now()->addSeconds($seconds));
+                    }
+                };
+
+                return $handler($request, $options)->then(
+                    function ($response) use ($move) {
+                        $move();
+
+                        return $response;
+                    },
+                    function ($reason) use ($move) {
+                        $move();
+
+                        return \GuzzleHttp\Promise\Create::rejectionFor($reason);
+                    }
+                );
+            };
+        }, 'advance-clock');
+    }
+
+    /** One link of GET /items by id, as $user. */
+    protected function statementLinkOf(User $user, string $itemId): array
+    {
+        $items = $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk()->json('data');
+        foreach ($items as $item) {
+            if ($item['id'] === $itemId) {
+                return $item;
+            }
+        }
+        $this->fail("item {$itemId} is not listed");
+    }
+
+    /** The `accounts` entry of a GET /statements answer for a Plaid account id of $user's, asserted to exist. */
+    protected function statementAccountIn(array $json, User $user, string $plaidAccountId): array
+    {
+        $id = \ClarionApp\PlaidIntegration\Support\DeterministicId::account((string) $user->id, $plaidAccountId);
+        foreach ($json['accounts'] ?? [] as $entry) {
+            if (($entry['account_id'] ?? null) === $id) {
+                return $entry;
+            }
+        }
+        $this->fail("GET /statements lists no account {$plaidAccountId}; it lists ".json_encode(array_column($json['accounts'] ?? [], 'account_id')));
+    }
+
+    /** @return list<string> every object key anywhere in $data */
+    protected function everyStatementKeyIn(mixed $data): array
+    {
+        $keys = [];
+        if (is_array($data)) {
+            foreach ($data as $key => $value) {
+                if (is_string($key)) {
+                    $keys[] = $key;
+                }
+                $keys = array_merge($keys, $this->everyStatementKeyIn($value));
+            }
+        }
+
+        return $keys;
+    }
+
     /** Answer every /statements/list with $body (a success), noting the clock at each request. */
     protected function answerStatementsList(ScriptedPlaidTransport $plaid, array $body): void
     {

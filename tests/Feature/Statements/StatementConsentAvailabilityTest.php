@@ -462,6 +462,23 @@ class StatementConsentAvailabilityTest extends TestCase
         $this->assertSame(['statements:inferred'], DB::table('plaid_product_refusals')->pluck('product')->all(), 'and the row is unchanged');
     }
 
+    #[Test]
+    public function after_an_inferred_refusal_of_statements_the_items_list_still_offers_statements(): void
+    {
+        $id = $this->allLink();
+        ProductRefusals::remember((string) $this->owner->id, $this->fingerprint(), self::STATEMENTS, 'INVALID_FIELD', Carbon::now(), inferred: true);
+        $this->assertSame(['statements:inferred'], DB::table('plaid_product_refusals')->pluck('product')->all(), 'premise: only an inferred row');
+
+        $items = $this->actingAs($this->owner, 'api')->getJson($this->api('/items'))->assertOk()->json('data');
+
+        $item = collect($items)->firstWhere('id', $id);
+        $this->assertNotNull($item, 'premise: the link is listed');
+        $this->assertArrayHasKey('statements', $item, 'the item carries its statements block');
+        $this->assertSame('not_consented', $item['statements']['state']);
+        $this->assertTrue($item['statements']['consent_offered'], 'an inferred refusal does not take the offer away');
+        $this->assertSame(['statements:inferred'], DB::table('plaid_product_refusals')->pluck('product')->all(), 'and the row is unchanged');
+    }
+
     // ---- rows that do not depend on the product ------------------------
 
     /** @return array<string, array{0: User, 1: string, 2: string}> label => [owner, id, error] */

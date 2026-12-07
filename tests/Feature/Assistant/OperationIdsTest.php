@@ -10,7 +10,7 @@ use Tests\Concerns\GeneratesApiDescription;
 use Tests\TestCase;
 
 /**
- * The eighteen Plaid operations carry fixed, explicit ids on their unchanged
+ * The twenty Plaid operations carry fixed, explicit ids on their unchanged
  * routes, whatever else the node loads and in whichever order.
  */
 class OperationIdsTest extends TestCase
@@ -37,6 +37,8 @@ class OperationIdsTest extends TestCase
         'GET /clarion-app/plaid-integration/recurring/{id}'             => 'plaidIntegration.recurring.show',
         'GET /clarion-app/plaid-integration/investments'                => 'plaidIntegration.investments.list',
         'GET /clarion-app/plaid-integration/investments/transactions'   => 'plaidIntegration.investments.transactions',
+        'GET /clarion-app/plaid-integration/statements'                 => 'plaidIntegration.statements.list',
+        'GET /clarion-app/plaid-integration/statements/{statement}/document' => 'plaidIntegration.statements.document',
     ];
 
     /** @var list<string> literal "METHOD uri" of the route table */
@@ -59,6 +61,8 @@ class OperationIdsTest extends TestCase
         'GET api/clarion-app/plaid-integration/recurring/{id}',
         'GET api/clarion-app/plaid-integration/investments',
         'GET api/clarion-app/plaid-integration/investments/transactions',
+        'GET api/clarion-app/plaid-integration/statements',
+        'GET api/clarion-app/plaid-integration/statements/{statement}/document',
     ];
 
     /** Every operation id in the whole description, with how often each appears. */
@@ -77,7 +81,7 @@ class OperationIdsTest extends TestCase
         return $counts;
     }
 
-    private function assertEighteenIds(string $label): void
+    private function assertTwentyIds(string $label): void
     {
         $description = $this->description();
         $operations = $this->plaidOperations($description);
@@ -101,7 +105,7 @@ class OperationIdsTest extends TestCase
 
         $this->assertSame([], $problems, "[$label] operation id problems:\n".implode("\n", $problems));
 
-        $this->assertCount(18, array_unique(array_values($actual)), "[$label] the eighteen Plaid ids must be distinct");
+        $this->assertCount(20, array_unique(array_values($actual)), "[$label] the twenty Plaid ids must be distinct");
     }
 
     #[DataProvider('bootOrders')]
@@ -109,11 +113,11 @@ class OperationIdsTest extends TestCase
     {
         $this->useBootOrder($order);
 
-        $this->assertEighteenIds($order);
+        $this->assertTwentyIds($order);
     }
 
     #[DataProvider('bootOrders')]
-    public function test_the_route_table_is_the_eighteen_and_authenticated(string $order): void
+    public function test_the_route_table_is_the_twenty_and_authenticated(string $order): void
     {
         $this->useBootOrder($order);
 
@@ -154,6 +158,6 @@ class OperationIdsTest extends TestCase
             "[$order] multichain's routes must be in the description for this case to mean anything",
         );
 
-        $this->assertEighteenIds($order.' with multichain');
+        $this->assertTwentyIds($order.' with multichain');
     }
 }

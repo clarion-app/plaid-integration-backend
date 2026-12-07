@@ -30,7 +30,7 @@ class ItemStatusBroadcastTest extends TestCase
     private const ITEM_KEYS_WITHOUT_ACCOUNTS = [
         'id', 'institution_name', 'status', 'syncing', 'attention_reason', 'message',
         'no_transactions_reported', 'revoke_unconfirmed', 'last_success_at', 'last_attempt_at', 'connection_health', 'institution',
-        'bank_fetch', 'consented_products', 'consented_products_at', 'liabilities', 'investments',
+        'bank_fetch', 'consented_products', 'consented_products_at', 'liabilities', 'investments', 'statements',
     ];
 
     private const INSTITUTION_KEYS = ['name', 'website', 'oauth', 'health', 'health_checked_at', 'problem_reported', 'logo_id'];

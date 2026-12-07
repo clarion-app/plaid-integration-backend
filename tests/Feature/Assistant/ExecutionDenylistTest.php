@@ -488,7 +488,68 @@ class ExecutionDenylistTest extends TestCase
             $this->assertSame(1, count(array_keys($denylist, $pattern, true)), "[$order] the earlier pattern '$pattern' is still there exactly once");
         }
         $ours = array_values(array_filter($denylist, fn ($pattern) => is_string($pattern) && str_contains($pattern, 'plaid-integration')));
-        $this->assertCount(16, $ours, "[$order] the package contributes exactly sixteen patterns: ".json_encode($ours));
+        $this->assertCount(18, $ours, "[$order] the package contributes exactly eighteen patterns: ".json_encode($ours));
+        foreach (self::SHIPPED_DEFAULTS as $pattern) {
+            $this->assertContains($pattern, $denylist, "[$order] shipped default '$pattern' was lost");
+        }
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function statementsOperations(): array
+    {
+        $cases = [];
+        foreach (self::bootOrders() as $order => [$value]) {
+            $cases["$order, list"] = [$value, 'plaidIntegration.statements.list'];
+            $cases["$order, document"] = [$value, 'plaidIntegration.statements.document'];
+        }
+
+        return $cases;
+    }
+
+    /**
+     * The statements and their documents are the owner's alone: the assistant
+     * is refused both at execution, in the documented form and in the `/api`
+     * form a request really takes, with or without a query.
+     */
+    #[DataProvider('statementsOperations')]
+    #[Test]
+    public function each_statements_operation_is_refused_at_execution_in_both_path_forms(string $order, string $id): void
+    {
+        $this->boot_in($order);
+
+        $details = (array) ApiManager::getOperationDetails($id);
+        $this->assertNotEmpty($details, "[$order] $id: ApiManager has no details for it (the route must exist for the refusal to mean anything)");
+        $path = (string) $details['path'];
+        $this->assertStringStartsWith('/clarion-app/plaid-integration/statements', $path, "[$order] premise: the documented path");
+        $concrete = (string) preg_replace('/\{[^}]+\}/', '3f2504e0-4f89-41d3-9a0c-0305e82c3301', $path);
+
+        foreach ([$concrete, '/api'.$concrete, $concrete.'?download=1', '/api'.$concrete.'?item_id=link-1'] as $form) {
+            $verdict = ApiCallValidator::validate($id, (string) $details['method'], $form);
+            $this->assertSame('reject', $verdict['status'], "[$order] $id as $form is refused: ".json_encode($verdict));
+        }
+
+        // The same path presented under an offered operation is refused too.
+        $under = ApiCallValidator::validate('plaidIntegration.links.list', 'GET', '/api'.$concrete);
+        $this->assertSame('reject', $under['status'], "[$order] and under the offered list's name");
+    }
+
+    #[DataProvider('bootOrders')]
+    #[Test]
+    public function the_two_statements_patterns_are_in_the_denylist_once_and_the_earlier_sixteen_are_unchanged(string $order): void
+    {
+        $this->boot_in($order);
+
+        $denylist = config('llm-client.api_denylist');
+        $this->assertIsArray($denylist);
+
+        foreach (['/clarion-app/plaid-integration/statements*', '/api/clarion-app/plaid-integration/statements*'] as $pattern) {
+            $this->assertSame(1, count(array_keys($denylist, $pattern, true)), "[$order] '$pattern' should be in api_denylist exactly once");
+        }
+        foreach ([...self::PACKAGE_PATTERNS, '/clarion-app/plaid-integration/investments*', '/api/clarion-app/plaid-integration/investments*'] as $pattern) {
+            $this->assertSame(1, count(array_keys($denylist, $pattern, true)), "[$order] the earlier pattern '$pattern' is still there exactly once");
+        }
+        $ours = array_values(array_filter($denylist, fn ($pattern) => is_string($pattern) && str_contains($pattern, 'plaid-integration')));
+        $this->assertCount(18, $ours, "[$order] the package contributes exactly eighteen patterns: ".json_encode($ours));
         foreach (self::SHIPPED_DEFAULTS as $pattern) {
             $this->assertContains($pattern, $denylist, "[$order] shipped default '$pattern' was lost");
         }

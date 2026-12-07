@@ -120,7 +120,27 @@ class HealthScheduleTest extends TestCase
             ['plaid:check-recurring', '*/5 * * * *', true, (int) config('plaid-integration.recurring_mutex_minutes'), true],
             ['plaid:check-liabilities', '*/5 * * * *', true, (int) config('plaid-integration.liabilities_mutex_minutes'), true],
             ['plaid:check-investments', '*/5 * * * *', true, (int) config('plaid-integration.investments_mutex_minutes'), true],
+            ['plaid:check-statements', '* * * * *', true, (int) config('plaid-integration.statements_mutex_minutes'), true],
         ], $seen, 'the same five events, in the same order, with the same cron expressions and mutexes, then the investments command');
+    }
+
+    #[Test]
+    public function the_statements_check_is_the_last_event_every_minute_in_the_background(): void
+    {
+        $events = $this->events();
+        $index = $this->indexOf('plaid:check-statements');
+        $this->assertNotNull($index, 'plaid:check-statements is scheduled');
+        $this->assertSame(count($events) - 1, $index, 'and it is the last event');
+
+        $event = $events[$index];
+        $this->assertSame('* * * * *', $event->expression);
+        $this->assertTrue($event->withoutOverlapping, 'it never overlaps itself');
+        $this->assertSame((int) config('plaid-integration.statements_mutex_minutes'), $event->expiresAt, 'with its own mutex');
+        $this->assertSame(10, config('plaid-integration.statements_mutex_minutes'), 'premise: the default mutex is ten minutes');
+        $this->assertTrue($event->runInBackground, 'in the background');
+
+        $statementsEvents = array_filter($events, fn (Event $e) => str_contains((string) $e->command, ' plaid:check-statements'));
+        $this->assertCount(1, $statementsEvents, 'scheduled exactly once');
     }
 
     #[Test]
@@ -688,16 +708,16 @@ class HealthScheduleTest extends TestCase
     }
 
     #[Test]
-    public function the_package_still_has_exactly_eighteen_routes_all_behind_auth(): void
+    public function the_package_still_has_exactly_twenty_routes_all_behind_auth(): void
     {
         $routes = array_filter(
             iterator_to_array(Route::getRoutes()),
             fn ($route) => str_contains($route->uri(), 'plaid-integration')
         );
 
-        $this->assertCount(18, $routes);
+        $this->assertCount(20, $routes);
         $uris = array_map(fn ($route) => $route->uri(), array_values($routes));
-        foreach (['investments', 'investments/transactions'] as $suffix) {
+        foreach (['investments', 'investments/transactions', 'statements', 'statements/{statement}/document'] as $suffix) {
             $matching = array_filter($uris, fn (string $uri) => str_ends_with($uri, '/plaid-integration/'.$suffix));
             $this->assertCount(1, $matching, "the route GET {$suffix} is the one new route of its name");
         }
@@ -713,6 +733,15 @@ class HealthScheduleTest extends TestCase
         $this->assertNotFalse($answersJson, 'the logo route answers JSON to an unauthenticated request');
         $this->assertNotFalse($auth);
         $this->assertLessThan($auth, $answersJson, 'AnswersJson runs before auth:api (research R10)');
+
+        $documents = array_values(array_filter($routes, fn ($route) => str_ends_with($route->uri(), '/statements/{statement}/document')));
+        $this->assertCount(1, $documents, 'the one statement document route');
+        $middleware = $documents[0]->gatherMiddleware();
+        $answersJson = array_search(\ClarionApp\PlaidIntegration\Http\Middleware\AnswersJson::class, $middleware, true);
+        $auth = array_search('auth:api', $middleware, true);
+        $this->assertNotFalse($answersJson, 'the document route answers JSON to an unauthenticated request');
+        $this->assertNotFalse($auth);
+        $this->assertLessThan($auth, $answersJson, 'AnswersJson runs before auth:api');
     }
 
     // ---- Statements boot guards ----
