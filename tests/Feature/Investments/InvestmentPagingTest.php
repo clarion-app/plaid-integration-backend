@@ -332,6 +332,23 @@ class InvestmentPagingTest extends TestCase
     }
 
     #[Test]
+    public function a_total_that_shrinks_between_pages_with_no_entry_repeated_ends_the_read_as_shifted(): void
+    {
+        $itemId = $this->linked();
+        // From the second request on the newest entry is gone: every later offset moves down by one and no id repeats.
+        $this->standIn(['total' => 1234, 'shrink_between_calls' => true]);
+
+        $this->runInvestmentCheck();
+
+        $this->assertSame([0, 500], $this->offsets(), 'the smaller total on page 2 ended the read; no third page was asked');
+        $row = $this->checkRow($itemId);
+        $this->assertNull($row['complete_through'], 'a shifted read is not complete');
+        $this->assertSame('shifted', $row['transactions_outcome']);
+        $this->assertSame(0, (int) $row['next_offset'], 'the offset restarts');
+        $this->assertSame(1, (int) $row['incomplete_reads']);
+    }
+
+    #[Test]
     public function an_entry_repeated_across_pages_is_treated_as_a_shift(): void
     {
         $itemId = $this->linked();

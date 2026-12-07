@@ -170,6 +170,7 @@ class InvestmentPagingRaceTest extends RealDatabaseTestCase
             'plaid-integration.investments_min_interval_minutes' => 0,
             'plaid-integration.investments_run_seconds'          => 3600,
         ]);
+        $this->assertSame(0, \ClarionApp\PlaidIntegration\Sync\InvestmentCheckClaims::intervalSeconds(), 'premise: the interval the claim reads is the runtime override, so only the busy gate can refuse the second claim');
         $bound = (int) config('plaid-integration.investments_transactions_timeout_seconds') + (int) config('plaid-integration.investments_http_connect_timeout_seconds') + 60;
         $this->assertLessThan(250, $bound, 'premise: the bound has passed 250 s after the claim');
         $this->assertGreaterThan(250 - 200, $bound, 'premise: but the last progress, 50 s earlier, is inside it');
@@ -316,6 +317,88 @@ class InvestmentPagingRaceTest extends RealDatabaseTestCase
             $check = DB::table('plaid_investment_checks')->where('plaid_item_id', $itemId)->first();
             $this->assertSame('idle', $check->state, 'the newer claim\'s state stands');
             $this->assertNotNull($check->complete_through);
+            $this->assertCount(2, self::claimTimesOf((string) $check->recent_requests), 'two claims: the stale one and the newer one');
+            $this->assertNoDatabaseRefusalLogged($log);
+            $this->assertSame($before, $this->deadlocks(), 'no deadlock');
+        } finally {
+            $this->waitForChildren($pids);
+            Carbon::setTestNow();
+            $this->removeDir($dir);
+        }
+    }
+
+    #[Test]
+    public function a_stale_runs_late_page_is_refused_by_the_attempt_fence_while_the_newer_claim_is_still_reading(): void
+    {
+        $this->requireFork();
+        $this->ownerWithKeys();
+        $itemId = $this->investmentLinkOnMariaDb('fm');
+        $dir = $this->tempDir('plaid-investment-fence-mid');
+        $log = "{$dir}/calls.log";
+        $t0 = Carbon::now()->startOfSecond();
+        $served = $this->entriesOf('acc-fm-brokerage', 'itx-fm-', 600, 'sec-shared');
+        $staleOnly = $this->entriesOf('acc-fm-brokerage', 'itx-stale-only-', 600, 'sec-shared');
+        $this->scriptPaging(
+            $log,
+            fn (string $key) => $this->holdingsBodyFor($key, 1, shared: 'sec-shared'),
+            fn (string $key, string $role) => $role === 'stale' ? $staleOnly : $served,
+            50,
+            function (string $role, int $offset) use ($dir): void {
+                if ($offset !== 0) {
+                    return;
+                }
+                if ($role === 'stale') {
+                    // Its claim lapses and a newer run takes over; this answer is only given once the newer run is reading.
+                    touch("{$dir}/stale-in-flight");
+                    $this->waitForFile("{$dir}/newer-reading");
+                } elseif ($role === 'newer') {
+                    // The newer run is mid-read (its check row is `requesting`) until the stale run has been and gone.
+                    touch("{$dir}/newer-reading");
+                    $this->waitForFile("{$dir}/stale-done");
+                }
+            },
+        );
+
+        $pids = [];
+        try {
+            $before = $this->deadlocks();
+            $pids['stale'] = $this->forkChild($dir, 'stale', function () use ($dir, $log, $t0) {
+                $this->role = 'stale';
+                $this->relayLogs($log);
+                Carbon::setTestNow($t0->copy());
+                self::awaitGo($dir, 'stale');
+                $exit = Artisan::call('plaid:check-investments');
+                touch("{$dir}/stale-done");
+
+                return $exit;
+            });
+            $pids['newer'] = $this->forkChild($dir, 'newer', function () use ($dir, $log, $t0) {
+                $this->role = 'newer';
+                $this->relayLogs($log);
+                self::awaitGo($dir, 'newer');
+                $this->waitForFile("{$dir}/stale-in-flight");
+                Carbon::setTestNow($t0->copy()->addHours(2));
+
+                return Artisan::call('plaid:check-investments');
+            });
+            $this->releaseWhenReady($dir, ['stale', 'newer']);
+            $this->waitForChildren($pids);
+
+            foreach (['stale', 'newer'] as $role) {
+                $result = $this->childResult($dir, $role);
+                $this->assertIsArray($result, "{$role} finished and reported");
+                $this->assertTrue($result['ok'], "{$role}: ".($result['error'] ?? ''));
+                $this->assertSame(0, $result['value'], "{$role}: the command exited 0");
+            }
+            $this->assertSame(['holdings|fm|stale', 'holdings|fm|newer'], $this->lines($log, 'holdings|'), 'premise: the stale run asked first, the newer one took over');
+            $this->assertContains('tx|fm|stale|0', $this->lines($log, 'tx|'), 'premise: the stale run\'s page was asked');
+            $this->assertContains('tx|fm|newer|0', $this->lines($log, 'tx|'), 'premise: the newer run asked its first page while the stale one was in flight');
+            $ids = DB::table('plaid_investment_transactions')->pluck('plaid_investment_transaction_id')->all();
+            $this->assertCount(600, $ids, 'the newer run stored the window and nothing else');
+            $this->assertSame([], array_filter($ids, fn (string $id) => str_starts_with($id, 'itx-stale-only-')), 'nothing of the stale run\'s late page was written while the newer claim was reading');
+            $check = DB::table('plaid_investment_checks')->where('plaid_item_id', $itemId)->first();
+            $this->assertSame('idle', $check->state);
+            $this->assertNotNull($check->complete_through, 'the newer run completed its read');
             $this->assertCount(2, self::claimTimesOf((string) $check->recent_requests), 'two claims: the stale one and the newer one');
             $this->assertNoDatabaseRefusalLogged($log);
             $this->assertSame($before, $this->deadlocks(), 'no deadlock');

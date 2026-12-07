@@ -379,7 +379,18 @@ class InvestmentCrossLinkLockTest extends RealDatabaseTestCase
             @unlink("{$dir}/calls.log");
 
             $before = $this->deadlocks();
-            $this->runChecks($dir, ['r2a', 'r2b']);
+            $this->runChecks($dir, ['r2a', 'r2b'], function (string $role) use ($dir) {
+                $met = false;
+                Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($dir, $role, &$met) {
+                    // Only a lock row taken by an insert that ignores the existing row would be held here (the single upsert never is):
+                    // both writers then hold it shared before either asks to lock it, which is what deadlocks.
+                    if ($met || !str_contains($query->sql, 'plaid_investment_owner_locks') || stripos($query->sql, 'insert ignore') !== 0) {
+                        return;
+                    }
+                    $met = true;
+                    self::meet($dir, 'owner', $role);
+                });
+            });
 
             $this->assertCount(2, glob("{$dir}/answer-*") ?: [], 'premise: both second-round answers were held until the other arrived');
             $this->assertSame($before, $this->deadlocks(), 'no deadlock on the existing lock row');
