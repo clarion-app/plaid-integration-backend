@@ -510,6 +510,7 @@ class CountryRefusalFailurePathTest extends TestCase
     public function under_other_countries_a_refused_optional_product_still_links_and_is_asked_for_again(string $product, array $refusals): void
     {
         config(["plaid-integration.{$product}_on_new_links" => true]);
+        config(['plaid-integration.liabilities_on_new_links' => $product === 'liabilities']);
         $owner = $this->ownerWithKeys();
         config(['plaid-integration.country_codes' => 'US,GB']);
         $answers = array_map(fn (array $r) => $this->silent($r[0], $r[1]), $refusals);

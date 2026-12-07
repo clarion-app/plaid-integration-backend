@@ -109,7 +109,15 @@ class LinkTokenController
             $token = $accessToken === null
                 ? $this->newLinkToken($calls, $userId, $credential)
                 : $calls->create($userId, $accessToken, $accountSelection);
-        } catch (PlaidError) {
+        } catch (PlaidError $error) {
+            $countries = $calls->locale()->countryCodes;
+            if (ErrorCatalog::isCountryRefusal($error, $countries)) {
+                return self::countryNotEnabled();
+            }
+            if ($accessToken === null && ErrorCatalog::isUnnamedCountryOrProductRefusal($error, $countries)) {
+                return self::countryOrProductUnavailable();
+            }
+
             return self::unavailable();
         }
 
@@ -149,9 +157,10 @@ class LinkTokenController
 
         $token = null;
         $refused = null;
+        $locale = LinkLocale::forExistingLink($item, $request);
         if ($credential !== null && is_string($accessToken) && $accessToken !== '') {
             try {
-                $token = (new LinkTokenCalls($this->factory->forCredential($credential), LinkLocale::forExistingLink($item, $request)))
+                $token = (new LinkTokenCalls($this->factory->forCredential($credential), $locale))
                     ->create($userId, $accessToken, false, ConsentProducts::updateShape($product, CarbonImmutable::now('UTC')->startOfDay()));
             } catch (PlaidError $error) {
                 $token = null;
@@ -161,6 +170,16 @@ class LinkTokenController
 
         $linkToken = is_array($token) ? ($token['link_token'] ?? null) : null;
         if (!is_string($linkToken) || $linkToken === '') {
+            if (!$locale->isDefaultCountries()) {
+                // A token with non-default countries never marks a product unavailable.
+                $this->consent->markStartFailed($item, $product, $startedAt);
+                if ($refused !== null && ErrorCatalog::isCountryRefusal($refused, $locale->countryCodes)) {
+                    return self::countryNotEnabled();
+                }
+
+                return response()->json(['error' => 'plaid_unavailable', 'message' => ConsentCatalog::START_FAILED_MESSAGES[$product] ?? ConsentCatalog::START_FAILED], 502);
+            }
+
             $class = $refused === null ? null : OnDemandCatalog::classify($refused, OnDemandCatalog::productOf($product));
             $reason = ($class['kind'] ?? null) === OnDemandCatalog::KIND_UNAVAILABLE ? ($class['reason'] ?? null) : null;
             if ($refused !== null && in_array($reason, [OnDemandCatalog::REASON_PLAN, OnDemandCatalog::REASON_INSTITUTION], true)) {
@@ -210,6 +229,14 @@ class LinkTokenController
      *    without statements is thrown as any other failure.
      * 6. Any other failure: thrown, no further call.
      *
+     * Two rules sit ahead of the rest. A refusal naming the country field of
+     * a token with non-default countries (kind `country`) is handled like an
+     * institution refusal: one transactions-only call at the first step, the
+     * step ends at a later one, nothing remembered. A language refusal after
+     * the English retry is spent ends the click. With non-default countries
+     * no refusal is ever remembered: plan, institution and dropped products
+     * are left out for this click only.
+     *
      * For two products or fewer this is the two-product ladder call for call
      * (at most 4 calls). For three it is at most 6 /link/token/create calls
      * per click, and only on the first refused click: the remembered refusals
@@ -237,12 +264,15 @@ class LinkTokenController
             return $client->create($userId);
         }
 
-        // One call. Returns the token, or the kind of refusal ('plan', 'institution' or 'dropped') with its error; throws for any other failure.
+        // One call. Returns the token, or the kind of refusal ('country', 'plan', 'institution' or 'dropped') with its error; throws for any other failure.
         $attempt = function (array $products) use ($client, $userId, $today): array {
             try {
                 return ['token' => $client->create($userId, optionalProducts: $products, productOptions: ConsentProducts::newLinkOptions($products, $today))];
             } catch (PlaidError $error) {
                 // A language refusal after the English retry is spent ends the click; nothing is remembered.
+                if (ErrorCatalog::isCountryRefusal($error, $client->locale()->countryCodes)) {
+                    return ['error' => $error, 'kind' => 'country'];
+                }
                 if ($client->retriedInEnglish() && ErrorCatalog::isLanguageRefusal($error)) {
                     throw $error;
                 }
@@ -258,8 +288,8 @@ class LinkTokenController
                 throw $error;
             }
         };
-        $remember = function (string $product, PlaidError $error, bool $inferred = false) use ($userId, $fingerprint, $now): void {
-            if ($fingerprint !== null) {
+        $remember = function (string $product, PlaidError $error, bool $inferred = false) use ($userId, $fingerprint, $now, $client): void {
+            if ($fingerprint !== null && $client->locale()->isDefaultCountries()) {
                 ProductRefusals::remember($userId, $fingerprint, $product, $error->errorCode, $now, $inferred);
             }
         };
@@ -313,7 +343,7 @@ class LinkTokenController
 
                 return $run(array_values(array_diff($products, ['statements'])));
             }
-            if ($first['kind'] === 'institution') {
+            if ($first['kind'] === 'institution' || $first['kind'] === 'country') {
                 return $client->create($userId);
             }
 
@@ -326,6 +356,16 @@ class LinkTokenController
     public static function countriesUnsupported(): JsonResponse
     {
         return response()->json(['error' => 'countries_unsupported', 'message' => ErrorCatalog::COUNTRY_UNSUPPORTED_MESSAGE], 409);
+    }
+
+    public static function countryNotEnabled(): JsonResponse
+    {
+        return response()->json(['error' => 'country_not_enabled', 'message' => ErrorCatalog::COUNTRY_NOT_ENABLED_MESSAGE], 409);
+    }
+
+    public static function countryOrProductUnavailable(): JsonResponse
+    {
+        return response()->json(['error' => 'country_or_product_unavailable', 'message' => ErrorCatalog::COUNTRY_OR_PRODUCT_MESSAGE], 409);
     }
 
     public static function unavailable(): JsonResponse

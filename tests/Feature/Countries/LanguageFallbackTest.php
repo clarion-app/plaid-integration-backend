@@ -170,6 +170,10 @@ class LanguageFallbackTest extends TestCase
     #[Test]
     public function a_refusal_naming_the_countries_is_not_a_language_refusal(string $mode, ?string $product): void
     {
+        // With every optional product off, the first call is the transactions-only one, so the country refusal ends the click.
+        foreach (['liabilities', 'investments', 'statements'] as $optional) {
+            config(["plaid-integration.{$optional}_on_new_links" => false]);
+        }
         [$owner, $body] = $this->askerFor($mode, $product, 'US,GB');
         $this->tokenAnswers($this->countryRefusal());
 
@@ -185,6 +189,10 @@ class LanguageFallbackTest extends TestCase
     #[Test]
     public function a_refusal_naming_both_fields_under_other_countries_is_a_country_refusal_and_is_not_retried(string $mode, ?string $product): void
     {
+        // With every optional product off, the first call is the transactions-only one, so the country refusal ends the click.
+        foreach (['liabilities', 'investments', 'statements'] as $optional) {
+            config(["plaid-integration.{$optional}_on_new_links" => false]);
+        }
         [$owner, $body] = $this->askerFor($mode, $product, 'US,GB');
         $both = $this->refusal('INVALID_REQUEST', 'INVALID_FIELD') + [
             'error_message' => 'country_codes and language are not a supported pair; secret '.self::SENTINEL_SECRET,
