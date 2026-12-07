@@ -2,23 +2,27 @@
 
 namespace Tests\Feature\Statements;
 
+use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Statements\DocumentCipherException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Support\Fixtures\PlaidResponses;
-use Tests\Support\HandlesStatementDocuments;
+use Tests\Feature\Concerns\DownloadsStatements;
+use Tests\Support\ScriptedPlaidTransport;
 use Tests\TestCase;
 
 /**
- * Documents at rest (G20, FR-025), through the sink and the store, with no
- * command yet: nothing readable is ever on disk, and a file opens only for the
- * key and the statement it was written for. The served-file cases are added
- * with the document route.
+ * Documents at rest (G20, FR-025): through the sink and the store, nothing
+ * readable is ever on disk, and a file opens only for the key and the
+ * statement it was written for. The feature cases at the end follow a
+ * document the real command and the queued job downloaded from the stand-in
+ * and read it back through the route.
  */
 class StatementEncryptionTest extends TestCase
 {
-    use HandlesStatementDocuments;
+    use DownloadsStatements;
 
     private const STATEMENT = '88888888-8888-4888-8888-888888888888';
 
@@ -160,6 +164,87 @@ class StatementEncryptionTest extends TestCase
             $this->assertTrue($store->verify($keep, self::STATEMENT), 'the unnamed document is intact');
         } finally {
             @unlink($outside);
+        }
+    }
+
+    // ---- the feature half: a real download, read back through the route -------------------------
+
+    /** A user with a consenting link, the stand-in answering with a unique marker in every document. @return array{0: User, 1: \Tests\Support\PlaidStandInServer, 2: string} */
+    private function downloadedWithMarker(int $count = 1): array
+    {
+        $this->travelTo(Carbon::parse('2026-12-06 09:00:00'));
+        $owner = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $marker = 'MARKER-'.bin2hex(random_bytes(8));
+        $this->consentedStatementLink($owner, $this->scriptPlaidRoutes());
+        $server = $this->downloadStandIn(['mode' => 'statement_pdf', 'marker' => $marker, 'size' => 90000]);
+        $this->runStatementCheck();
+        for ($i = 0; $i < $count; $i++) {
+            if ($this->queuedDownloadJobs() === 0) {
+                $this->runStatementCheck();
+            }
+            $this->workStatementQueueOnce();
+        }
+        $this->assertCount($count, $this->plaidIdsInState('stored'), 'premise: the documents are stored');
+
+        return [$owner, $server, $marker];
+    }
+
+    #[Test]
+    public function after_a_real_download_neither_the_marker_nor_the_pdf_header_is_in_any_file_under_the_store_or_the_temporary_directory(): void
+    {
+        [$owner, $server, $marker] = $this->downloadedWithMarker();
+
+        $this->assertNotEmpty($this->storeListing(), 'premise: a document is in the store');
+        $this->assertSame(hash('sha256', $server->downloadedBytes(self::STAND_IN_ORDER[0])), hash('sha256', $this->servedBytes($this->documentOf($owner, self::STAND_IN_ORDER[0]))), 'premise: the route returns the plaintext, which holds the marker');
+        $this->assertStringContainsString($marker, $server->downloadedBytes(self::STAND_IN_ORDER[0]));
+        $this->assertNoPlaintextOnDisk([$marker], 'after a real download');
+    }
+
+    #[Test]
+    public function a_stored_file_moved_onto_another_statements_download_row_is_a_500_with_no_byte(): void
+    {
+        [$owner, $server] = $this->downloadedWithMarker(2);
+        [$first, $second] = [self::STAND_IN_ORDER[0], self::STAND_IN_ORDER[1]];
+        $this->documentOf($owner, $first)->assertOk();
+        $firstFile = $this->downloadRowOf($owner, $first)['file_name'];
+        $secondId = \ClarionApp\PlaidIntegration\Support\DeterministicId::statement((string) $owner->id, $second);
+        DB::table('plaid_statement_downloads')->where('statement_id', $secondId)->update(['file_name' => $firstFile]);
+
+        $response = $this->documentOf($owner, $second);
+
+        $this->assertSame(500, $response->getStatusCode());
+        $this->assertSame(['error' => 'document_unreadable'], $response->json());
+        $this->assertStringNotContainsString('%PDF', $response->getContent());
+    }
+
+    #[Test]
+    public function with_the_app_key_rotated_and_the_old_key_listed_the_stored_document_is_served_unchanged(): void
+    {
+        [$owner, $server] = $this->downloadedWithMarker();
+        $plain = hash('sha256', $server->downloadedBytes(self::STAND_IN_ORDER[0]));
+        $this->assertSame($plain, hash('sha256', $this->servedBytes($this->documentOf($owner, self::STAND_IN_ORDER[0]))), 'premise: served before the rotation');
+        $old = config('app.key');
+
+        config(['app.key' => 'base64:'.base64_encode(random_bytes(32)), 'app.previous_keys' => [$old]]);
+
+        $response = $this->documentOf($owner, self::STAND_IN_ORDER[0]);
+        $response->assertOk();
+        $this->assertSame($plain, hash('sha256', $this->servedBytes($response)));
+
+        config(['app.previous_keys' => []]);
+        $this->assertSame(500, $this->documentOf($owner, self::STAND_IN_ORDER[0])->getStatusCode(), 'with the old key dropped it cannot be read');
+    }
+
+    #[Test]
+    public function the_stored_files_are_0600_and_their_directory_0700(): void
+    {
+        $this->downloadedWithMarker(2);
+
+        $this->assertNotEmpty($this->storeListing(), 'premise: files exist');
+        $this->assertSame(0700, fileperms($this->statementStore()->directory()) & 0777);
+        foreach (array_keys($this->storeListing()) as $name) {
+            $this->assertSame(0600, fileperms($this->statementStore()->path($name)) & 0777, "{$name}");
         }
     }
 }

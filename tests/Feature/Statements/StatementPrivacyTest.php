@@ -8,7 +8,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Test;
-use Tests\Feature\Concerns\ChecksStatements;
+use Tests\Feature\Concerns\DownloadsStatements;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\Support\ScriptedPlaidTransport;
 use Tests\TestCase;
@@ -18,11 +18,14 @@ use Tests\TestCase;
  * never carries the owner's link, accounts or statements; another user's link
  * or account is a 404, never a 403 and never an empty list; with no sign-in
  * the answer is the usual 401. The data is written by the real
- * `plaid:check-statements`; every read is a route.
+ * `plaid:check-statements`; every read is a route. The document half (the end
+ * of the class) holds the same for the document route: another user's id and
+ * an unknown id are the same 404 and no file is opened, a trashed statement
+ * is a 404 and a request with no sign-in is the usual 401.
  */
 class StatementPrivacyTest extends TestCase
 {
-    use ChecksStatements;
+    use DownloadsStatements;
 
     private User $owner;
     private User $other;
@@ -139,5 +142,96 @@ class StatementPrivacyTest extends TestCase
         foreach (['acc-owner', 'stmt-owner', $this->ownerItem] as $word) {
             $this->assertStringNotContainsString($word, $filtered->getContent());
         }
+    }
+
+    // ---- the document half ----------------------------------------------------------------------
+
+    /** Store each link's two documents through the scripted transport and real workers. */
+    private function storeBothUsersDocuments(): void
+    {
+        $this->answerStatementPdf($this->plaid, fn (string $plaidId) => PlaidResponses::statementPdf(3000, $plaidId));
+        $this->runStatementDownloads();
+        $this->assertSame(4, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'premise: all four documents are stored');
+        $this->assertNoFailedJobs();
+    }
+
+    private function idOf(User $user, string $key, string $period): string
+    {
+        return DeterministicId::statement((string) $user->id, 'stmt-'.$key.'-'.$period);
+    }
+
+    #[Test]
+    public function another_users_statement_id_and_a_random_id_answer_the_same_404_and_no_file_is_opened(): void
+    {
+        $this->storeBothUsersDocuments();
+        $ownersId = $this->idOf($this->owner, 'owner', 'march');
+        $this->openStatement($this->owner, $ownersId)->assertOk();
+        $store = $this->statementStore()->directory();
+        chmod($store, 0000);
+        try {
+            $this->assertFalse(is_readable($store), 'premise: the store cannot be read at all');
+
+            $foreign = $this->openStatement($this->other, $ownersId);
+            $unknown = $this->openStatement($this->other, (string) Str::uuid());
+
+            $this->assertSame(404, $foreign->getStatusCode(), 'not 500: the store was never opened');
+            $this->assertSame(404, $unknown->getStatusCode());
+            $this->assertSame(['error' => 'not_found'], $foreign->json());
+            $this->assertSame($unknown->getContent(), $foreign->getContent(), 'one body for both');
+            $this->assertStringNotContainsString('%PDF', $foreign->getContent());
+        } finally {
+            chmod($store, 0700);
+        }
+        $this->openStatement($this->owner, $ownersId)->assertOk();
+    }
+
+    #[Test]
+    public function the_other_user_cannot_open_the_owners_document_with_the_download_flag_either_and_each_opens_their_own(): void
+    {
+        $this->storeBothUsersDocuments();
+
+        foreach ([true, false] as $download) {
+            $this->openStatement($this->other, $this->idOf($this->owner, 'owner', 'april'), $download)->assertStatus(404);
+            $this->openStatement($this->owner, $this->idOf($this->other, 'other', 'april'), $download)->assertStatus(404);
+        }
+        $this->assertStringContainsString('stmt-other-april', $this->openStatement($this->other, $this->idOf($this->other, 'other', 'april'))->streamedContent());
+        $this->assertStringContainsString('stmt-owner-april', $this->openStatement($this->owner, $this->idOf($this->owner, 'owner', 'april'))->streamedContent());
+    }
+
+    #[Test]
+    public function a_trashed_statement_is_a_404_not_found_even_though_its_file_is_still_there(): void
+    {
+        $this->storeBothUsersDocuments();
+        $id = $this->idOf($this->owner, 'owner', 'march');
+        $this->openStatement($this->owner, $id)->assertOk();
+        $files = $this->storeListing();
+        DB::table('plaid_statements')->where('id', $id)->update(['deleted_at' => Carbon::now()]);
+
+        $response = $this->openStatement($this->owner, $id);
+
+        $this->assertSame(404, $response->getStatusCode());
+        $this->assertSame(['error' => 'not_found'], $response->json());
+        $this->assertSame($files, $this->storeListing(), 'premise: the file is still on disk');
+    }
+
+    #[Test]
+    public function with_no_sign_in_the_document_route_is_the_usual_401_json_with_no_document_byte(): void
+    {
+        $this->storeBothUsersDocuments();
+        $id = $this->idOf($this->owner, 'owner', 'march');
+        $this->openStatement($this->owner, $id)->assertOk();
+        $this->app['auth']->forgetGuards();
+        $items = $this->getJson($this->api('/items'));
+        $this->assertSame(401, $items->getStatusCode(), 'premise: an existing route answers 401 without a sign-in');
+
+        $response = $this->get($this->api('/statements/'.$id.'/document'), ['Accept' => 'application/pdf']);
+        $download = $this->get($this->api('/statements/'.$id.'/document?download=1'));
+
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame(401, $download->getStatusCode());
+        $this->assertSame($items->getContent(), $response->getContent(), 'the same refusal body as the other routes');
+        $this->assertStringContainsString('application/json', (string) $response->headers->get('Content-Type'));
+        $this->assertStringNotContainsString('%PDF', $response->getContent());
+        $this->assertStringNotContainsString('stmt-owner', $response->getContent());
     }
 }

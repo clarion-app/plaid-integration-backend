@@ -8,7 +8,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
-use Tests\Feature\Concerns\ChecksStatements;
+use Tests\Feature\Concerns\DownloadsStatements;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\Support\PlaidStandInServer;
 use Tests\Support\ScriptedPlaidTransport;
@@ -19,12 +19,15 @@ use Tests\TestCase;
  * link made the way a user makes it (POST /items and its queued first
  * download), asked for by the real `plaid:check-statements` and read through
  * the real routes. Successes of /statements/list are scripted at the HTTP
- * transport, or come from the local stand-in through the real client; no
- * document is downloaded here.
+ * transport, or come from the local stand-in through the real client. The
+ * document half (the end of the class) follows the same link on to its stored
+ * documents: the command requests each download, a real worker runs the
+ * queued job against the stand-in, and the owner opens the document through
+ * its route.
  */
 class StatementJourneyTest extends TestCase
 {
-    use ChecksStatements;
+    use DownloadsStatements;
 
     private const T0 = '2026-12-06 09:00:00';
 
@@ -347,5 +350,170 @@ class StatementJourneyTest extends TestCase
         $this->assertTrue($block['consent_offered']);
         $this->assertNull($block['checked_at']);
         $this->assertSame([], $this->plaid->unscriptedCalls());
+    }
+
+    // ---- the document half ---------------------------------------------------------------------
+
+    /** A consenting link whose list and downloads the stand-in answers. */
+    private function linkWithDocuments(): array
+    {
+        $itemId = $this->linkWithStatementAccounts($this->owner, $this->plaid);
+        $this->recordStatementConsent([$itemId]);
+
+        return [$itemId, $this->downloadStandIn()];
+    }
+
+    #[Test]
+    public function the_command_requests_one_download_a_run_and_every_listed_document_is_stored_newest_period_first(): void
+    {
+        [$itemId, $server] = $this->linkWithDocuments();
+
+        $this->runStatementCheck();
+        $this->assertSame(1, $this->queuedDownloadJobs(), 'the check that found waiting statements requested one download');
+        $this->runStatementCheck();
+        $this->assertSame(1, $this->queuedDownloadJobs(), 'a second run while it is queued requests no other: one job per node');
+
+        $this->workQueueOnce();
+        $first = $this->plaidIdsInState('stored');
+        $this->assertSame([self::STAND_IN_ORDER[0]], $first, 'the first stored document is of the newest period');
+
+        $ran = $this->runStatementDownloads();
+        $this->assertSame(7, $ran, 'the other seven documents, one job per run');
+        $this->assertNoFailedJobs();
+
+        $ids = self::STAND_IN_ORDER;
+        $sorted = $ids;
+        sort($sorted);
+        $this->assertSame($sorted, $this->plaidIdsInState('stored'), 'every listed statement of a held account is stored');
+        $counts = $server->statementDownloads();
+        ksort($counts);
+        $this->assertSame(array_fill_keys($sorted, 1), $counts, 'the stand-in counted exactly one download per statement');
+        $asked = array_map(fn (array $body) => $body['statement_id'], $this->statementRequests($server, self::STATEMENTS_DOWNLOAD_PATH));
+        $this->assertSame($ids, $asked, 'asked newest period first, then by Plaid id');
+        $this->assertSame([], $this->plaidIdsInState('waiting'));
+    }
+
+    #[Test]
+    public function each_stored_statement_has_its_state_size_time_and_one_encrypted_file_and_no_other_file_exists(): void
+    {
+        [$itemId, $server] = $this->linkWithDocuments();
+        $this->runStatementDownloads();
+
+        $snapshot = $this->statementSnapshot($itemId);
+        $this->assertCount(8, $snapshot['statements']);
+        $this->assertCount(8, $snapshot['downloads']);
+        foreach (self::STAND_IN_ORDER as $plaidId) {
+            $row = $this->statementRow($plaidId);
+            $plain = $server->downloadedBytes($plaidId);
+            $this->assertNotSame('', $plain, "premise: the stand-in served {$plaidId}");
+            $this->assertSame('stored', $row['document_state'], $plaidId);
+            $this->assertSame(strlen($plain), (int) $row['document_bytes'], "{$plaidId}: the plaintext size");
+            $this->assertSame(Carbon::now()->toDateTimeString(), Carbon::parse($row['stored_at'])->toDateTimeString(), "{$plaidId}: stored_at is the time of the record");
+
+            $download = $this->downloadRowOf($this->owner, $plaidId);
+            $this->assertNotNull($download, "{$plaidId}: this node's download row");
+            $this->assertSame('stored', $download['outcome']);
+            $this->assertNull($download['next_attempt_at']);
+            $this->assertMatchesRegularExpression('/^[0-9a-f-]{36}\.cps$/', (string) $download['file_name']);
+            $this->assertGreaterThan(strlen($plain), (int) $download['file_bytes'], 'the file is the encrypted size, larger than the plaintext');
+            $this->assertSame((int) $download['file_bytes'], $snapshot['store'][$download['file_name']] ?? -1, 'the file on disk has the recorded size');
+        }
+        $this->assertCount(8, $snapshot['store'], 'one file per stored statement');
+        foreach (array_keys($snapshot['store']) as $name) {
+            $this->assertMatchesRegularExpression('/^[0-9a-f-]{36}\.cps$/', $name, 'and no other file');
+        }
+    }
+
+    #[Test]
+    public function the_list_shows_every_stored_statement_as_openable_with_its_size_and_the_link_block_shows_the_time_it_last_stored_one(): void
+    {
+        [$itemId, $server] = $this->linkWithDocuments();
+        $this->runStatementDownloads();
+
+        $seen = 0;
+        foreach ($this->listStatements($this->owner)['accounts'] as $account) {
+            foreach ($account['statements'] as $statement) {
+                $seen++;
+                $this->assertSame(self::DOCUMENT_KEYS, array_keys($statement['document']), 'exactly the five document keys');
+                $this->assertSame('stored', $statement['document']['state']);
+                $this->assertNull($statement['document']['message']);
+                $this->assertTrue($statement['document']['openable']);
+                $this->assertSame(Carbon::now()->toIso8601ZuluString(), $statement['document']['stored_at']);
+                $this->assertIsInt($statement['document']['bytes']);
+                $this->assertGreaterThan(0, $statement['document']['bytes']);
+            }
+        }
+        $this->assertSame(8, $seen, 'premise: every statement was examined');
+
+        $block = $this->statementLinkOf($this->owner, $itemId)['statements'];
+        $this->assertSame(Carbon::now()->toIso8601ZuluString(), $block['last_stored_at']);
+        $this->assertFalse($block['downloading'], 'nothing is downloading at rest');
+    }
+
+    #[Test]
+    public function the_document_route_answers_the_stand_ins_exact_bytes_inline_and_as_an_attachment_with_the_file_name(): void
+    {
+        [$itemId, $server] = $this->linkWithDocuments();
+        $this->runStatementDownloads();
+
+        foreach (['stmt-checking-2026-03', 'stmt-card-2026-03', 'stmt-checking-2026-01'] as $plaidId) {
+            $expected = hash('sha256', $server->downloadedBytes($plaidId));
+            $inline = $this->documentOf($this->owner, $plaidId);
+            $inline->assertOk();
+            $this->assertSame($expected, hash('sha256', $inline->streamedContent()), "{$plaidId}: byte for byte");
+            $this->assertStringStartsWith('inline;', (string) $inline->headers->get('Content-Disposition'));
+            $this->assertSame('application/pdf', $inline->headers->get('Content-Type'));
+        }
+
+        $attachment = $this->documentOf($this->owner, 'stmt-checking-2026-03', download: true);
+        $attachment->assertOk();
+        $disposition = (string) $attachment->headers->get('Content-Disposition');
+        $account = DB::table('plaid_accounts')->where('plaid_account_id', 'acc-checking')->first();
+        $this->assertNotNull($account, 'premise: the account row');
+        $this->assertStringStartsWith('attachment;', $disposition);
+        $this->assertStringContainsString($account->name.' '.$account->mask.' 2026-03.pdf', $disposition, 'the R10 file name: account name, mask, period');
+        $this->assertStringNotContainsString('stmt-checking-2026-03', $disposition, 'never the Plaid statement id');
+        $this->assertSame(hash('sha256', $server->downloadedBytes('stmt-checking-2026-03')), hash('sha256', $attachment->streamedContent()));
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function linkStates(): array
+    {
+        return ['an active link' => ['active'], 'a failed link' => ['failed'], 'a link that needs attention' => ['needs_attention'], 'a link removed with its data kept' => ['removed']];
+    }
+
+    #[Test]
+    #[DataProvider('linkStates')]
+    public function a_stored_document_is_served_offline_whatever_the_link_has_become(string $scenario): void
+    {
+        [$itemId, $server] = $this->linkWithDocuments();
+        $this->runStatementDownloads();
+        $expected = hash('sha256', $server->downloadedBytes('stmt-checking-2026-03'));
+        $this->assertSame(8, count($this->plaidIdsInState('stored')), 'premise: stored');
+
+        if ($scenario === 'failed') {
+            $server->scriptFor('/transactions/sync', ['mode' => 'plaid_error', 'status' => 500, 'error_type' => 'API_ERROR', 'error_code' => 'INTERNAL_SERVER_ERROR', 'display_message' => null]);
+            $this->requestSync($itemId);
+            $this->workQueueOnce();
+            $this->assertSame('failed', DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('status'), 'premise: a real transient download failure');
+        } elseif ($scenario === 'needs_attention') {
+            $server->scriptFor('/transactions/sync', ['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'ITEM_LOGIN_REQUIRED', 'display_message' => null]);
+            $this->requestSync($itemId);
+            $this->workQueueOnce();
+            $this->assertSame('needs_attention', DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('status'), 'premise: a real item error');
+        } elseif ($scenario === 'removed') {
+            $this->actingAs($this->owner, 'api')->deleteJson($this->api('/items/'.$itemId.'?keep_data=true'))->assertStatus(202);
+            $this->workQueueOnce();
+            $this->assertSame('disconnected', DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('status'), 'premise: removed with its data kept');
+        } else {
+            $this->assertSame('active', DB::table('plaid_item_sync_states')->where('plaid_item_id', $itemId)->value('status'), 'premise');
+        }
+
+        $server->stop();
+        PlaidStandInServer::bindRefused($this->app);
+
+        $response = $this->documentOf($this->owner, 'stmt-checking-2026-03');
+        $response->assertOk();
+        $this->assertSame($expected, hash('sha256', $response->streamedContent()), 'the same bytes, with no Plaid reachable');
     }
 }

@@ -14,6 +14,8 @@ use Psr\Http\Message\RequestInterface;
 use Tests\RealDatabase\Concerns\ConsentsOnMariaDb;
 use Tests\RealDatabase\Concerns\MakesHealthLinks;
 use Tests\RealDatabase\Concerns\MakesStatementLinks;
+use Tests\RealDatabase\Concerns\RunsStatementDownloadsOnMariaDb;
+use ClarionApp\PlaidIntegration\Sync\SyncDispatcher;
 use Tests\Support\Fixtures\PlaidResponses;
 use Tests\Support\ScriptedPlaidTransport;
 
@@ -32,11 +34,17 @@ use Tests\Support\ScriptedPlaidTransport;
  * 4. two links of two owners starting it at once;
  * 5. a statements claim, a liabilities check and an investments check of one
  *    link at once: they queue on the link's sync-state lock in one order.
+ *
+ * The records half (the end of the class) adds the document records: two
+ * links' records under the store lock, a record beside a list record of
+ * another link, a record beside a transaction download of its own link, and
+ * two links asking for a download job at once. Their children hold at the
+ * moment their answer has arrived, against the stand-in Plaid.
  */
 #[Group('real-db')]
 class StatementCrossLinkLockTest extends RealDatabaseTestCase
 {
-    use MakesHealthLinks, ConsentsOnMariaDb, MakesStatementLinks;
+    use MakesHealthLinks, ConsentsOnMariaDb, MakesStatementLinks, RunsStatementDownloadsOnMariaDb;
 
     private const KEYS = ['x1', 'x2'];
 
@@ -362,6 +370,159 @@ class StatementCrossLinkLockTest extends RealDatabaseTestCase
                 $this->assertSame('', trim((string) file_get_contents($file)), basename($file).': nothing was logged as an error or warning');
             }
         } finally {
+            $this->removeDir($dir);
+        }
+    }
+
+    // ---- the records half ------------------------------------------------------------------------
+
+    /** @return array{0: string, 1: string} two links of two owners, never listed, holding the stand-in's accounts */
+    private function recordLinks(): array
+    {
+        $this->ownerWithKeys();
+        $a = $this->standInLinkOnMariaDb('k1', ['checking']);
+        $this->ownerWithKeys();
+        $b = $this->standInLinkOnMariaDb('k2', ['savings']);
+
+        return [$a, $b];
+    }
+
+    #[Test]
+    public function two_links_document_records_at_once_under_the_store_lock_both_first_time_do_not_deadlock(): void
+    {
+        $this->requireFork();
+        [$a, $b] = $this->recordLinks();
+        $dir = $this->tempDir('plaid-statement-records');
+        $server = $this->startStandInOnMariaDb();
+
+        try {
+            $this->listStatementsOnMariaDb();
+            $this->assertSame(0, DB::table('plaid_statement_store_locks')->count(), 'premise: no store lock row');
+            $this->pushDownloadJobs($a, 1);
+            $this->pushDownloadJobs($b, 1);
+            $this->meetWhenAnswered(['/statements/download'], 2);
+            $before = $this->deadlocks();
+
+            $values = $this->forkTogether($dir, ['first' => $this->workerCallable(), 'second' => $this->workerCallable()], meet: true);
+
+            $this->assertSame(['first' => 0, 'second' => 0], $values);
+            $this->assertCount(2, glob("{$dir}/answered-*") ?: [], 'premise: both records began together');
+            $this->assertSame($before, $this->deadlocks(), 'no deadlock');
+            $this->assertSame([], $this->childErrors($dir));
+            $this->assertSame(2, DB::table('plaid_statements')->where('document_state', 'stored')->count(), 'both stored');
+            $this->assertCount(2, $this->storeFileNames());
+            $this->assertSame(1, DB::table('plaid_statement_store_locks')->where('name', 'store')->count(), 'one lock row, made by whichever record came first');
+        } finally {
+            $server->stop();
+            $this->removeDir($dir);
+        }
+    }
+
+    #[Test]
+    public function a_document_record_and_a_list_record_of_another_link_at_once_do_not_deadlock(): void
+    {
+        $this->requireFork();
+        [$a, $b] = $this->recordLinks();
+        $dir = $this->tempDir('plaid-statement-record-list');
+        $server = $this->startStandInOnMariaDb();
+
+        try {
+            // Link A is listed; link B is not.
+            DB::table('plaid_statement_checks')->delete();
+            DB::table('plaid_items')->where('id', $b)->update(['consented_products' => 'transactions']);
+            $this->listStatementsOnMariaDb();
+            DB::table('plaid_items')->where('id', $b)->update(['consented_products' => 'statements,transactions']);
+            $this->assertSame(0, DB::table('plaid_statements')->where('plaid_item_id', $b)->count(), 'premise: link B has not been listed');
+            $this->assertGreaterThan(0, DB::table('plaid_statements')->where('plaid_item_id', $a)->count(), 'premise: link A has');
+            $this->pushDownloadJobs($a, 1);
+            $this->meetWhenAnswered(['/statements/download', '/statements/list'], 2);
+            $before = $this->deadlocks();
+
+            $values = $this->forkTogether($dir, ['record' => $this->workerCallable(), 'list' => fn () => Artisan::call('plaid:check-statements')], meet: true);
+
+            $this->assertSame(['record' => 0, 'list' => 0], $values);
+            $this->assertCount(2, glob("{$dir}/answered-*") ?: [], 'premise: the record and the list record began together');
+            $this->assertSame($before, $this->deadlocks(), 'no deadlock');
+            $this->assertSame([], $this->childErrors($dir));
+            $this->assertSame(1, DB::table('plaid_statements')->where('plaid_item_id', $a)->where('document_state', 'stored')->count(), 'the document of link A is stored');
+            $this->assertGreaterThan(0, DB::table('plaid_statements')->where('plaid_item_id', $b)->count(), 'the list of link B is recorded');
+            $lists = array_filter($server->requests(), fn (array $r) => $r['path'] === '/statements/list');
+            $this->assertCount(2, $lists, 'one list for each link, no more');
+        } finally {
+            $server->stop();
+            $this->removeDir($dir);
+        }
+    }
+
+    #[Test]
+    public function a_document_record_and_a_transaction_download_of_the_same_link_at_once_do_not_deadlock(): void
+    {
+        $this->requireFork();
+        $this->ownerWithKeys();
+        $a = $this->standInLinkOnMariaDb('k3', ['checking']);
+        $dir = $this->tempDir('plaid-statement-record-sync');
+        $server = $this->startStandInOnMariaDb();
+        $server->scriptFor('/transactions/sync', ['mode' => 'ok_json', 'body' => PlaidResponses::syncPage(nextCursor: 'cursor-k3-next', updateStatus: 'HISTORICAL_UPDATE_COMPLETE')['body']]);
+        $server->scriptFor('/accounts/get', ['mode' => 'ok_json', 'body' => PlaidResponses::accountsGet([
+            PlaidResponses::account('acc-checking', name: 'Fixture checking', mask: '0000'),
+        ], 'item-k3')['body']]);
+
+        try {
+            $this->listStatementsOnMariaDb();
+            $this->pushDownloadJobs($a, 1);
+            $this->assertSame(SyncDispatcher::QUEUED, $this->app->make(SyncDispatcher::class)->request($a), 'premise: a transaction download is queued behind it');
+            $this->assertSame(2, DB::table('jobs')->count());
+            $this->meetWhenAnswered(['/statements/download', '/transactions/sync'], 2);
+            $before = $this->deadlocks();
+
+            $values = $this->forkTogether($dir, ['one' => $this->workerCallable(), 'two' => $this->workerCallable()], meet: true);
+
+            $this->assertSame(['one' => 0, 'two' => 0], $values);
+            $this->assertCount(2, glob("{$dir}/answered-*") ?: [], 'premise: the record and the transaction download were together');
+            $this->assertSame($before, $this->deadlocks(), 'no deadlock');
+            $this->assertSame([], $this->childErrors($dir));
+            $this->assertSame(1, DB::table('plaid_statements')->where('plaid_item_id', $a)->where('document_state', 'stored')->count(), 'the document is stored');
+            $syncs = array_filter($server->requests(), fn (array $r) => $r['path'] === '/transactions/sync');
+            $this->assertCount(1, $syncs, 'and the transaction download ran');
+            $this->assertSame([], DB::table('failed_jobs')->pluck('exception')->all());
+        } finally {
+            $server->stop();
+            $this->removeDir($dir);
+        }
+    }
+
+    #[Test]
+    public function two_links_asking_for_a_download_job_at_once_with_no_queue_row_queue_exactly_one(): void
+    {
+        $this->requireFork();
+        [$a, $b] = $this->recordLinks();
+        $dir = $this->tempDir('plaid-statement-request');
+        $server = $this->startStandInOnMariaDb();
+
+        try {
+            $this->listStatementsOnMariaDb();
+            $before = $this->deadlocks();
+            for ($round = 1; $round <= 5; $round++) {
+                $this->clearDownloadQueue();
+                if ($round === 1) {
+                    $this->assertSame(0, DB::table('plaid_statement_store_locks')->where('name', 'queue')->count(), 'premise: no queue row yet');
+                }
+                $this->assertSame(0, DB::table('jobs')->count(), "round {$round}: premise: an empty queue");
+
+                $values = $this->forkTogether($dir, [
+                    'a' => fn () => $this->app->make(SyncDispatcher::class)->requestStatementDownload($a),
+                    'b' => fn () => $this->app->make(SyncDispatcher::class)->requestStatementDownload($b),
+                ]);
+
+                $answers = array_values($values);
+                sort($answers);
+                $this->assertSame(['already_queued', 'queued'], $answers, "round {$round}: one request went through, the other was refused");
+                $this->assertSame(1, DB::table('jobs')->where('payload', 'like', '%DownloadStatementJob%')->count(), "round {$round}: exactly one job queued");
+                $this->assertSame($before, $this->deadlocks(), "round {$round}: no deadlock");
+            }
+            $this->assertSame([], $this->childErrors($dir));
+        } finally {
+            $server->stop();
             $this->removeDir($dir);
         }
     }

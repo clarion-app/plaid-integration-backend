@@ -148,7 +148,9 @@
  *                       (N: the connection closes after N bytes),
  *                       `pause_mid_body` (N: after N bytes the server waits
  *                       for PLAID_STANDIN_CONTROL . '.release'),
- *                       `sleep_past_timeout` (seconds before the answer).
+ *                       `sleep_past_timeout` (seconds before the answer),
+ *                       `pdf_offset` (N: N spaces before the `%PDF-` frame,
+ *                       so the marker starts at offset N).
  *                       Every /statements/download request is counted per
  *                       `statement_id` in PLAID_STANDIN_CONTROL . '.downloads'
  *                       and the exact bytes served are kept in
@@ -997,7 +999,7 @@ function serveStatementPdf(array $options, string $statementId): void
     } elseif ($notPdf === 'empty') {
         $bytes = '';
     } else {
-        $bytes = statementStandInPdf($size, (string) ($options['marker'] ?? $statementId));
+        $bytes = str_repeat(' ', max(0, (int) ($options['pdf_offset'] ?? 0))).statementStandInPdf($size, (string) ($options['marker'] ?? $statementId));
     }
 
     $digest = hash('sha256', $bytes, true);
