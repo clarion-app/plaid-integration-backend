@@ -7,6 +7,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Plaid\PlaidClientFactory;
 use ClarionApp\PlaidIntegration\Plaid\PlaidError;
+use ClarionApp\PlaidIntegration\Statements\StatementAnswer;
 use ClarionApp\PlaidIntegration\Statements\StatementStore;
 use ClarionApp\PlaidIntegration\Sync\ConsentedProducts;
 use ClarionApp\PlaidIntegration\Sync\StatementAccounts;
@@ -285,8 +286,8 @@ class CheckStatementsCommand extends Command
 
         $created = $writer->recordList($itemId, $claim->attemptId, $answer, $error, Carbon::now());
 
-        // The refresh follows a successful list of the same claim, never a failed one.
-        if ($error === null && $answer !== null && $claim->refreshAllowed) {
+        // The refresh follows a list that succeeded with a valid answer, never a failed or malformed one.
+        if ($error === null && $answer !== null && StatementAnswer::parse($answer) !== null && $claim->refreshAllowed) {
             $this->refresh($factory, $claims, $writer, $itemId, $claim);
         }
 
