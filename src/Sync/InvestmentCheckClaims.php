@@ -117,14 +117,16 @@ final class InvestmentCheckClaims
                 return null;
             }
 
-            // 6. Owed: a never completed, b a consent confirmed since the last request, c a read that failed, stopped part-way or
-            // left a stored window (unless an incomplete read was accepted and
-            // nothing is left to resume), or d the routine check after the daily period.
-            $accepted = $check->gap_noted_at !== null && $check->window_start === null;
+            // 6. Owed: a never completed, b a consent confirmed since the last
+            // request, c a check that failed, was not ready, stopped part-way or
+            // left a stored window, or d the routine check after the daily
+            // period. A read accepted as possibly incomplete ends `ok` with no
+            // window, so it owes no retry of its own; a failed part still does.
             $owed = $check->completed_at === null
                 || self::consentSince($grantedAt, $check->requested_at)
                 || $now->getTimestamp() >= $check->completed_at->getTimestamp() + self::dailySeconds()
-                || (!$accepted && (in_array($check->outcome, self::RETRY_OUTCOMES, true) || $check->window_start !== null));
+                || in_array($check->outcome, self::RETRY_OUTCOMES, true)
+                || $check->window_start !== null;
             if (!$owed) {
                 return null;
             }

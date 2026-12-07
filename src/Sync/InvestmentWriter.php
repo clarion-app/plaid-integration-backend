@@ -65,6 +65,20 @@ final class InvestmentWriter
         $covered = $parsed === null ? 0 : count($parsed['covered']);
         $work = $parsed === null ? [] : $this->securityWork($parsed);
         if (count($work) + 2 * $covered > self::ROWS_PER_RECORD) {
+            // The final transaction still lists every security a holding refers
+            // to, restore-only: one that a removal of another link of the owner
+            // deleted between these transactions (nothing referred to it yet)
+            // is brought back with the holdings that refer to it. It saves
+            // only such a row, so only that race goes past the bound.
+            $restore = [];
+            foreach ($parsed['holdings'] as $list) {
+                foreach ($list as $holding) {
+                    $id = $holding['security_id'] ?? null;
+                    if (is_string($id)) {
+                        $restore[$id] = null;
+                    }
+                }
+            }
             foreach (array_chunk($work, self::ROWS_PER_RECORD, true) as $chunk) {
                 $fresh = DB::transaction(function () use ($itemId, $attemptId, $userId, $chunk, $now) {
                     $locked = $this->begin($itemId, $attemptId);
@@ -81,7 +95,7 @@ final class InvestmentWriter
                     return new HoldingsResult(false);
                 }
             }
-            $work = [];
+            $work = $restore;
         }
 
         $result = DB::transaction(fn () => $this->writeHoldings($itemId, $attemptId, $userId, $parsed, $work, $error, $now));
@@ -128,25 +142,7 @@ final class InvestmentWriter
 
         [$ids, $repeated] = $this->pageIds($answer, $parsed, $userId, $before);
 
-        // Securities first, then the rows; a security a row refers to that the
-        // answer does not describe is listed so a soft-deleted one is restored.
-        $units = [];
-        $listed = [];
-        foreach ($parsed['securities'] as $security) {
-            $listed[$security['id']] = true;
-            $units[] = ['security', $security['id'], $security];
-        }
-        foreach ($parsed['rows'] as $row) {
-            if ($row['security_id'] !== null && !isset($listed[$row['security_id']])) {
-                $listed[$row['security_id']] = true;
-                $units[] = ['security', $row['security_id'], null];
-            }
-        }
-        foreach ($parsed['rows'] as $row) {
-            $units[] = ['row', $row['id'], $row];
-        }
-
-        $chunks = $units === [] ? [[]] : array_chunk($units, self::ROWS_PER_RECORD);
+        $chunks = $this->pageChunks($parsed);
         $last = count($chunks) - 1;
         $outcome = 'next';
         foreach ($chunks as $index => $chunk) {
@@ -163,6 +159,51 @@ final class InvestmentWriter
         }
 
         return new PageResult(false, $outcome === 'next' ? null : $outcome, $ids);
+    }
+
+    /**
+     * The page's record transactions: the securities the answer describes
+     * first, then the rows, at most ROWS_PER_RECORD units each. Every row's
+     * security is in the row's own chunk, described or, when it was
+     * described in an earlier chunk or not at all, as a restore-only unit, so
+     * a security a removal of another link of the owner deleted between two
+     * record transactions (it was referred to by nothing yet) is restored by
+     * the transaction that writes the row referring to it. A restore-only
+     * unit counts towards the bound; it saves only a soft-deleted row.
+     *
+     * @return list<list<array{0: string, 1: string, 2: ?array<string, mixed>}>>
+     */
+    private function pageChunks(array $parsed): array
+    {
+        $chunks = [];
+        $chunk = [];
+        $inChunk = [];
+        $room = function (int $units) use (&$chunks, &$chunk, &$inChunk): void {
+            if (count($chunk) + $units > self::ROWS_PER_RECORD) {
+                $chunks[] = $chunk;
+                $chunk = [];
+                $inChunk = [];
+            }
+        };
+
+        foreach ($parsed['securities'] as $security) {
+            $room(1);
+            $chunk[] = ['security', $security['id'], $security];
+            $inChunk[$security['id']] = true;
+        }
+        foreach ($parsed['rows'] as $row) {
+            $securityId = $row['security_id'];
+            $room(1);
+            if ($securityId !== null && !isset($inChunk[$securityId])) {
+                $room(2);
+                $chunk[] = ['security', $securityId, null];
+                $inChunk[$securityId] = true;
+            }
+            $chunk[] = ['row', $row['id'], $row];
+        }
+        $chunks[] = $chunk;
+
+        return $chunks;
     }
 
     /**

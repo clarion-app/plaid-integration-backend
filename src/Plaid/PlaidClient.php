@@ -197,7 +197,7 @@ class PlaidClient
     /**
      * /investments/holdings/get: every holding, security and investment
      * account of the link. A billed call. account_ids is deliberately not
-     * sent (research R1): an account closed since the last download would
+     * sent: an account closed since the last download would
      * turn the whole answer into an error. Every number in
      * InvestmentAnswer::EXACT_KEYS arrives as the exact string Plaid sent.
      */
@@ -209,7 +209,7 @@ class PlaidClient
     /**
      * /investments/transactions/get: one page of the link's investment
      * transactions between two dates. async_update and account_ids are
-     * deliberately not sent (research R1). The page size is read from config.
+     * deliberately not sent. The page size is read from config.
      */
     public function getInvestmentTransactions(string $accessToken, string $startDate, string $endDate, int $offset): array
     {

@@ -12,7 +12,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Collection;
 
 /**
- * The InvestmentAccount of contracts/api.md: an allow-list over the rows the
+ * One investment account as the Investments list serves it: an allow-list over the rows the
  * controller read together. Any of the account, the link, the holdings row,
  * the receipt row or a security may be missing (a peer, a closed account): a
  * missing one gives null fields, never a crash. No total is ever computed.

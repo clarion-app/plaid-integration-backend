@@ -22,7 +22,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * GET /investments and GET /investments/transactions (contracts/api.md).
+ * GET /investments and GET /investments/transactions.
  * They read only the local database, so they work offline and never cause a
  * Plaid call. Every query is scoped to the caller; another user's link or
  * account is a 404 with the body of an unknown id. Relations are loaded only

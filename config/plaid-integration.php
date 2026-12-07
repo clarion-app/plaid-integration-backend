@@ -178,7 +178,7 @@ return [
     // product. A PHP boolean; false leaves the consent step as the only way.
     'liabilities_on_new_links' => true,
 
-    // Investments (spec 145): hours after a success at which a link is asked
+    // Investments: hours after a success at which a link is asked
     // again (never under 24), least minutes between two requests (never under
     // 60), most requests in 24 hours (1-4), hours a "plan unavailable" or
     // "consent needed" answer is remembered (never under 24), days an

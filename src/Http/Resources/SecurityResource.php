@@ -7,7 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
- * The Security of contracts/api.md: an allow-list. Never the Plaid security
+ * A security as the investment answers serve it: an allow-list. Never the Plaid security
  * id, the owner, the description time or the soft-delete time.
  *
  * @mixin PlaidSecurity

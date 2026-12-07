@@ -517,6 +517,108 @@ class InvestmentRemovalTest extends TestCase
         $this->assertStringNotContainsString('Only P Fund', json_encode($listed));
     }
 
+    /** @return array<string, array{0: string}> */
+    public static function splitRecords(): array
+    {
+        return ['a transactions page' => ['page'], 'a holdings answer' => ['holdings']];
+    }
+
+    /**
+     * A large answer is recorded in several record transactions, the
+     * securities first. A removal of another link of the same owner that
+     * finishes between two of them sees the new securities referred to by
+     * nothing yet and deletes them; the later record transaction that writes
+     * the holdings or transactions referring to them must bring them back.
+     */
+    #[Test]
+    #[DataProvider('splitRecords')]
+    public function a_removal_between_two_record_transactions_of_another_links_answer_never_leaves_a_security_it_refers_to_deleted(string $split): void
+    {
+        $this->checkEveryLink();
+        $this->travel(25)->hours();
+
+        $many = [];
+        if ($split === 'page') {
+            // 3 securities and 100 rows: the first record transaction writes the
+            // securities and 97 rows of sec-b-trade, the second the 3 rows left,
+            // two of them the only ones referring to sec-d-only.
+            $this->traded['b'] = [];
+            for ($i = 1; $i <= 98; $i++) {
+                $this->traded['b'][] = ['itx-b-'.$i, 'sec-b-trade'];
+            }
+            $this->traded['b'][] = ['itx-b-late-1', 'sec-d-only'];
+            $this->traded['b'][] = ['itx-b-late-2', 'sec-d-only'];
+        } else {
+            // 120 new securities: two record transactions of securities, then the holdings.
+            for ($i = 1; $i <= 120; $i++) {
+                $many[] = 'sec-many-'.$i;
+            }
+            $this->plaid->routeAlways(self::HOLDINGS_PATH, function ($request) use ($many) {
+                $this->investmentRequestLog[] = ['path' => self::HOLDINGS_PATH, 'at' => Carbon::now()->getTimestamp()];
+                $key = $this->linkKeyOfToken((string) (json_decode((string) $request->getBody(), true)['access_token'] ?? ''));
+                $account = 'acc-'.$key.'-brokerage';
+                if ($this->onHoldings !== null) {
+                    ($this->onHoldings)($key);
+                }
+                $held = $key === 'b' ? array_map(fn (string $id) => [$id, 1.0], $many) : $this->held[$key];
+                $described = $key === 'b'
+                    ? array_map(fn (string $id) => PlaidResponses::investmentSecurity($id, ['name' => 'Many '.$id, 'ticker_symbol' => strtoupper(substr($id, -4))]), $many)
+                    : array_map(fn (array $h) => $this->describe($h[0], $key), $held);
+
+                return PlaidResponses::investmentHoldings(
+                    [PlaidResponses::account($account, name: 'Fixture brokerage', mask: $this->maskFor($key.'-brokerage'), type: 'investment', subtype: 'brokerage', current: 1000.0, available: null)],
+                    array_map(fn (array $h) => PlaidResponses::investmentHolding($account, $h[0], ['quantity' => $h[1], 'institution_price' => 10.0, 'institution_value' => $h[1] * 10.0, 'cost_basis' => $h[1] * 8.0]), $held),
+                    $described,
+                );
+            });
+        }
+
+        // Armed when Plaid is asked for b's part; fires once, after the first record transaction that follows commits.
+        $armed = false;
+        $removed = [];
+        $arm = function (string $key) use (&$armed): void {
+            if ($key === 'b' && $armed === false) {
+                $armed = true;
+            }
+        };
+        if ($split === 'page') {
+            $this->onTransactions = $arm;
+        } else {
+            $this->onHoldings = $arm;
+        }
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\TransactionCommitted::class, function ($event) use (&$armed, &$removed): void {
+            if ($armed !== true || $event->connection->transactionLevel() !== 0) {
+                return;
+            }
+            $armed = 'fired';
+            $this->remove('a', keepData: false);
+            $removed[] = PlaidItem::withTrashed()->findOrFail($this->links['a'])->trashed();
+        });
+
+        $this->runInvestmentCheck();
+
+        $this->assertSame([true], $removed, 'premise: link a was removed with its data between two record transactions of b');
+        $states = $this->securityStates($this->owner);
+        $this->assertTrue($states['sec-only-a'], 'premise: the removal deleted the security only a referred to');
+        $this->assertNoFailedJobs();
+
+        if ($split === 'page') {
+            $this->assertSame(101, DB::table('plaid_investment_transactions')->where('plaid_item_id', $this->links['b'])->whereNull('deleted_at')->count(), 'premise: every row of b is stored (the 100 of this page and the one of the first check)');
+            $this->assertFalse($states['sec-d-only'], 'the security b\'s later rows refer to is live');
+            $account = (string) DB::table('plaid_accounts')->where('plaid_item_id', $this->links['b'])->where('type', 'investment')->value('id');
+            $rows = $this->listInvestmentTransactions($this->owner, $account, ['per_page' => 100])['data'];
+            $late = array_values(array_filter($rows, fn (array $row) => ($row['security']['name'] ?? null) === 'D Fund'));
+            $this->assertCount(2, $late, 'and both rows are shown with it');
+        } else {
+            $deleted = array_keys(array_filter(array_intersect_key($states, array_flip($many))));
+            $this->assertCount(120, array_intersect_key($states, array_flip($many)), 'premise: the 120 securities are stored');
+            $this->assertSame([], $deleted, 'no security b\'s holdings refer to is deleted');
+            $viaB = $this->investmentAccountIn($this->listInvestments($this->owner), $this->owner, 'acc-b-brokerage');
+            $this->assertCount(120, $viaB['holdings'], 'premise: b holds the 120');
+            $this->assertSame([], array_keys(array_filter($viaB['holdings'], fn (array $h) => $h['security'] === null)), 'every holding is shown with its security');
+        }
+    }
+
     private function applyBlock(string $raw): void
     {
         $block = ['vout' => [['items' => [['data' => bin2hex($raw)]]]]];

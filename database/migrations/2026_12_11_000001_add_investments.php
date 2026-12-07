@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Investments (spec 145): the four bridged tables (securities, the holdings
+ * Investments: the four bridged tables (securities, the holdings
  * set of each investment account, the receipt times of each account and the
  * investment transactions), the per-node unbridged check and owner-lock
  * tables, and whether an institution offers investments.

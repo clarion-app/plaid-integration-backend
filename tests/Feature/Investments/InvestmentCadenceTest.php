@@ -249,6 +249,56 @@ class InvestmentCadenceTest extends TestCase
         $this->assertSame([], $this->plaid->unscriptedCalls());
     }
 
+    /**
+     * A read accepted as possibly incomplete leaves the gap sentence for a
+     * month, but it must not switch the retry off: a later check whose
+     * holdings failed is retried an hour later like any other.
+     */
+    #[Test]
+    public function a_failed_holdings_part_is_retried_after_an_hour_also_while_an_accepted_incomplete_read_is_noted(): void
+    {
+        $id = $this->consentedLink();
+        // One entry served twice on the page: every read of the window repeats an id and ends incomplete.
+        $twice = PlaidResponses::investmentTransaction('itx-twice', 'acc-brokerage', 'sec-fund', '2026-12-01');
+        $this->entries = [$twice, $twice];
+
+        $this->runInvestmentCheck();
+        $this->at(3601);
+        $this->runInvestmentCheck();
+        $this->assertSame(2, (int) $this->checkRow($id)['incomplete_reads'], 'premise: two incomplete reads');
+        // The third read, more than a day after the first, is accepted as possibly incomplete.
+        $this->at(self::DAY + 10);
+        $this->runInvestmentCheck();
+        $this->assertSame(3, $this->asked(), 'premise: three checks');
+        $row = $this->checkRow($id);
+        $this->assertNotNull($row['gap_noted_at'], 'premise: the read was accepted with the gap noted');
+        $this->assertNull($row['window_start'], 'premise: nothing is left to resume');
+        $this->assertSame('ok', $row['outcome'], 'premise: the check completed');
+        $this->assertSame((self::DAY + 10), Carbon::parse((string) $row['completed_at'])->getTimestamp() - $this->t0->getTimestamp(), 'premise: completed at the third check');
+
+        // The owner completes the consent step again an hour later (rule b), and the holdings fail.
+        $this->at(self::DAY + 3700);
+        $this->grantConsentAgain($id);
+        $this->holdings = $this->serverFailure();
+        $this->runInvestmentCheck();
+        $this->assertSame(4, $this->asked(), 'premise: the consent made the check owed');
+        $row = $this->checkRow($id);
+        $this->assertSame(['partial', 'holdings'], [$row['outcome'], $row['failed_part']], 'premise: the holdings part failed and the read was accepted');
+        $this->assertNotNull($row['gap_noted_at'], 'premise: the gap is still noted');
+        $this->assertNull($row['window_start'], 'premise: nothing is left to resume');
+        $this->assertSame('failed', $this->investmentLinkOf($this->owner, $id)['investments']['state'], 'premise: the screen shows the failure');
+
+        $this->holdings = $this->fullHoldingsAnswer();
+        $this->at(self::DAY + 3700 + 3600);
+        $this->runInvestmentCheck();
+        $this->assertSame(4, $this->asked(), 'at exactly one hour after: nothing');
+
+        $this->at(self::DAY + 3700 + 3601);
+        $this->runInvestmentCheck();
+        $this->assertSame(5, $this->asked(), 'one second more than an hour after: the failed holdings are asked again');
+        $this->assertSame('ok', $this->checkRow($id)['outcome'], 'and the retry succeeded');
+    }
+
     // ------------------------------------------------------------------ each comparison decided on a whole second
 
     #[Test]
