@@ -35,6 +35,14 @@ class PlaidError extends RuntimeException
 
     public const DISPLAY_MESSAGE_MAX = 255;
 
+    /** Field names a link-token refusal can name, matched in Plaid's message. */
+    public const FIELD_PATTERNS = [
+        'country_codes' => '/country[_ ]?codes?/i',
+        'language'      => '/language/i',
+    ];
+
+    public const MESSAGE_SCAN_BYTES = 1024;
+
     public function __construct(
         public readonly ?int $httpStatus = null,
         public readonly ?string $errorType = null,
@@ -89,7 +97,32 @@ class PlaidError extends RuntimeException
             errorCode: $code,
             requestId: $requestId,
             displayMessage: $display,
+            namedFields: self::namedFields($type, $body['error_message'] ?? null),
         );
+    }
+
+    /**
+     * Which of the fixed field names Plaid's message mentions. The message is
+     * read only up to its first bytes and is not kept: the result holds
+     * nothing but the constants of FIELD_PATTERNS.
+     *
+     * @return list<string>
+     */
+    private static function namedFields(?string $type, mixed $message): array
+    {
+        if (!in_array($type, ['INVALID_REQUEST', 'INVALID_INPUT'], true) || !is_string($message)) {
+            return [];
+        }
+
+        $scan = substr($message, 0, self::MESSAGE_SCAN_BYTES);
+        $named = [];
+        foreach (self::FIELD_PATTERNS as $field => $pattern) {
+            if (preg_match($pattern, $scan) === 1) {
+                $named[] = $field;
+            }
+        }
+
+        return $named;
     }
 
     /**

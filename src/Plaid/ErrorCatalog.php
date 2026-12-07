@@ -31,11 +31,11 @@ final class ErrorCatalog
 
     public const CONSENT_EXPIRED_MESSAGE = 'Your permission to share this institution\'s data has expired. Use Repair to renew it.';
 
-    public const COUNTRY_UNSUPPORTED_MESSAGE = '';
+    public const COUNTRY_UNSUPPORTED_MESSAGE = 'This installation\'s Plaid country setting includes a country Plaid does not support. The administrator needs to correct it before new institutions can be linked.';
 
-    public const COUNTRY_NOT_ENABLED_MESSAGE = '';
+    public const COUNTRY_NOT_ENABLED_MESSAGE = 'Your Plaid account is not enabled for one of the countries this installation offers. Enable the country in the Plaid dashboard, or ask the administrator to remove it from the country setting.';
 
-    public const COUNTRY_OR_PRODUCT_MESSAGE = '';
+    public const COUNTRY_OR_PRODUCT_MESSAGE = 'One of this installation\'s countries or products could not be used with your Plaid account. Check what is enabled in the Plaid dashboard, or ask the administrator to review the country setting.';
 
     public const TRANSACTIONS_UNAVAILABLE_MESSAGE = 'This institution does not provide transaction history through Plaid.';
 
@@ -82,21 +82,36 @@ final class ErrorCatalog
         return 'Plaid reports that '.$institutionName.' is having problems right now. '.($message ?? '');
     }
 
-    /** @param list<string> $tokenCountries */
+    /**
+     * A link-token refusal that names the country_codes field. Never true for
+     * the default countries, so an unchanged installation classifies exactly
+     * as before.
+     *
+     * @param list<string> $tokenCountries
+     */
     public static function isCountryRefusal(PlaidError $error, array $tokenCountries): bool
     {
-        return false;
+        return $tokenCountries !== PlaidCountries::DEFAULT
+            && in_array('country_codes', $error->namedFields, true);
     }
 
     public static function isLanguageRefusal(PlaidError $error): bool
     {
-        return false;
+        return in_array('language', $error->namedFields, true);
     }
 
-    /** @param list<string> $tokenCountries */
+    /**
+     * A refusal of a token with non-default countries that names no field but
+     * is of the kind a country or product refusal has.
+     *
+     * @param list<string> $tokenCountries
+     */
     public static function isUnnamedCountryOrProductRefusal(PlaidError $error, array $tokenCountries): bool
     {
-        return false;
+        return $tokenCountries !== PlaidCountries::DEFAULT
+            && $error->namedFields === []
+            && (in_array($error->errorCode, ['INVALID_FIELD', 'INVALID_PRODUCT'], true)
+                || $error->errorType === 'INVALID_REQUEST');
     }
 
     /** @return string one of the OUTCOME_* constants */
