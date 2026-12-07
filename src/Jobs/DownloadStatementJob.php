@@ -24,12 +24,19 @@ use Throwable;
  * time; it chooses and claims its own document, so the payload holds the link
  * id only. It records every outcome on its rows, never rethrows (so
  * failed_jobs stays empty) and dispatches nothing.
+ *
+ * A database queue hands a reservation to the next worker after its
+ * retry_after (90 s by default), which is shorter than this job's timeout, so
+ * a long transfer can be delivered a second time while it is still running,
+ * and a job killed by its timeout is delivered again. That second delivery is
+ * allowed ($tries = 2, so the worker does not fail the job before it runs) and
+ * does nothing: the first delivery's claim and attempt id own the download.
  */
 class DownloadStatementJob implements ShouldQueue, ShouldBeUnique
 {
     use Dispatchable, InteractsWithQueue, Queueable;
 
-    public $tries = 1;
+    public $tries = 2;
 
     public $timeout;
 
@@ -59,6 +66,11 @@ class DownloadStatementJob implements ShouldQueue, ShouldBeUnique
         PlaidClientFactory $factory,
         StatementStore $store,
     ): void {
+        // A second delivery of this job: the first one owns the download.
+        if ($this->attempts() > 1) {
+            return;
+        }
+
         // A job that waited past its timeout may have been replaced by the
         // next request, which treats a queued job as pending for longer. It
         // does nothing, so two never run side by side.

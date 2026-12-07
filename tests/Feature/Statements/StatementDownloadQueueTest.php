@@ -114,7 +114,7 @@ class StatementDownloadQueueTest extends TestCase
     }
 
     #[Test]
-    public function the_job_has_its_unique_id_its_lock_time_one_try_and_the_statements_queue(): void
+    public function the_job_has_its_unique_id_its_lock_time_two_deliveries_and_the_statements_queue(): void
     {
         [$itemId, $server] = $this->oneLink();
         $this->runStatementCheck();
@@ -125,11 +125,11 @@ class StatementDownloadQueueTest extends TestCase
         $this->assertSame('plaid-statement:'.$itemId, $job->uniqueId());
         $this->assertSame(180, $this->uniqueForOf($job), 'the download job timeout plus sixty seconds');
         $this->assertInstanceOf(\Illuminate\Contracts\Queue\ShouldBeUnique::class, $job);
-        $this->assertSame(1, $job->tries);
+        $this->assertSame(2, $job->tries, 'a second delivery runs (and does nothing) rather than failing the job');
         $this->assertSame(120, (int) $job->timeout);
         $this->assertFalse($job->failOnTimeout);
         $this->assertSame('default', $row->queue);
-        $this->assertSame(1, json_decode((string) $row->payload, true)['maxTries']);
+        $this->assertSame(2, json_decode((string) $row->payload, true)['maxTries']);
     }
 
     #[Test]
@@ -387,6 +387,49 @@ class StatementDownloadQueueTest extends TestCase
         $this->assertStringContainsString('SyncPlaidItemJob', $names[0], 'the transaction download waited for one statement job, not for the next');
         $this->workStatementQueueOnce();
         $this->assertSame(1, $this->queuedDownloadJobs(), 'only the next statement job remains');
+        $this->assertNoFailedJobs();
+    }
+    #[Test]
+    public function a_second_worker_given_the_reservation_of_a_job_still_in_its_transfer_does_nothing_and_fails_nothing(): void
+    {
+        // The queue's own retry_after (90 s here, as on a node) is shorter than the job's
+        // 120 s timeout, so a transfer that runs past it hands the reservation to the next worker.
+        $this->assertSame(90, (int) config('queue.connections.database.retry_after'), 'premise: the default reservation time');
+        $itemId = $this->consentedStatementLink($this->owner, $this->plaid);
+        $this->answerStatementsList($this->plaid, PlaidResponses::statementsList([
+            PlaidResponses::statementAccount('acc-checking', [
+                PlaidResponses::statement('stmt-held', 3, 2026, '2026-04-01'),
+                PlaidResponses::statement('stmt-next', 2, 2026, '2026-03-01'),
+            ]),
+        ]));
+        $asked = [];
+        $failedMidTransfer = null;
+        $this->answerStatementPdf($this->plaid, function (string $plaidId) use (&$asked, &$failedMidTransfer) {
+            $asked[] = $plaidId;
+            if (count($asked) === 1) {
+                // Held in its transfer past the reservation: another worker takes the same job.
+                $this->travelTo(Carbon::now()->addSeconds(95));
+                // (Read here and asserted below: the job turns any exception of the transfer into a failure.)
+                $failedMidTransfer = [$this->queuedDownloadJobs()];
+                $this->workStatementQueueOnce();
+                $failedMidTransfer[] = DB::table('failed_jobs')->pluck('exception')->all();
+            }
+
+            return PlaidResponses::statementPdf(2048, $plaidId);
+        });
+
+        $this->runStatementCheck();
+        $this->assertSame(1, $this->queuedDownloadJobs(), 'premise: one job queued');
+        $this->workStatementQueueOnce();
+
+        $this->assertNotNull($failedMidTransfer, 'premise: the transfer was held');
+        $this->assertSame(1, $failedMidTransfer[0], 'premise: the running job was still on the queue');
+        $this->assertSame([], $failedMidTransfer[1], 'the second worker failed nothing');
+        $this->assertSame(['stmt-held'], $asked, 'Plaid was asked once, by the first worker only');
+        $this->assertSame(['stmt-held'], $this->plaidIdsInState('stored'), 'the held document is stored once');
+        $this->assertSame(['stmt-next'], $this->plaidIdsInState('waiting'), 'the re-delivered job downloaded nothing else');
+        $this->assertSame(0, $this->queuedDownloadJobs(), 'nothing is left on the queue');
+        $this->assertNull($this->checkRow($itemId)['download_attempt_id'], 'the claim of the first worker was recorded and cleared');
         $this->assertNoFailedJobs();
     }
 }
