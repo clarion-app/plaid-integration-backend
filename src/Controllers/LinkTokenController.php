@@ -2,6 +2,7 @@
 
 namespace ClarionApp\PlaidIntegration\Controllers;
 
+use Carbon\CarbonImmutable;
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
@@ -139,7 +140,7 @@ class LinkTokenController
         if ($credential !== null && is_string($accessToken) && $accessToken !== '') {
             try {
                 $token = $this->factory->forCredential($credential)
-                    ->createLinkToken($userId, $accessToken, false, ConsentProducts::updateShape($product));
+                    ->createLinkToken($userId, $accessToken, false, ConsentProducts::updateShape($product, CarbonImmutable::now('UTC')->startOfDay()));
             } catch (PlaidError $error) {
                 $token = null;
                 $refused = $error;

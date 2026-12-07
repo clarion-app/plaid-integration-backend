@@ -139,11 +139,13 @@ class HealthWriter
                 $row->id = $id;
                 $row->user_id = $userId;
                 $row->institution_id = $institutionId;
+                // Unknown until Plaid lists the institution's products; the key is still published.
+                $row->supports_statements = null;
             } elseif ($row->trashed()) {
                 $row->restore();
             }
 
-            foreach (['name', 'website', 'oauth', 'health', 'supports_liabilities', 'supports_investments'] as $column) {
+            foreach (['name', 'website', 'oauth', 'health', 'supports_liabilities', 'supports_investments', 'supports_statements'] as $column) {
                 if (array_key_exists($column, $values)) {
                     $row->{$column} = $values[$column];
                 }

@@ -257,7 +257,7 @@ class StatementConsentAvailabilityTest extends TestCase
         $this->assertSame(['start_date' => '2024-12-05', 'end_date' => '2026-12-05'], $body['statements'], 'yesterday (UTC) and 730 days before it');
         $this->assertArrayNotHasKey('additional_consented_products', $body, 'Plaid refuses statements there');
         $this->assertArrayNotHasKey('optional_products', $body);
-        $this->assertSame(['client_name', 'language', 'country_codes', 'user', 'access_token', 'products', 'statements'], array_keys($body), 'exactly the update-mode keys and the two statements ones');
+        $this->assertSame(['client_id', 'secret', 'client_name', 'language', 'country_codes', 'user', 'access_token', 'products', 'statements'], array_keys($body), 'exactly the update-mode keys and the two statements ones');
         $this->assertCount(1, $this->server->requests(), 'nothing else was asked of Plaid');
         $this->assertSame('started', $this->stepFor(self::STATEMENTS, $id)['state']);
         $this->assertSame([], $this->queuedJobPayloads(), 'no job was queued');
@@ -293,7 +293,7 @@ class StatementConsentAvailabilityTest extends TestCase
 
         foreach ([0 => 'liabilities', 1 => 'investments'] as $n => $product) {
             $body = $this->tokenBody($n);
-            $this->assertSame(['client_name', 'language', 'country_codes', 'user', 'access_token', 'additional_consented_products'], array_keys($body), "{$product}: no product, no date range");
+            $this->assertSame(['client_id', 'secret', 'client_name', 'language', 'country_codes', 'user', 'access_token', 'additional_consented_products'], array_keys($body), "{$product}: no product, no date range");
             $this->assertSame([$product], $body['additional_consented_products']);
             $this->assertSame($this->accessTokenFor('all'), $body['access_token']);
         }

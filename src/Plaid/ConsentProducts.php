@@ -2,6 +2,7 @@
 
 namespace ClarionApp\PlaidIntegration\Plaid;
 
+use Carbon\CarbonImmutable;
 use InvalidArgumentException;
 
 /**
@@ -11,25 +12,56 @@ use InvalidArgumentException;
 final class ConsentProducts
 {
     /** Products the consent step can add to an existing link. */
-    public const CONSENTABLE = ['liabilities', 'investments'];
+    public const CONSENTABLE = ['liabilities', 'investments', 'statements'];
+
+    /** The longest statements range Plaid accepts, in days. */
+    private const STATEMENTS_MAX_DAYS = 730;
 
     /** Products a new link asks for as optional ones (never required, so linking cannot be blocked). */
     public const NEW_LINK_OPTIONAL = ['liabilities', 'investments'];
 
     /**
      * The extra fields of an update-mode link token that add $product.
+     * Statements also carry the date range Plaid should make available:
+     * at most 730 days, ending yesterday in UTC.
      *
-     * @return array{additional_consented_products: list<string>}
+     * @return array<string, mixed>
      *
      * @throws InvalidArgumentException for a product the step does not offer
      */
-    public static function updateShape(string $product): array
+    public static function updateShape(string $product, ?CarbonImmutable $today = null): array
     {
         if (!in_array($product, self::CONSENTABLE, true)) {
             throw new InvalidArgumentException('Not a consentable product.');
         }
 
+        if ($product === 'statements') {
+            return [
+                'products'   => ['statements'],
+                'statements' => self::statementsRange($today ?? CarbonImmutable::now('UTC')->startOfDay()),
+            ];
+        }
+
         return ['additional_consented_products' => [$product]];
+    }
+
+    /**
+     * The statements range: ends the day before $today, starts the
+     * configured number of months earlier but never more than 730 days.
+     *
+     * @return array{start_date: string, end_date: string}
+     */
+    private static function statementsRange(CarbonImmutable $today): array
+    {
+        $end = $today->setTimezone('UTC')->startOfDay()->subDay();
+        $months = min(24, max(1, (int) config('plaid-integration.statements_history_months', 24)));
+        $start = $end->subMonthsNoOverflow($months);
+        $floor = $end->subDays(self::STATEMENTS_MAX_DAYS);
+        if ($start->lessThan($floor)) {
+            $start = $floor;
+        }
+
+        return ['start_date' => $start->format('Y-m-d'), 'end_date' => $end->format('Y-m-d')];
     }
 
     /**

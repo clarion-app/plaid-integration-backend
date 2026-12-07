@@ -106,6 +106,7 @@ final class HealthValues
         if (is_array($products) && array_is_list($products)) {
             $out['supports_liabilities'] = in_array('liabilities', $products, true);
             $out['supports_investments'] = in_array('investments', $products, true);
+            $out['supports_statements'] = in_array('statements', $products, true);
         }
 
         $status = self::section($institution, 'status');
