@@ -17,6 +17,8 @@ use Tests\TestCase;
  */
 class PlaidClientTest extends TestCase
 {
+    use \Tests\Support\HandlesStatementDocuments;
+
     private function clientFor(PlaidCredential $credential): PlaidClient
     {
         return $this->app->make(PlaidClientFactory::class)->forCredential($credential);
@@ -1440,5 +1442,428 @@ class PlaidClientTest extends TestCase
         $this->assertSame($plain, $withOptions, 'product options are for a new link only');
         $this->assertArrayNotHasKey('additional_consented_products', $plain, 'Plaid refuses statements there');
         $this->assertArrayNotHasKey('optional_products', $plain);
+    }
+
+    // ---- Statement documents (T037; research R4, D10-D13) ----
+
+    private const DOWNLOAD_ID = 'plaid-statement-0001';
+    private const DOWNLOAD_ROW = '22222222-2222-4222-8222-222222222222';
+
+    private function downloadClient(): PlaidClient
+    {
+        return $this->app->make(PlaidClientFactory::class)->forStatementDownload($this->sentinelCredentials($this->makeUser()));
+    }
+
+    /**
+     * The stand-in with a real Guzzle client bound to it. $received is filled
+     * with the body bytes curl handed over for the last request.
+     */
+    private function documentStandIn(float $timeout = 30.0, ?int &$received = null): \Tests\Support\PlaidStandInServer
+    {
+        $server = $this->startPlaidStandIn();
+        $server->bind($this->app, $timeout, ['on_stats' => function (\GuzzleHttp\TransferStats $stats) use (&$received) {
+            $received = (int) ($stats->getHandlerStats()['size_download'] ?? 0);
+        }]);
+
+        return $server;
+    }
+
+    private function downloadRequests(\Tests\Support\PlaidStandInServer $server): int
+    {
+        return count(array_filter($server->requests(), fn (array $r) => $r['path'] === '/statements/download'));
+    }
+
+    private function assertNoSecretsIn(PlaidError $e): void
+    {
+        $text = json_encode([$e->getMessage(), $e->errorCode, $e->errorType, $e->displayMessage, $e->requestId, $e->httpStatus]);
+        foreach ([self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID] as $secret) {
+            $this->assertStringNotContainsString($secret, (string) $text, 'the error carries no part of the request or of Plaid error_message');
+        }
+    }
+
+    #[Test]
+    public function download_statement_posts_the_keys_the_access_token_and_the_statement_id_with_the_usual_headers_and_fills_the_sink(): void
+    {
+        $user = $this->makeUser();
+        $pdf = PlaidResponses::statementPdf(5000, 'request-shape');
+        $hash = hash('sha256', $pdf);
+        $transport = $this->scriptPlaid([]);
+        $transport->push(new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/pdf', 'Content-Length' => (string) strlen($pdf), 'Plaid-Content-Hash' => $hash], $pdf));
+        $sink = $this->newSink();
+
+        $returned = $this->clientFor($this->sentinelCredentials($user))->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        $this->assertSame(['/statements/download'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame('POST', $request['method']);
+        $this->assertSame('sandbox.plaid.com', $request['host']);
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+            'statement_id' => self::DOWNLOAD_ID,
+        ], $request['body'], 'the keys travel in the body, as for every other call');
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $this->assertStringContainsString('application/json', implode(',', $request['headers']['Content-Type'] ?? []));
+        $transport->assertNoSecretInRequestsExcept([self::SENTINEL_CLIENT_ID, self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN]);
+
+        $this->assertSame($hash, $returned, 'the validated Plaid-Content-Hash header comes back');
+        $this->assertNull($sink->verdict());
+        $this->assertSame(strlen($pdf), $sink->result()['plaintextBytes'] ?? null, 'the body landed in the sink');
+        $this->assertSame($hash, $sink->result()['sha256'] ?? null);
+    }
+
+    #[Test]
+    public function a_scripted_answer_whose_content_length_is_over_the_cap_is_refused_in_on_headers_and_no_byte_reaches_the_sink(): void
+    {
+        config(['plaid-integration.statements_max_document_bytes' => 1048576]);
+        $user = $this->makeUser();
+        $pdf = PlaidResponses::statementPdf(1048577, 'scripted-over');
+        $transport = $this->scriptPlaid([]);
+        $transport->push(new \GuzzleHttp\Psr7\Response(200, ['Content-Length' => (string) strlen($pdf), 'Plaid-Content-Hash' => hash('sha256', $pdf)], $pdf));
+        $sink = $this->newSink();
+
+        $this->clientFor($this->sentinelCredentials($user))->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        $this->assertSame('too_large', $sink->verdict(), 'the method returns normally and the sink holds the verdict');
+        $this->assertNull($sink->result());
+        $this->assertSame([], $this->storedFileNames(), 'no file was made');
+    }
+
+    /** @return array<string, array{0: array<string, mixed>, 1: bool}> stand-in options, whether the header is returned */
+    public static function hashHeaders(): array
+    {
+        $hex = str_repeat('ab', 32);
+
+        return [
+            'lower-case hex'          => [['hash_header' => $hex], true],
+            'upper-case hex'          => [['hash_header' => strtoupper($hex)], true],
+            'the real digest'         => [[], true],
+            '63 characters'           => [['hash_header' => substr($hex, 0, 63)], false],
+            '65 characters'           => [['hash_header' => $hex.'a'], false],
+            '64 characters, not hex'  => [['hash_header' => str_repeat('g', 64)], false],
+            'base64 of the digest'    => [['base64_hash' => true], false],
+            'no header'               => [['omit_hash' => true], false],
+        ];
+    }
+
+    #[DataProvider('hashHeaders')]
+    #[Test]
+    public function the_content_hash_is_returned_only_when_the_header_is_64_hex_characters_and_the_body_is_stored_either_way(array $options, bool $returned): void
+    {
+        $server = $this->documentStandIn();
+        $server->script(['mode' => 'statement_pdf', 'size' => 4096] + $options);
+        $sink = $this->newSink();
+
+        $hash = $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        if ($returned) {
+            $this->assertIsString($hash);
+            $this->assertMatchesRegularExpression('/^[0-9a-fA-F]{64}$/', $hash);
+        } else {
+            $this->assertNull($hash, 'a header that is not 64 hex characters is treated as absent');
+        }
+        $this->assertNull($sink->verdict());
+        $this->assertSame(4096, $sink->result()['plaintextBytes'] ?? null, 'a body is never refused for its header');
+    }
+
+    #[Test]
+    public function a_twenty_mebibyte_document_is_never_held_in_memory_whole(): void
+    {
+        $marker = 'MEM-'.bin2hex(random_bytes(6));
+        $size = 20 * 1024 * 1024;
+        $server = $this->documentStandIn(60.0);
+        $server->script(['mode' => 'statement_pdf', 'size' => $size, 'marker' => $marker]);
+        $client = $this->downloadClient();
+        $sink = $this->newSink();
+
+        gc_collect_cycles();
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        $hash = $client->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+        $growth = memory_get_peak_usage() - $before;
+
+        $this->assertLessThan(8 * 1024 * 1024, $growth, 'the process peak grew by '.round($growth / 1048576, 1).' MiB for a 20 MiB document');
+        $this->assertNull($sink->verdict());
+        $this->assertSame($size, $sink->result()['plaintextBytes'] ?? null);
+        $this->assertSame($hash, $sink->result()['sha256'] ?? null, 'the digest of what was written is the digest Plaid sent');
+        $this->assertSame(hash('sha256', $server->downloadedBytes(self::DOWNLOAD_ID)), $sink->result()['sha256']);
+    }
+
+    #[Test]
+    public function a_content_length_over_the_cap_rejects_the_transfer_in_on_headers_before_any_body_byte(): void
+    {
+        config(['plaid-integration.statements_max_document_bytes' => 1048576]);
+        $received = null;
+        $server = $this->documentStandIn(30.0, $received);
+        $server->script(['mode' => 'statement_pdf', 'size' => 4 * 1048576]);
+        $sink = $this->newSink();
+
+        $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        $this->assertSame('too_large', $sink->verdict());
+        $this->assertSame(0, $received, 'curl handed over no body byte: the transfer was rejected once the headers were read');
+        $this->assertSame([], $this->storedFileNames());
+        $this->assertSame(1, $server->statementDownloads()[self::DOWNLOAD_ID] ?? 0, 'Plaid was asked once');
+    }
+
+    #[Test]
+    public function with_no_content_length_the_transfer_is_cut_soon_after_the_cap(): void
+    {
+        config(['plaid-integration.statements_max_document_bytes' => 1048576]);
+        $received = null;
+        $server = $this->documentStandIn(30.0, $received);
+        $server->script(['mode' => 'statement_pdf', 'size' => 8 * 1048576, 'no_content_length' => true]);
+        $sink = $this->newSink();
+
+        $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        $this->assertSame('too_large', $sink->verdict());
+        $this->assertGreaterThan(0, $received, 'premise: the bytes came, since nothing announced them');
+        $this->assertLessThan(1048576 + 65536, $received, 'fewer than the cap plus 64 KiB were received of 8 MiB');
+        $this->assertSame([], $this->storedFileNames(), 'the partial file is gone');
+    }
+
+    #[Test]
+    public function a_content_length_that_lies_low_is_judged_by_the_bytes_that_arrive(): void
+    {
+        config(['plaid-integration.statements_max_document_bytes' => 1048576]);
+        $server = $this->documentStandIn();
+        $size = 1572864;
+        $server->script(['mode' => 'statement_pdf', 'size' => $size, 'lie_content_length' => true]);
+        $sink = $this->newSink();
+
+        $hash = $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        $this->assertNull($sink->verdict(), 'the announced length is under the cap, so the transfer starts');
+        $this->assertSame(intdiv($size, 2), $sink->result()['plaintextBytes'] ?? null, 'what is kept is what arrived, counted by the sink');
+        $this->assertNotSame($hash, $sink->result()['sha256'] ?? null, 'the digest of what arrived is not the digest of the whole document, which the caller will see');
+    }
+
+    /** @return array<string, array{0: array<string, mixed>}> */
+    public static function plaidFailures(): array
+    {
+        return [
+            'ITEM_LOGIN_REQUIRED'          => [['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'ITEM_LOGIN_REQUIRED']],
+            'PRODUCT_NOT_READY'            => [['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'PRODUCT_NOT_READY']],
+            'PRODUCTS_NOT_SUPPORTED'       => [['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'PRODUCTS_NOT_SUPPORTED']],
+            'ADDITIONAL_CONSENT_REQUIRED'  => [['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'ADDITIONAL_CONSENT_REQUIRED']],
+            'INVALID_API_KEYS'             => [['mode' => 'plaid_error', 'status' => 401, 'error_type' => 'INVALID_INPUT', 'error_code' => 'INVALID_API_KEYS']],
+            'RATE_LIMIT_EXCEEDED'          => [['mode' => 'rate_limited', 'error_code' => 'RATE_LIMIT']],
+            'INTERNAL_SERVER_ERROR'        => [['mode' => 'plaid_error', 'status' => 500, 'error_type' => 'API_ERROR', 'error_code' => 'INTERNAL_SERVER_ERROR']],
+            'INSTITUTION_DOWN'             => [['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'INSTITUTION_DOWN']],
+            'an unknown code'              => [['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'BRAND_NEW_ERROR', 'error_code' => 'SOMETHING_NEW']],
+            'no display message'           => [['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'ITEM_LOGIN_REQUIRED', 'display_message' => null]],
+            'an HTML 502'                  => [['mode' => 'html_502']],
+        ];
+    }
+
+    #[DataProvider('plaidFailures')]
+    #[Test]
+    public function a_plaid_failure_to_a_download_is_the_same_plaid_error_a_json_call_gives_for_the_same_answer(array $answer): void
+    {
+        $server = $this->documentStandIn();
+        $server->scriptFor('/accounts/get', $answer)->scriptFor('/statements/download', $answer);
+        $client = $this->downloadClient();
+
+        try {
+            $client->getAccounts(self::SENTINEL_ACCESS_TOKEN);
+            $this->fail('premise: the JSON call fails for this answer');
+        } catch (PlaidError $expected) {
+        }
+
+        $sink = $this->newSink();
+        try {
+            $client->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+            $this->fail('a Plaid failure must be thrown as a PlaidError');
+        } catch (PlaidError $actual) {
+            $this->assertSame($expected->httpStatus, $actual->httpStatus);
+            $this->assertSame($expected->errorType, $actual->errorType);
+            $this->assertSame($expected->errorCode, $actual->errorCode);
+            $this->assertSame($expected->requestId, $actual->requestId);
+            $this->assertSame($expected->displayMessage, $actual->displayMessage);
+            $this->assertLessThanOrEqual(255, mb_strlen((string) $actual->displayMessage));
+            $this->assertNoSecretsIn($actual);
+        }
+
+        $this->assertNull($sink->verdict(), 'a Plaid failure is not a refused document');
+        $this->assertSame([], $this->storedFileNames(), 'nothing was kept');
+        $this->assertSame(1, $this->downloadRequests($server), 'one request, no retry');
+    }
+
+    #[Test]
+    public function a_one_mebibyte_error_body_is_read_for_at_most_64_kib_and_a_cut_json_body_is_a_server_failure(): void
+    {
+        $server = $this->documentStandIn();
+        $server->scriptFor('/statements/download', ['mode' => 'plaid_error', 'status' => 500, 'error_type' => 'API_ERROR', 'error_code' => 'INTERNAL_SERVER_ERROR', 'display_message' => str_repeat('A', 1048576)]);
+        $sink = $this->newSink();
+
+        try {
+            $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+            $this->fail('a 500 must throw');
+        } catch (PlaidError $e) {
+            $this->assertSame(PlaidError::CODE_SERVER, $e->errorCode, 'the cut makes the body unparsable, so the status decides');
+            $this->assertSame(500, $e->httpStatus);
+            $this->assertNoSecretsIn($e);
+        }
+
+        $this->assertSame(65536, strlen($sink->errorBody()), 'the sink kept exactly the first 64 KiB of a body of over a mebibyte');
+        $this->assertSame([], $this->storedFileNames());
+    }
+
+    #[Test]
+    public function a_large_error_body_under_64_kib_is_still_classified_and_its_display_message_cut(): void
+    {
+        $server = $this->documentStandIn();
+        $server->scriptFor('/statements/download', ['mode' => 'plaid_error', 'status' => 400, 'error_type' => 'ITEM_ERROR', 'error_code' => 'ITEM_LOGIN_REQUIRED', 'display_message' => str_repeat('B', 40000)]);
+        $sink = $this->newSink();
+
+        try {
+            $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+            $this->fail('a 400 must throw');
+        } catch (PlaidError $e) {
+            $this->assertSame('ITEM_LOGIN_REQUIRED', $e->errorCode);
+            $this->assertSame('ITEM_ERROR', $e->errorType);
+            $this->assertSame(255, mb_strlen((string) $e->displayMessage), 'the display message is cut as for any other call');
+            $this->assertNoSecretsIn($e);
+        }
+        $this->assertGreaterThan(40000, strlen($sink->errorBody()));
+        $this->assertLessThan(65536, strlen($sink->errorBody()));
+    }
+
+    #[Test]
+    public function a_connection_dropped_part_way_through_the_body_is_a_network_failure_and_the_partial_file_is_deleted(): void
+    {
+        $server = $this->documentStandIn();
+        $server->script(['mode' => 'statement_pdf', 'size' => 1048576, 'truncate_after' => 300000]);
+        $sink = $this->newSink();
+
+        try {
+            $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+            $this->fail('a truncated body must throw');
+        } catch (PlaidError $e) {
+            $this->assertSame(PlaidError::CODE_NETWORK, $e->errorCode);
+            $this->assertNull($e->httpStatus);
+            $this->assertNoSecretsIn($e);
+        }
+
+        $this->assertNull($sink->verdict());
+        $this->assertSame([], $this->storedFileNames(), 'the partial document was deleted');
+    }
+
+    #[Test]
+    public function a_refused_connection_and_a_timeout_are_network_failures_with_nothing_written(): void
+    {
+        \Tests\Support\PlaidStandInServer::bindRefused($this->app);
+        $sink = $this->newSink();
+        try {
+            $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+            $this->fail('a refused connection must throw');
+        } catch (PlaidError $e) {
+            $this->assertSame(PlaidError::CODE_NETWORK, $e->errorCode);
+            $this->assertNoSecretsIn($e);
+        }
+        $this->assertSame([], $this->storedFileNames());
+
+        $server = $this->documentStandIn(1.0);
+        $server->script(['mode' => 'statement_pdf', 'size' => 4096, 'sleep_past_timeout' => 3]);
+        $slow = $this->newSink('33333333-3333-4333-8333-333333333333');
+        try {
+            $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $slow);
+            $this->fail('a timeout must throw');
+        } catch (PlaidError $e) {
+            $this->assertSame(PlaidError::CODE_NETWORK, $e->errorCode);
+            $this->assertNoSecretsIn($e);
+        }
+        $this->assertSame([], $this->storedFileNames());
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function notDocuments(): array
+    {
+        return ['an HTML page' => ['html'], 'a JSON object with status 200' => ['json200'], 'an empty body' => ['empty']];
+    }
+
+    #[DataProvider('notDocuments')]
+    #[Test]
+    public function a_200_that_is_not_a_pdf_is_a_verdict_on_the_sink_and_never_a_server_failure(string $kind): void
+    {
+        $server = $this->documentStandIn();
+        $server->script(['mode' => 'statement_pdf', 'not_pdf' => $kind]);
+        $sink = $this->newSink();
+
+        $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        $this->assertSame('not_pdf', $sink->verdict(), 'the method returns normally; the caller reads the verdict');
+        $this->assertNull($sink->result());
+        $this->assertSame([], $this->storedFileNames(), 'nothing is kept');
+    }
+
+    #[Test]
+    public function a_wrong_hash_header_is_returned_for_the_caller_to_compare_and_the_client_does_not_judge_it(): void
+    {
+        $server = $this->documentStandIn();
+        $server->script(['mode' => 'statement_pdf', 'size' => 4096, 'wrong_hash' => true]);
+        $sink = $this->newSink();
+
+        $hash = $this->downloadClient()->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $hash);
+        $this->assertNull($sink->verdict());
+        $this->assertNotSame($hash, $sink->result()['sha256'] ?? null, 'the two digests differ and both are available');
+    }
+
+    #[Test]
+    public function a_download_does_not_change_how_the_same_client_decodes_a_json_answer_afterwards(): void
+    {
+        $server = $this->documentStandIn();
+        $server->scriptFor('/statements/download', ['mode' => 'statement_pdf', 'size' => 4096]);
+        $server->scriptFor('/accounts/get', ['mode' => 'ok_json', 'body' => ['accounts' => [['account_id' => 'acc-1']], 'request_id' => 'req-after']]);
+        $client = $this->downloadClient();
+
+        $client->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $this->newSink());
+        $accounts = $client->getAccounts(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame('acc-1', $accounts['accounts'][0]['account_id'] ?? null);
+        $this->assertSame('req-after', $accounts['request_id'] ?? null);
+        $this->assertSame(['/statements/download', '/accounts/get'], array_column($server->requests(), 'path'));
+    }
+
+    #[Test]
+    public function the_download_client_carries_its_own_timeouts_and_defaults_to_ninety_and_ten(): void
+    {
+        $this->assertSame(90, config('plaid-integration.statements_download_timeout_seconds'), 'the shipped default');
+        $this->assertSame(10, config('plaid-integration.statements_http_connect_timeout_seconds'), 'the shipped default');
+
+        $credential = $this->sentinelCredentials($this->makeUser());
+        $factory = $this->app->make(PlaidClientFactory::class);
+        $timeouts = function (PlaidClient $client): array {
+            $http = (new \ReflectionProperty(PlaidClient::class, 'http'))->getValue($client);
+
+            return [$http->getConfig('timeout'), $http->getConfig('connect_timeout')];
+        };
+
+        config(['plaid-integration.http_timeout_seconds' => 45, 'plaid-integration.http_connect_timeout_seconds' => 12]);
+        $this->assertEquals([90, 10], $timeouts($factory->forStatementDownload($credential)));
+
+        config(['plaid-integration.statements_download_timeout_seconds' => 120, 'plaid-integration.statements_http_connect_timeout_seconds' => 7]);
+        $this->assertEquals([120, 7], $timeouts($factory->forStatementDownload($credential)), 'its own keys, read at each call');
+        $this->assertEquals([45, 12], $timeouts($factory->forCredential($credential)), 'other calls keep theirs');
+        $this->assertEquals([30, 7], $timeouts($factory->forStatements($credential)), 'the list client keeps its own timeout');
+    }
+
+    #[Test]
+    public function the_download_client_uses_a_container_bound_client_as_it_is(): void
+    {
+        $user = $this->makeUser();
+        $pdf = PlaidResponses::statementPdf(2048, 'bound');
+        $transport = $this->scriptPlaid([]);
+        $transport->push(new \GuzzleHttp\Psr7\Response(200, ['Content-Length' => (string) strlen($pdf)], $pdf));
+        $sink = $this->newSink();
+
+        $this->app->make(PlaidClientFactory::class)->forStatementDownload($this->sentinelCredentials($user))->downloadStatement(self::SENTINEL_ACCESS_TOKEN, self::DOWNLOAD_ID, $sink);
+
+        $this->assertSame(['/statements/download'], $transport->paths(), 'the bound client carried the request');
+        $this->assertSame(2048, $sink->result()['plaintextBytes'] ?? null);
     }
 }

@@ -10,6 +10,7 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Contracts\Container\Container;
 use PHPUnit\Framework\Assert;
 use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 use Throwable;
 
 /**
@@ -46,12 +47,20 @@ class ScriptedPlaidTransport
     /**
      * Queue one response.
      *
-     * @param array{status: int, body: array|string}|Throwable|callable $response
-     *        a PlaidResponses builder result, an exception to throw, or a
-     *        callable(RequestInterface, array $options) returning either
+     * @param array{status: int, body: array|string}|Throwable|callable|ResponseInterface $response
+     *        a PlaidResponses builder result, an exception to throw, a
+     *        callable(RequestInterface, array $options) returning either, or a
+     *        ready PSR-7 response (the one form MockHandler hands to
+     *        `on_headers` as a response, for a document download)
      */
-    public function push(array|Throwable|callable $response): self
+    public function push(array|Throwable|callable|ResponseInterface $response): self
     {
+        if ($response instanceof ResponseInterface) {
+            $this->mock->append($response);
+
+            return $this;
+        }
+
         if ($response instanceof Throwable || (is_callable($response) && !is_array($response))) {
             $this->mock->append($response);
 

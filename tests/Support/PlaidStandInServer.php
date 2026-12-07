@@ -103,9 +103,9 @@ final class PlaidStandInServer
      * The client's default timeout is short so sleep_past_timeout is a real
      * timeout; the PlaidClient must not override a bound client's timeout.
      */
-    public function bind(Container $app, float $timeoutSeconds = 1.0): void
+    public function bind(Container $app, float $timeoutSeconds = 1.0, array $clientOptions = []): void
     {
-        self::bindTo($app, $this->port, $timeoutSeconds);
+        self::bindTo($app, $this->port, $timeoutSeconds, $clientOptions);
     }
 
     /** Bind a real Guzzle client aimed at a local port nothing listens on. */
@@ -195,7 +195,7 @@ final class PlaidStandInServer
         $this->stop();
     }
 
-    private static function bindTo(Container $app, int $port, float $timeoutSeconds): void
+    private static function bindTo(Container $app, int $port, float $timeoutSeconds, array $clientOptions = []): void
     {
         $stack = HandlerStack::create();
         $stack->push(Middleware::mapRequest(function (RequestInterface $request) use ($port) {
@@ -206,7 +206,7 @@ final class PlaidStandInServer
                 ->withHeader('X-Plaid-Original-Host', $original);
         }), 'plaid-stand-in');
 
-        $app->instance(Client::class, new Client([
+        $app->instance(Client::class, new Client($clientOptions + [
             'handler'         => $stack,
             'timeout'         => $timeoutSeconds,
             'connect_timeout' => $timeoutSeconds,

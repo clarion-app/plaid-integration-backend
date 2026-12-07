@@ -1005,13 +1005,18 @@ function serveStatementPdf(array $options, string $statementId): void
         $digest = hash('sha256', 'not the document', true);
     }
     $hash = ($options['base64_hash'] ?? false) === true ? base64_encode($digest) : bin2hex($digest);
+    if (isset($options['hash_header'])) {
+        $hash = (string) $options['hash_header'];
+    }
 
     $keep = (string) getenv('PLAID_STANDIN_CONTROL').'.bytes.'.sha1($statementId);
     file_put_contents($keep, $bytes, LOCK_EX);
 
     http_response_code(200);
     header('Content-Type: '.$contentType);
-    header('Plaid-Content-Hash: '.$hash);
+    if (($options['omit_hash'] ?? false) !== true) {
+        header('Plaid-Content-Hash: '.$hash);
+    }
     if (($options['lie_content_length'] ?? false) === true) {
         header('Content-Length: '.max(0, intdiv(strlen($bytes), 2)));
     } elseif (($options['no_content_length'] ?? false) !== true) {
