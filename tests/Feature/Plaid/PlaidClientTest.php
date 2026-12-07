@@ -1255,4 +1255,190 @@ class PlaidClientTest extends TestCase
         $this->assertSame(0, $server->requests()[1]['body']['options']['offset'], 'the stand-in logs the request body');
         $this->assertSame('2026-01-01', $server->requests()[1]['body']['start_date']);
     }
+
+    // ---- Statements ----
+
+    #[Test]
+    public function list_statements_posts_the_keys_and_the_access_token_and_nothing_else(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::statementsList([
+            PlaidResponses::statementAccount('acc-checking', [PlaidResponses::statement('stmt-1', 3, 2026, '2026-04-01')]),
+        ])]);
+
+        $answer = $this->clientFor($this->sentinelCredentials($user))->listStatements(self::SENTINEL_ACCESS_TOKEN);
+
+        $this->assertSame(['/statements/list'], $transport->paths());
+        $request = $transport->lastRequest();
+        $this->assertSame('POST', $request['method']);
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+        ], $request['body']);
+        $this->assertSame([PlaidClient::PLAID_VERSION], $request['headers']['Plaid-Version'] ?? null);
+        $this->assertSame('stmt-1', $answer['accounts'][0]['statements'][0]['statement_id'] ?? null, 'the decoded body is returned');
+        $this->assertSame(3, $answer['accounts'][0]['statements'][0]['month'] ?? null, 'a month stays an integer');
+        $transport->assertNoSecretInRequestsExcept([self::SENTINEL_CLIENT_ID, self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN]);
+    }
+
+    #[Test]
+    public function refresh_statements_posts_the_keys_the_access_token_and_the_two_dates(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([['status' => 200, 'body' => ['request_id' => 'req-refresh-1']]]);
+
+        $answer = $this->clientFor($this->sentinelCredentials($user))->refreshStatements(self::SENTINEL_ACCESS_TOKEN, '2026-10-01', '2026-12-05');
+
+        $this->assertSame(['/statements/refresh'], $transport->paths());
+        $this->assertSame([
+            'client_id'    => self::SENTINEL_CLIENT_ID,
+            'secret'       => self::SENTINEL_SECRET,
+            'access_token' => self::SENTINEL_ACCESS_TOKEN,
+            'start_date'   => '2026-10-01',
+            'end_date'     => '2026-12-05',
+        ], $transport->lastRequest()['body']);
+        $this->assertSame('req-refresh-1', $answer['request_id'] ?? null);
+        $transport->assertNoSecretInRequestsExcept([self::SENTINEL_CLIENT_ID, self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN]);
+    }
+
+    #[Test]
+    public function an_error_answer_to_the_list_or_refresh_call_throws_a_sanitised_plaid_error_with_the_code(): void
+    {
+        $user = $this->makeUser();
+        $this->scriptPlaid([
+            PlaidResponses::error('ITEM_ERROR', 'PRODUCT_NOT_READY', 'a display message', 400),
+            PlaidResponses::error('INVALID_INPUT', 'INVALID_API_KEYS', 'a display message', 401),
+        ]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+
+        foreach ([['listStatements', [self::SENTINEL_ACCESS_TOKEN], 'PRODUCT_NOT_READY'], ['refreshStatements', [self::SENTINEL_ACCESS_TOKEN, '2026-10-01', '2026-12-05'], 'INVALID_API_KEYS']] as [$method, $arguments, $code]) {
+            try {
+                $client->{$method}(...$arguments);
+                $this->fail("{$method} must throw");
+            } catch (PlaidError $e) {
+                $this->assertSame($code, $e->errorCode, $method);
+                $this->assertStringNotContainsString(self::SENTINEL_SECRET, (string) json_encode([$e->getMessage(), $e->errorCode]), $method);
+            }
+        }
+    }
+
+    #[Test]
+    public function the_statements_clients_carry_their_own_timeouts_and_default_to_thirty_and_ten(): void
+    {
+        $this->assertSame(30, config('plaid-integration.statements_list_timeout_seconds'), 'the shipped default');
+        $this->assertSame(30, config('plaid-integration.statements_refresh_timeout_seconds'), 'the shipped default');
+        $this->assertSame(10, config('plaid-integration.statements_http_connect_timeout_seconds'), 'the shipped default');
+
+        $credential = $this->sentinelCredentials($this->makeUser());
+        $factory = $this->app->make(PlaidClientFactory::class);
+        $timeouts = function (PlaidClient $client): array {
+            $http = (new \ReflectionProperty(PlaidClient::class, 'http'))->getValue($client);
+
+            return [$http->getConfig('timeout'), $http->getConfig('connect_timeout')];
+        };
+
+        config(['plaid-integration.http_timeout_seconds' => 45, 'plaid-integration.http_connect_timeout_seconds' => 12]);
+        $this->assertEquals([30, 10], $timeouts($factory->forStatements($credential)));
+        $this->assertEquals([30, 10], $timeouts($factory->forStatementRefresh($credential)));
+
+        config([
+            'plaid-integration.statements_list_timeout_seconds'      => 22,
+            'plaid-integration.statements_refresh_timeout_seconds'   => 17,
+            'plaid-integration.statements_http_connect_timeout_seconds' => 6,
+        ]);
+        $this->assertEquals([22, 6], $timeouts($factory->forStatements($credential)), 'the list client reads its own key at each call');
+        $this->assertEquals([17, 6], $timeouts($factory->forStatementRefresh($credential)), 'the refresh client times out at 17 while the list stays 22');
+
+        $this->assertEquals([45, 12], $timeouts($factory->forCredential($credential)), 'downloads keep theirs');
+        $this->assertEquals([30, 10], $timeouts($factory->forInvestmentHoldings($credential)), 'investments keep theirs');
+    }
+
+    #[Test]
+    public function the_statements_clients_use_a_container_bound_client_as_they_are(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([
+            PlaidResponses::statementsList([]),
+            ['status' => 200, 'body' => ['request_id' => 'req-refresh-1']],
+        ]);
+        $factory = $this->app->make(PlaidClientFactory::class);
+        $credential = $this->sentinelCredentials($user);
+
+        $factory->forStatements($credential)->listStatements(self::SENTINEL_ACCESS_TOKEN);
+        $factory->forStatementRefresh($credential)->refreshStatements(self::SENTINEL_ACCESS_TOKEN, '2026-10-01', '2026-12-05');
+
+        $this->assertSame(['/statements/list', '/statements/refresh'], $transport->paths(), 'the bound client carried both requests');
+    }
+
+    /** @return array<string, array{0: array<string, mixed>}> arguments of createLinkToken() that exist on main */
+    public static function existingLinkTokenArguments(): array
+    {
+        return [
+            'a new link'                         => [[]],
+            'a new link with an optional product' => [['optionalProducts' => ['liabilities']]],
+            'a new link with two optional products' => [['optionalProducts' => ['liabilities', 'investments']]],
+            'an update with account selection'   => [['accessToken' => self::SENTINEL_ACCESS_TOKEN, 'accountSelection' => true]],
+            'an update for liabilities'          => [['accessToken' => self::SENTINEL_ACCESS_TOKEN, 'updateProducts' => ['additional_consented_products' => ['liabilities']]]],
+            'an update for investments'          => [['accessToken' => self::SENTINEL_ACCESS_TOKEN, 'updateProducts' => ['additional_consented_products' => ['investments']]]],
+        ];
+    }
+
+    #[DataProvider('existingLinkTokenArguments')]
+    #[Test]
+    public function a_link_token_body_is_byte_identical_with_product_options_null_or_empty(array $arguments): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate(), PlaidResponses::linkTokenCreate(), PlaidResponses::linkTokenCreate()]);
+        $client = $this->clientFor($this->sentinelCredentials($user, redirectUri: 'https://clarion.test/oauth-return'));
+
+        $client->createLinkToken($user->id, ...$arguments);
+        $client->createLinkToken($user->id, ...$arguments, productOptions: null);
+        $client->createLinkToken($user->id, ...$arguments, productOptions: []);
+
+        $bodies = array_map(fn ($body) => json_encode($body), $transport->bodiesFor('/link/token/create'));
+        $this->assertCount(3, $bodies);
+        $this->assertSame($bodies[0], $bodies[1], 'null is the same bytes');
+        $this->assertSame($bodies[0], $bodies[2], 'an empty list is the same bytes');
+    }
+
+    #[Test]
+    public function product_options_for_statements_are_merged_after_optional_products_and_nothing_else_changes(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate(), PlaidResponses::linkTokenCreate()]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+        $options = ['statements' => ['start_date' => '2024-12-05', 'end_date' => '2026-12-05']];
+
+        $client->createLinkToken($user->id, optionalProducts: ['liabilities', 'investments']);
+        $client->createLinkToken($user->id, optionalProducts: ['liabilities', 'investments', 'statements'], productOptions: $options);
+
+        [$without, $with] = $transport->bodiesFor('/link/token/create');
+        $this->assertSame(['transactions'], $with['products'], 'the required product is unchanged');
+        $this->assertSame(['liabilities', 'investments', 'statements'], $with['optional_products']);
+        $this->assertSame($options['statements'], $with['statements']);
+        $this->assertSame(['client_id', 'secret', 'client_name', 'language', 'country_codes', 'user', 'products', 'transactions', 'optional_products', 'statements'], array_keys($with), 'the statements object comes right after optional_products');
+        $this->assertSame(array_slice(array_keys($without), 0, 9), array_slice(array_keys($with), 0, 9), 'everything before it is as without');
+        $this->assertArrayNotHasKey('statements', $without);
+    }
+
+    #[Test]
+    public function product_options_never_reach_an_update_mode_body_and_the_update_shape_is_merged_as_before(): void
+    {
+        $user = $this->makeUser();
+        $transport = $this->scriptPlaid([PlaidResponses::linkTokenCreate(), PlaidResponses::linkTokenCreate()]);
+        $client = $this->clientFor($this->sentinelCredentials($user));
+        $shape = ['products' => ['statements'], 'statements' => ['start_date' => '2024-12-05', 'end_date' => '2026-12-05']];
+
+        $client->createLinkToken($user->id, self::SENTINEL_ACCESS_TOKEN, false, updateProducts: $shape);
+        $client->createLinkToken($user->id, self::SENTINEL_ACCESS_TOKEN, false, updateProducts: $shape, productOptions: ['statements' => ['start_date' => '1999-01-01', 'end_date' => '1999-01-02']]);
+
+        [$plain, $withOptions] = $transport->bodiesFor('/link/token/create');
+        $this->assertSame(self::SENTINEL_ACCESS_TOKEN, $plain['access_token']);
+        $this->assertSame(['statements'], $plain['products'], 'the update shape supplies products for statements');
+        $this->assertSame($shape['statements'], $plain['statements']);
+        $this->assertSame($plain, $withOptions, 'product options are for a new link only');
+        $this->assertArrayNotHasKey('additional_consented_products', $plain, 'Plaid refuses statements there');
+        $this->assertArrayNotHasKey('optional_products', $plain);
+    }
 }

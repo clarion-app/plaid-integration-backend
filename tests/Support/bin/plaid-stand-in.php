@@ -120,6 +120,39 @@
  *                       `long_currency`, `tiny_numbers` (the fourth entry carries
  *                       the exact tokens `0.0000000092` for price and `0.000412`
  *                       for amount).
+ *   statements_list     200 with a Plaid-shaped /statements/list body: accounts
+ *                       acc-checking, acc-savings, acc-card, acc-closed, an
+ *                       account Clarion does not hold (acc-unknown) and
+ *                       acc-brokerage, with several statements each (two for
+ *                       one period of acc-checking). Options: `long_text`
+ *                       (600-character multibyte names), `bad_dates` (`month:
+ *                       13`, `year: "2026"`, `year: 2009`, `date_posted:
+ *                       "2026-02-30"` and `null`, one statement each),
+ *                       `bad_ids` (a 129-character id, a non-ASCII id and an
+ *                       empty id), `empty` (no accounts), `no_statements`
+ *                       (accounts without statements), and the changes of
+ *                       the sidecar file PLAID_STANDIN_CONTROL . '.statements'
+ *                       ({"add": [{account_id, statement}], "drop": [ids],
+ *                       "change": {id: overrides}}), which a test writes
+ *                       between calls through PlaidStandInServer.
+ *   statements_refresh  200 `{request_id}`; the request body (start_date,
+ *                       end_date) is in the log.
+ *   statement_pdf       a /statements/download answer: the bytes of
+ *                       PlaidResponses::statementPdf() for `size` (4096) and
+ *                       `marker` (the requested statement id), with a
+ *                       `Plaid-Content-Hash` header (hex SHA-256). Options:
+ *                       `no_content_length` (chunked), `lie_content_length`
+ *                       (a header smaller than the body), `not_pdf` (`html`,
+ *                       `json200`, `empty`), `wrong_hash`, `base64_hash` (the
+ *                       header as base64 of the digest), `truncate_after`
+ *                       (N: the connection closes after N bytes),
+ *                       `pause_mid_body` (N: after N bytes the server waits
+ *                       for PLAID_STANDIN_CONTROL . '.release'),
+ *                       `sleep_past_timeout` (seconds before the answer).
+ *                       Every /statements/download request is counted per
+ *                       `statement_id` in PLAID_STANDIN_CONTROL . '.downloads'
+ *                       and the exact bytes served are kept in
+ *                       PLAID_STANDIN_CONTROL . '.bytes.{sha1 of the id}'.
  *   Call counts for these modes live in PLAID_STANDIN_CONTROL . '.calls'.
  */
 
@@ -206,6 +239,21 @@ switch ($mode) {
         $status = 200;
         $response = json_encode(itemGetBody($behaviour));
         break;
+
+    case 'statements_list':
+        $status = 200;
+        $response = statementsListBody($behaviour);
+        break;
+
+    case 'statements_refresh':
+        $status = 200;
+        $response = json_encode(['request_id' => 'req-standin-statements-refresh']);
+        break;
+
+    case 'statement_pdf':
+        logRequest($path, $body, $mode, 200, '[statement document]');
+        serveStatementPdf($behaviour, (string) ($body['statement_id'] ?? ''));
+        exit;
 
     case 'ok_json':
     default:
@@ -889,4 +937,221 @@ function investmentTransactionsAnswer(array $options, string $path, array $body,
     ];
 
     return ['status' => 200, 'response' => investmentStandInEncode($answer)];
+}
+
+/** The bytes of PlaidResponses::statementPdf(), the same frame and filler. */
+function statementStandInPdf(int $bytes, string $marker): string
+{
+    $head = "%PDF-1.7\n%".$marker."\n";
+    $tail = "\n%%EOF\n";
+    $fill = max(0, $bytes - strlen($head) - strlen($tail));
+    $body = '';
+    $block = "0123456789abcdef-statement-fixture-line\n";
+    while (strlen($body) < $fill) {
+        $body .= $block;
+    }
+
+    return $head.substr($body, 0, $fill).$tail;
+}
+
+/** Add one to the per-statement download count and return the new count. */
+function statementStandInDownloadCount(string $statementId): int
+{
+    $file = (string) getenv('PLAID_STANDIN_CONTROL').'.downloads';
+    $handle = fopen($file, 'c+');
+    if ($handle === false) {
+        return 1;
+    }
+    flock($handle, LOCK_EX);
+    $counts = json_decode((string) stream_get_contents($handle), true);
+    $counts = is_array($counts) ? $counts : [];
+    $counts[$statementId] = ((int) ($counts[$statementId] ?? 0)) + 1;
+    ftruncate($handle, 0);
+    rewind($handle);
+    fwrite($handle, json_encode($counts));
+    fflush($handle);
+    flock($handle, LOCK_UN);
+    fclose($handle);
+
+    return $counts[$statementId];
+}
+
+/** Answer one /statements/download as the behaviour says; counts it and keeps what it served. */
+function serveStatementPdf(array $options, string $statementId): void
+{
+    statementStandInDownloadCount($statementId);
+
+    if (isset($options['sleep_past_timeout'])) {
+        sleep((int) $options['sleep_past_timeout']);
+    }
+
+    $size = (int) ($options['size'] ?? 4096);
+    $contentType = 'application/pdf';
+    $notPdf = $options['not_pdf'] ?? null;
+    if ($notPdf === 'html') {
+        $bytes = '<html><body>Not a statement. '.str_repeat('x', 64).'</body></html>';
+        $contentType = 'text/html';
+    } elseif ($notPdf === 'json200') {
+        $bytes = json_encode(['statement' => 'not a document', 'padding' => str_repeat('y', 64)]);
+        $contentType = 'application/json';
+    } elseif ($notPdf === 'empty') {
+        $bytes = '';
+    } else {
+        $bytes = statementStandInPdf($size, (string) ($options['marker'] ?? $statementId));
+    }
+
+    $digest = hash('sha256', $bytes, true);
+    if (($options['wrong_hash'] ?? false) === true) {
+        $digest = hash('sha256', 'not the document', true);
+    }
+    $hash = ($options['base64_hash'] ?? false) === true ? base64_encode($digest) : bin2hex($digest);
+
+    $keep = (string) getenv('PLAID_STANDIN_CONTROL').'.bytes.'.sha1($statementId);
+    file_put_contents($keep, $bytes, LOCK_EX);
+
+    http_response_code(200);
+    header('Content-Type: '.$contentType);
+    header('Plaid-Content-Hash: '.$hash);
+    if (($options['lie_content_length'] ?? false) === true) {
+        header('Content-Length: '.max(0, intdiv(strlen($bytes), 2)));
+    } elseif (($options['no_content_length'] ?? false) !== true) {
+        header('Content-Length: '.strlen($bytes));
+    }
+
+    $truncate = isset($options['truncate_after']) ? (int) $options['truncate_after'] : null;
+    $pause = isset($options['pause_mid_body']) ? (int) $options['pause_mid_body'] : null;
+    $sent = 0;
+    $length = strlen($bytes);
+    while ($sent < $length) {
+        $until = $length;
+        if ($truncate !== null && $truncate > $sent) {
+            $until = min($until, $truncate);
+        }
+        if ($pause !== null && $pause > $sent) {
+            $until = min($until, $pause);
+        }
+        $until = min($until, $sent + 8192);
+
+        echo substr($bytes, $sent, $until - $sent);
+        $sent = $until;
+        flush();
+
+        if ($truncate !== null && $sent >= $truncate) {
+            // Close the connection with the body unfinished.
+            if (function_exists('fastcgi_finish_request')) {
+                fastcgi_finish_request();
+            }
+            exit;
+        }
+        if ($pause !== null && $sent === $pause) {
+            $release = (string) getenv('PLAID_STANDIN_CONTROL').'.release';
+            for ($waited = 0; $waited < 600 && !is_file($release); $waited++) {
+                usleep(50_000);
+            }
+            $pause = null;
+        }
+    }
+}
+
+/** The /statements/list body for the statements_list mode. */
+function statementsListBody(array $options): string
+{
+    $long = ($options['long_text'] ?? false) === true;
+    $text = static fn (string $seed): string => $long ? mb_substr(str_repeat($seed.' é€漢 ', 200), 0, 600) : $seed;
+    $statement = static fn (string $id, ?int $month, mixed $year, ?string $posted): array => [
+        'statement_id' => $id, 'month' => $month, 'year' => $year, 'date_posted' => $posted,
+    ];
+    $account = static fn (string $id, string $name, string $type, string $subtype, string $mask, array $statements) => [
+        'account_id'            => $id,
+        'account_mask'          => $mask,
+        'account_name'          => $text($name),
+        'account_official_name' => $text($name).' SENTINEL-FULL-NUMBER-123456789012',
+        'account_subtype'       => $subtype,
+        'account_type'          => $type,
+        'statements'            => $statements,
+    ];
+
+    $accounts = [
+        $account('acc-checking', 'Fixture Checking', 'depository', 'checking', '0000', [
+            $statement('stmt-checking-2026-01', 1, 2026, '2026-02-01'),
+            $statement('stmt-checking-2026-02', 2, 2026, '2026-03-01'),
+            $statement('stmt-checking-2026-03', 3, 2026, '2026-04-01'),
+            $statement('stmt-checking-2026-03-b', 3, 2026, '2026-04-02'),
+        ]),
+        $account('acc-savings', 'Fixture Savings', 'depository', 'savings', '1111', [
+            $statement('stmt-savings-2026-03', 3, 2026, '2026-04-01'),
+        ]),
+        $account('acc-card', 'Fixture Card', 'credit', 'credit card', '4444', [
+            $statement('stmt-card-2026-03', 3, 2026, '2026-04-01'),
+        ]),
+        $account('acc-closed', 'Fixture Old Checking', 'depository', 'checking', '2222', [
+            $statement('stmt-closed-2026-02', 2, 2026, '2026-03-01'),
+        ]),
+        $account('acc-unknown', 'Fixture Unknown', 'depository', 'checking', '3333', [
+            $statement('stmt-unknown-2026-03', 3, 2026, '2026-04-01'),
+        ]),
+        $account('acc-brokerage', 'Fixture Brokerage', 'investment', 'brokerage', '8801', [
+            $statement('stmt-brokerage-2026-03', 3, 2026, '2026-04-01'),
+        ]),
+    ];
+
+    if (($options['no_statements'] ?? false) === true) {
+        foreach ($accounts as $index => $entry) {
+            $accounts[$index]['statements'] = [];
+        }
+    }
+    if (($options['bad_dates'] ?? false) === true) {
+        $accounts[0]['statements'] = [
+            $statement('stmt-bad-month', 13, 2026, '2026-04-01'),
+            $statement('stmt-bad-year-string', 3, '2026', '2026-04-01'),
+            $statement('stmt-bad-year-low', 3, 2009, '2026-04-01'),
+            $statement('stmt-bad-posted-date', 3, 2026, '2026-02-30'),
+            $statement('stmt-bad-posted-null', 3, 2026, null),
+        ];
+    }
+    if (($options['bad_ids'] ?? false) === true) {
+        $accounts[0]['statements'] = [
+            $statement(str_repeat('a', 129), 3, 2026, '2026-04-01'),
+            $statement('statement-é-id', 3, 2026, '2026-04-01'),
+            $statement('', 3, 2026, '2026-04-01'),
+            $statement(str_repeat('b', 128), 3, 2026, '2026-04-01'),
+        ];
+    }
+
+    $sidecar = json_decode((string) @file_get_contents((string) getenv('PLAID_STANDIN_CONTROL').'.statements'), true);
+    $sidecar = is_array($sidecar) ? $sidecar : [];
+    foreach ((array) ($sidecar['add'] ?? []) as $addition) {
+        foreach ($accounts as $index => $entry) {
+            if ($entry['account_id'] === ($addition['account_id'] ?? null)) {
+                $accounts[$index]['statements'][] = $addition['statement'];
+            }
+        }
+    }
+    $dropped = (array) ($sidecar['drop'] ?? []);
+    $changes = (array) ($sidecar['change'] ?? []);
+    foreach ($accounts as $index => $entry) {
+        $kept = [];
+        foreach ($entry['statements'] as $item) {
+            if (in_array($item['statement_id'], $dropped, true)) {
+                continue;
+            }
+            if (isset($changes[$item['statement_id']])) {
+                $item = array_replace($item, $changes[$item['statement_id']]);
+            }
+            $kept[] = $item;
+        }
+        $accounts[$index]['statements'] = $kept;
+    }
+
+    if (($options['empty'] ?? false) === true) {
+        $accounts = [];
+    }
+
+    return (string) json_encode([
+        'item_id'          => 'item-fixture-0001',
+        'institution_id'   => 'ins_fixture_1',
+        'institution_name' => $text('SENTINEL-STATEMENT-INSTITUTION-NAME'),
+        'accounts'         => $accounts,
+        'request_id'       => 'req-standin-statements-list',
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
 }

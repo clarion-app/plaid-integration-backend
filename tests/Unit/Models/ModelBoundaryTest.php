@@ -21,6 +21,9 @@ use ClarionApp\PlaidIntegration\Models\PlaidInvestmentCheck;
 use ClarionApp\PlaidIntegration\Models\PlaidInvestmentReceipt;
 use ClarionApp\PlaidIntegration\Models\PlaidInvestmentTransaction;
 use ClarionApp\PlaidIntegration\Models\PlaidSecurity;
+use ClarionApp\PlaidIntegration\Models\PlaidStatement;
+use ClarionApp\PlaidIntegration\Models\PlaidStatementCheck;
+use ClarionApp\PlaidIntegration\Models\PlaidStatementDownload;
 use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemHealthPoll;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
@@ -33,6 +36,8 @@ use ClarionApp\PlaidIntegration\Models\PlaidRecurringStream;
 use ClarionApp\PlaidIntegration\Models\PlaidTransaction;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -1710,6 +1715,171 @@ class ModelBoundaryTest extends TestCase
             $published[$data['institution_id']] = $data['supports_investments'];
         }
         $this->assertSame(['ins_inv_flag_0' => true, 'ins_inv_flag_1' => false, 'ins_inv_flag_2' => null], $published);
+    }
+
+    // ---- Statements ----
+
+    #[Test]
+    public function a_statement_is_bridged_uuid_keyed_and_soft_deleted_with_its_own_stream(): void
+    {
+        $uses = class_uses_recursive(PlaidStatement::class);
+
+        $this->assertContains(EloquentMultiChainBridge::class, $uses);
+        $this->assertContains(SoftDeletes::class, $uses);
+        $this->assertContains(HasUuids::class, $uses);
+        $this->assertSame('plaid_statements', $this->streamOf(new PlaidStatement()));
+        $this->assertTrue((new PlaidStatement())->usesTimestamps());
+    }
+
+    #[Test]
+    public function a_statement_fills_exactly_the_data_model_columns_and_carries_no_relation_hidden_or_appended_value(): void
+    {
+        $statement = new PlaidStatement();
+
+        $this->assertEqualsCanonicalizing([
+            'user_id', 'plaid_item_id', 'plaid_account_id', 'plaid_statement_id', 'period_year', 'period_month', 'posted_on',
+            'document_state', 'document_bytes', 'stored_at',
+        ], array_values(array_diff($statement->getFillable(), ['id'])));
+        $this->assertSame([], $statement->getHidden(), 'every column replicates');
+        $this->assertSame([], (new \ReflectionProperty($statement, 'with'))->getValue($statement), 'no relation is loaded on a saved instance');
+        $this->assertSame([], (new \ReflectionProperty($statement, 'appends'))->getValue($statement), 'no appended value');
+        $this->assertSame(['waiting', 'stored', 'refused_too_large', 'refused_not_pdf'], PlaidStatement::DOCUMENT_STATES);
+    }
+
+    #[Test]
+    public function a_statement_casts_its_numbers_as_integers_its_posted_date_as_a_plain_string_and_its_store_time_as_a_date(): void
+    {
+        $statement = new PlaidStatement();
+        $statement->setRawAttributes([
+            'period_year' => '2026', 'period_month' => '3', 'document_bytes' => '123456', 'posted_on' => '2026-04-01', 'stored_at' => '2026-12-10 12:00:00',
+        ], true);
+
+        $this->assertSame(2026, $statement->period_year);
+        $this->assertSame(3, $statement->period_month);
+        $this->assertSame(123456, $statement->document_bytes);
+        $this->assertSame('2026-04-01', $statement->posted_on, 'a plain Y-m-d string');
+        $this->assertInstanceOf(\DateTimeInterface::class, $statement->stored_at);
+
+        $this->assertArrayNotHasKey('period_year', array_filter($statement->getCasts(), fn ($cast) => in_array($cast, ['array', 'json', 'collection', 'object'], true)), 'no array cast');
+        foreach ($statement->getCasts() as $column => $cast) {
+            $this->assertNotContains($cast, ['array', 'json', 'collection', 'object', 'encrypted:array'], "{$column}: no array cast");
+        }
+    }
+
+    #[Test]
+    public function the_check_and_download_models_are_unbridged_and_never_soft_deleted_and_hide_their_fences(): void
+    {
+        foreach ([PlaidStatementCheck::class, PlaidStatementDownload::class] as $model) {
+            $uses = class_uses_recursive($model);
+
+            $this->assertNotContains(EloquentMultiChainBridge::class, $uses, "{$model} is per-node bookkeeping and never bridged");
+            $this->assertNotContains(SoftDeletes::class, $uses, "{$model}: a soft-deleted row would keep its unique key and block every later claim");
+        }
+
+        $this->assertContains(HasUuids::class, class_uses_recursive(PlaidStatementCheck::class), 'the check row has a random UUID key');
+        $this->assertSame(['attempt_id', 'download_attempt_id'], (new PlaidStatementCheck())->getHidden());
+        $this->assertSame(['attempt_id', 'file_name'], (new PlaidStatementDownload())->getHidden());
+    }
+
+    #[Test]
+    public function a_download_row_is_keyed_by_its_statement_id_as_a_string_that_does_not_increment(): void
+    {
+        $download = new PlaidStatementDownload();
+
+        $this->assertSame('statement_id', $download->getKeyName());
+        $this->assertFalse($download->getIncrementing());
+        $this->assertSame('string', $download->getKeyType());
+    }
+
+    #[Test]
+    public function the_check_and_download_models_cut_their_text_columns_at_the_data_model_length(): void
+    {
+        foreach ([[PlaidStatementCheck::class, 'message', 255], [PlaidStatementCheck::class, 'outcome', 16], [PlaidStatementDownload::class, 'message', 255], [PlaidStatementDownload::class, 'outcome', 16]] as [$class, $column, $length]) {
+            $model = new $class();
+            $model->{$column} = str_repeat('é', $length + 40);
+
+            $this->assertSame($length, mb_strlen((string) $model->{$column}), "{$class}::{$column} is cut to {$length}");
+        }
+    }
+
+    #[Test]
+    public function saving_a_check_or_a_download_row_publishes_nothing_and_saving_a_statement_publishes_on_its_stream(): void
+    {
+        $user = $this->makeUser();
+        $bridge = $this->enableRecordingBridge();
+
+        (new PlaidStatementCheck())->forceFill(['plaid_item_id' => (string) Str::uuid(), 'state' => 'idle'])->save();
+        (new PlaidStatementDownload())->forceFill(['statement_id' => (string) Str::uuid(), 'plaid_item_id' => (string) Str::uuid(), 'attempts' => 0])->save();
+        $this->assertSame([], $bridge->streams(), 'per-node rows publish nothing');
+
+        (new PlaidStatement())->forceFill([
+            'id' => (string) Str::uuid(), 'user_id' => $user->id, 'plaid_item_id' => (string) Str::uuid(), 'plaid_account_id' => (string) Str::uuid(),
+            'plaid_statement_id' => 'stmt-1', 'period_year' => 2026, 'period_month' => 3, 'posted_on' => '2026-04-01', 'document_state' => 'waiting',
+        ])->save();
+        $this->assertSame(['plaid_statements'], $bridge->streams());
+        $data = $bridge->payloadsFor('plaid_statements')[0]['tableData'];
+        $this->assertSame('stmt-1', $data['plaid_statement_id']);
+        $this->assertArrayNotHasKey('statementCheck', $data, 'no relation is published');
+    }
+
+    #[Test]
+    public function an_item_reads_its_check_and_statements_as_relations_and_stays_bridged(): void
+    {
+        $item = new PlaidItem();
+
+        $this->assertInstanceOf(HasOne::class, $item->statementCheck());
+        $this->assertInstanceOf(HasMany::class, $item->statements());
+        $this->assertSame(PlaidStatementCheck::class, get_class($item->statementCheck()->getRelated()));
+        $this->assertSame(PlaidStatement::class, get_class($item->statements()->getRelated()));
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidItem::class), 'the item stays bridged');
+        $this->assertFalse(method_exists(PlaidItem::class, 'statementStatus'), 'the status is a resource key, never a relation');
+    }
+
+    #[Test]
+    public function an_institution_carries_a_nullable_boolean_supports_statements_and_stays_bridged(): void
+    {
+        $institution = new PlaidInstitution();
+
+        $this->assertContains('supports_statements', $institution->getFillable());
+        $this->assertSame('boolean', $institution->getCasts()['supports_statements'] ?? null);
+        $this->assertArrayNotHasKey('supports_statements', $this->textBoundsOf(PlaidInstitution::class), 'never text');
+
+        $institution->setRawAttributes(['supports_statements' => 1], true);
+        $this->assertTrue($institution->supports_statements);
+        $institution->setRawAttributes(['supports_statements' => 0], true);
+        $this->assertFalse($institution->supports_statements);
+        $institution->setRawAttributes(['supports_statements' => null], true);
+        $this->assertNull($institution->supports_statements, 'null stays null (not known)');
+
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidInstitution::class));
+        $this->assertContains('supports_investments', $institution->getFillable(), 'the earlier flag is untouched');
+    }
+
+    #[Test]
+    public function an_institution_publishes_supports_statements_as_a_boolean_or_null_never_a_string(): void
+    {
+        $bridge = $this->enableRecordingBridge();
+        $userId = $this->makeUser()->id;
+
+        foreach ([true, false, null] as $i => $flag) {
+            (new PlaidInstitution())->forceFill([
+                'id'                  => (string) Str::uuid(),
+                'user_id'             => $userId,
+                'institution_id'      => 'ins_stmt_flag_'.$i,
+                'name'                => 'Flag Bank '.$i,
+                'supports_statements' => $flag,
+            ])->save();
+        }
+
+        $payloads = $bridge->payloadsFor('plaid_institutions');
+        $this->assertCount(3, $payloads);
+        $published = [];
+        foreach ($payloads as $payload) {
+            $data = $payload['tableData'];
+            $this->assertArrayHasKey('supports_statements', $data);
+            $published[$data['institution_id']] = $data['supports_statements'];
+        }
+        $this->assertSame(['ins_stmt_flag_0' => true, 'ins_stmt_flag_1' => false, 'ins_stmt_flag_2' => null], $published);
     }
 
     private function streamOf(object $model): ?string

@@ -714,4 +714,224 @@ class HealthScheduleTest extends TestCase
         $this->assertNotFalse($auth);
         $this->assertLessThan($auth, $answersJson, 'AnswersJson runs before auth:api (research R10)');
     }
+
+    // ---- Statements boot guards ----
+
+    /** @return array<string, array{0: string, 1: mixed, 2?: array<string, mixed>}> key, bad value, other settings to set first */
+    public static function badStatementSettings(): array
+    {
+        return [
+            'statements_history_months of 0'                       => ['statements_history_months', 0],
+            'statements_history_months of 25'                      => ['statements_history_months', 25],
+            'statements_check_hours of 23'                         => ['statements_check_hours', 23],
+            'statements_min_interval_minutes of 59'                => ['statements_min_interval_minutes', 59],
+            'statements_max_requests_per_day of 0'                 => ['statements_max_requests_per_day', 0],
+            'statements_max_requests_per_day of 5'                 => ['statements_max_requests_per_day', 5],
+            'statements_plan_unavailable_hours of 23'              => ['statements_plan_unavailable_hours', 23],
+            'statements_institution_unavailable_days of 6'         => ['statements_institution_unavailable_days', 6],
+            'statements_refresh_after_days of 19'                  => ['statements_refresh_after_days', 19],
+            'statements_refresh_after_days of 61'                  => ['statements_refresh_after_days', 61],
+            'statements_refresh_window_days of 30'                 => ['statements_refresh_window_days', 30],
+            'statements_refresh_window_days of 731'                => ['statements_refresh_window_days', 731],
+            'statements_refresh_unavailable_days of 6'             => ['statements_refresh_unavailable_days', 6],
+            'statements_calls_per_run of 1'                        => ['statements_calls_per_run', 1],
+            'statements_run_seconds of 0'                          => ['statements_run_seconds', 0],
+            'statements_run_seconds of 51'                         => ['statements_run_seconds', 51],
+            'statements_mutex_minutes of 1'                        => ['statements_mutex_minutes', 1],
+            'statements_list_timeout_seconds of 0'                 => ['statements_list_timeout_seconds', 0],
+            'statements_list_timeout_seconds of 61'                => ['statements_list_timeout_seconds', 61],
+            'statements_refresh_timeout_seconds of 0'              => ['statements_refresh_timeout_seconds', 0],
+            'statements_refresh_timeout_seconds of 61'             => ['statements_refresh_timeout_seconds', 61],
+            'statements_download_timeout_seconds of 9'             => ['statements_download_timeout_seconds', 9],
+            'statements_download_timeout_seconds of 241'           => ['statements_download_timeout_seconds', 241],
+            'statements_http_connect_timeout_seconds of 0'         => ['statements_http_connect_timeout_seconds', 0],
+            'statements_http_connect_timeout_seconds above the smallest timeout' => ['statements_http_connect_timeout_seconds', 31, ['statements_list_timeout_seconds' => 30, 'statements_refresh_timeout_seconds' => 40]],
+            'statements_download_job_timeout equal to download + connect + 10' => ['statements_download_job_timeout', 110, ['statements_download_timeout_seconds' => 90, 'statements_http_connect_timeout_seconds' => 10]],
+            'statements_download_job_timeout of 109'               => ['statements_download_job_timeout', 109],
+            'statements_queue as the empty string'                 => ['statements_queue', ''],
+            'statements_max_document_bytes of 1048575'             => ['statements_max_document_bytes', 1048575],
+            'statements_max_document_bytes of 104857601'           => ['statements_max_document_bytes', 104857601],
+            'statements_storage_bytes below the document cap'      => ['statements_storage_bytes', 26214399, ['statements_max_document_bytes' => 26214400]],
+            'statements_path relative'                             => ['statements_path', 'storage/statements'],
+            'statements_path inside the public directory'          => ['statements_path', '__PUBLIC__/statements'],
+            'statements_path inside storage/app/public'            => ['statements_path', '__STORAGE_PUBLIC__/statements'],
+            'statements_download_retry_minutes of 59'              => ['statements_download_retry_minutes', 59],
+            'statements_download_early_attempts of 0'              => ['statements_download_early_attempts', 0],
+            'statements_download_early_attempts of 4'              => ['statements_download_early_attempts', 4],
+            'statements_download_late_days of 6'                   => ['statements_download_late_days', 6],
+            'statements_orphan_minutes below the job timeout plus five' => ['statements_orphan_minutes', 6, ['statements_download_job_timeout' => 120]],
+            'statements_on_new_links as the string true'           => ['statements_on_new_links', 'true'],
+            'statements_on_new_links as the integer 1'             => ['statements_on_new_links', 1],
+            'statements_on_new_links as null'                      => ['statements_on_new_links', null],
+            'statements_verify_content_hash as the string true'    => ['statements_verify_content_hash', 'true'],
+            'statements_verify_content_hash as the integer 1'      => ['statements_verify_content_hash', 1],
+            'statements_verify_content_hash as null'               => ['statements_verify_content_hash', null],
+        ];
+    }
+
+    #[DataProvider('badStatementSettings')]
+    #[Test]
+    public function booting_with_a_statements_setting_outside_its_bounds_throws_and_names_the_key(string $key, mixed $value, array $others = []): void
+    {
+        $this->assertSame(24, config('plaid-integration.statements_check_hours'), 'premise: the statements settings exist at their defaults');
+        foreach ($others as $other => $otherValue) {
+            config(['plaid-integration.'.$other => $otherValue]);
+        }
+        $value = match ($value) {
+            '__PUBLIC__/statements'         => public_path('statements'),
+            '__STORAGE_PUBLIC__/statements' => storage_path('app/public/statements'),
+            default                         => $value,
+        };
+        config(['plaid-integration.'.$key => $value]);
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage($key);
+
+        $provider->boot();
+    }
+
+    #[Test]
+    public function the_statements_settings_exist_at_their_defaults(): void
+    {
+        $expected = [
+            'statements_verify_content_hash'           => true,
+            'statements_history_months'                => 24,
+            'statements_check_hours'                   => 24,
+            'statements_min_interval_minutes'          => 60,
+            'statements_max_requests_per_day'          => 4,
+            'statements_plan_unavailable_hours'        => 24,
+            'statements_institution_unavailable_days'  => 7,
+            'statements_refresh_after_days'            => 25,
+            'statements_refresh_window_days'           => 62,
+            'statements_refresh_unavailable_days'      => 7,
+            'statements_calls_per_run'                 => 20,
+            'statements_run_seconds'                   => 45,
+            'statements_mutex_minutes'                 => 10,
+            'statements_list_timeout_seconds'          => 30,
+            'statements_refresh_timeout_seconds'       => 30,
+            'statements_download_timeout_seconds'      => 90,
+            'statements_http_connect_timeout_seconds'  => 10,
+            'statements_download_job_timeout'          => 120,
+            'statements_queue'                         => 'default',
+            'statements_max_document_bytes'            => 26214400,
+            'statements_storage_bytes'                 => 5368709120,
+            'statements_download_retry_minutes'        => 60,
+            'statements_download_early_attempts'       => 3,
+            'statements_download_late_days'            => 7,
+            'statements_orphan_minutes'                => 30,
+        ];
+        foreach ($expected as $key => $value) {
+            $this->assertArrayHasKey($key, config('plaid-integration'), "{$key} is a configuration key");
+            $this->assertSame($value, config('plaid-integration.'.$key), $key);
+        }
+    }
+
+    #[Test]
+    public function the_statement_boundaries_themselves_boot(): void
+    {
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+        $this->assertSame(24, config('plaid-integration.statements_check_hours'), 'premise: the statements settings exist at their defaults');
+
+        // The low edge of each guarded range is accepted; one step beyond is refused above.
+        config([
+            'plaid-integration.statements_history_months'               => 1,
+            'plaid-integration.statements_check_hours'                  => 24,
+            'plaid-integration.statements_min_interval_minutes'         => 60,
+            'plaid-integration.statements_max_requests_per_day'         => 1,
+            'plaid-integration.statements_plan_unavailable_hours'       => 24,
+            'plaid-integration.statements_institution_unavailable_days' => 7,
+            'plaid-integration.statements_refresh_after_days'           => 20,
+            'plaid-integration.statements_refresh_window_days'          => 31,
+            'plaid-integration.statements_refresh_unavailable_days'     => 7,
+            'plaid-integration.statements_calls_per_run'                => 2,
+            'plaid-integration.statements_run_seconds'                  => 1,
+            'plaid-integration.statements_mutex_minutes'                => 2,
+            'plaid-integration.statements_list_timeout_seconds'         => 1,
+            'plaid-integration.statements_refresh_timeout_seconds'      => 1,
+            'plaid-integration.statements_download_timeout_seconds'     => 10,
+            'plaid-integration.statements_http_connect_timeout_seconds' => 1,
+            'plaid-integration.statements_download_job_timeout'         => 22,
+            'plaid-integration.statements_queue'                        => 'q',
+            'plaid-integration.statements_max_document_bytes'           => 1048576,
+            'plaid-integration.statements_storage_bytes'                => 1048576,
+            'plaid-integration.statements_download_retry_minutes'       => 60,
+            'plaid-integration.statements_download_early_attempts'      => 1,
+            'plaid-integration.statements_download_late_days'           => 7,
+            'plaid-integration.statements_orphan_minutes'               => 6,
+        ]);
+        $provider->boot();
+
+        // The high edge.
+        config([
+            'plaid-integration.statements_history_months'               => 24,
+            'plaid-integration.statements_max_requests_per_day'         => 4,
+            'plaid-integration.statements_refresh_after_days'           => 60,
+            'plaid-integration.statements_refresh_window_days'          => 730,
+            'plaid-integration.statements_run_seconds'                  => 50,
+            'plaid-integration.statements_list_timeout_seconds'         => 60,
+            'plaid-integration.statements_refresh_timeout_seconds'      => 60,
+            'plaid-integration.statements_download_timeout_seconds'     => 240,
+            'plaid-integration.statements_http_connect_timeout_seconds' => 60,
+            'plaid-integration.statements_download_job_timeout'         => 311,
+            'plaid-integration.statements_max_document_bytes'           => 104857600,
+            'plaid-integration.statements_storage_bytes'                => 104857600,
+            'plaid-integration.statements_download_early_attempts'      => 3,
+            'plaid-integration.statements_orphan_minutes'               => 11,
+        ]);
+        $provider->boot();
+
+        $this->addToAssertionCount(1);
+        $this->assertSame(60, config('plaid-integration.statements_http_connect_timeout_seconds'), 'premise: the override reached the guard');
+    }
+
+    #[Test]
+    public function both_boolean_values_of_the_statements_switches_boot(): void
+    {
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+        $this->assertSame(24, config('plaid-integration.statements_check_hours'), 'premise: the statements settings exist');
+
+        foreach (['statements_on_new_links', 'statements_verify_content_hash'] as $key) {
+            foreach ([true, false] as $value) {
+                config(['plaid-integration.'.$key => $value]);
+                $provider->boot();
+                $this->assertSame($value, config('plaid-integration.'.$key), "{$key}: the override reached the guard");
+            }
+        }
+
+        $this->addToAssertionCount(1);
+    }
+
+    #[Test]
+    public function the_shipped_statements_switch_is_on(): void
+    {
+        // The suite starts with the switch off, so the shipped default is read from the file itself.
+        $shipped = require dirname(__DIR__, 3).'/config/plaid-integration.php';
+
+        $this->assertIsArray($shipped);
+        $this->assertArrayHasKey('statements_on_new_links', $shipped, 'the key ships in the package configuration');
+        $this->assertTrue($shipped['statements_on_new_links'], 'a PHP boolean, on from deployment');
+        $this->assertFalse(config('plaid-integration.statements_on_new_links'), 'premise: the suite baseline is off');
+    }
+
+    #[Test]
+    public function the_shipped_hash_check_is_on(): void
+    {
+        $shipped = require dirname(__DIR__, 3).'/config/plaid-integration.php';
+
+        $this->assertIsArray($shipped);
+        $this->assertArrayHasKey('statements_verify_content_hash', $shipped, 'the key ships in the package configuration');
+        $this->assertTrue($shipped['statements_verify_content_hash'], 'a PHP boolean, on from deployment');
+    }
+
+    #[Test]
+    public function the_shipped_statements_path_is_storage_app_plaid_statements(): void
+    {
+        $shipped = require dirname(__DIR__, 3).'/config/plaid-integration.php';
+
+        $this->assertIsArray($shipped);
+        $this->assertArrayHasKey('statements_path', $shipped, 'the key ships in the package configuration');
+        $this->assertSame(storage_path('app/plaid-statements'), $shipped['statements_path']);
+        $this->assertNotSame($shipped['statements_path'], config('plaid-integration.statements_path'), 'premise: each test has its own temporary directory');
+    }
 }

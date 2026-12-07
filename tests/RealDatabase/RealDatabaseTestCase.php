@@ -9,6 +9,7 @@ use Orchestra\Testbench\TestCase as BaseTestCase;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\Before;
+use Tests\Feature\Concerns\UsesStatementsPath;
 use Tests\RealDatabase\Support\ConnectionSpec;
 use Tests\RealDatabase\Support\DatabaseProvisioner;
 use Tests\RealDatabase\Support\IsolationGuard;
@@ -36,6 +37,8 @@ use Tests\RealDatabase\Support\ProvisionOutcome;
  */
 abstract class RealDatabaseTestCase extends BaseTestCase
 {
+    use UsesStatementsPath;
+
     /** The six package tables (data-model.md), truncated before each test. */
     public const PLAID_TABLES = [
         'plaid_credentials',
@@ -85,6 +88,13 @@ abstract class RealDatabaseTestCase extends BaseTestCase
         // investments new-link test turns it on itself, and the shipped
         // default is pinned by loading config/plaid-integration.php.
         $app['config']->set('plaid-integration.investments_on_new_links', false);
+
+        // The statements switch starts off for the same reason (the
+        // "statements_on_new_links baseline"); each test gets its own
+        // statements directory, removed in tearDown.
+        $app['config']->set('plaid-integration.statements_on_new_links', false);
+        $this->useFreshStatementsPath($app);
+
         $app['config']->set('eloquent-multichain-bridge.disabled', true);
 
         $app['config']->set('auth.defaults.guard', 'api');
@@ -195,6 +205,13 @@ abstract class RealDatabaseTestCase extends BaseTestCase
         if (!$this->skippedClass && $this->migrated) {
             $this->truncateTables();
         }
+    }
+
+    protected function tearDown(): void
+    {
+        $this->removeStatementsPath();
+
+        parent::tearDown();
     }
 
     public static function tearDownAfterClass(): void

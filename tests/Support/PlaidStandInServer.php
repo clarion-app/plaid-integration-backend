@@ -131,11 +131,57 @@ final class PlaidStandInServer
         return $all === [] ? null : (string) end($all)['response'];
     }
 
+    /**
+     * How many times each statement was asked for through /statements/download,
+     * by the statement id Clarion sent.
+     *
+     * @return array<string, int>
+     */
+    public function statementDownloads(): array
+    {
+        $file = $this->controlPath.'.downloads';
+        clearstatcache(true, $file);
+        $counts = is_file($file) ? json_decode((string) file_get_contents($file), true) : [];
+
+        return is_array($counts) ? array_map('intval', $counts) : [];
+    }
+
+    /** Let a download held by `pause_mid_body` send the rest of its body. */
+    public function releasePause(): void
+    {
+        file_put_contents($this->controlPath.'.release', '1');
+    }
+
+    /** The exact bytes the stand-in served for a statement (the last time), or '' when it served none. */
+    public function downloadedBytes(string $statementId): string
+    {
+        $file = $this->controlPath.'.bytes.'.sha1($statementId);
+        clearstatcache(true, $file);
+
+        return is_file($file) ? (string) file_get_contents($file) : '';
+    }
+
+    /**
+     * Change what the next /statements/list answers, between calls: add a
+     * statement to an account, drop one by its id or change the keys of one.
+     *
+     * @param array{add?: list<array{account_id: string, statement: array}>, drop?: list<string>, change?: array<string, array>} $changes
+     */
+    public function changeStatements(array $changes): self
+    {
+        file_put_contents($this->controlPath.'.statements', json_encode($changes), LOCK_EX);
+
+        return $this;
+    }
+
     public function stop(): void
     {
         if ($this->process !== null) {
             $this->process->stop(0);
             $this->process = null;
+        }
+        foreach (glob($this->controlPath.'.*') ?: [] as $sidecar) {
+            @unlink($sidecar);
         }
         foreach ([$this->controlPath, $this->logPath] as $path) {
             if (is_file($path)) {

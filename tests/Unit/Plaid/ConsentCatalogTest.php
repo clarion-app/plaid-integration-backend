@@ -120,7 +120,7 @@ class ConsentCatalogTest extends TestCase
         $entries = $class->getConstant($table);
 
         $this->assertIsArray($entries, $table);
-        $this->assertSame(['liabilities', 'investments'], array_keys($entries), "{$table}: exactly the two products");
+        $this->assertSame(['liabilities', 'investments', 'statements'], array_keys($entries), "{$table}: exactly the three products");
         $this->assertSame($class->getConstant($liabilityConstant), $entries['liabilities'], "{$table}: the liabilities entry is the existing constant");
         $this->assertSame($investmentSentence, $entries['investments'], "{$table}: the investments entry is the agreed text");
     }
@@ -149,7 +149,7 @@ class ConsentCatalogTest extends TestCase
                 $this->assertStringNotContainsString('Plaid said', $sentence);
                 $this->assertStringNotContainsString('{', $sentence, 'no placeholder of any kind');
             }
-            $this->assertCount(2, array_unique($entries), "{$table}: the two products read differently");
+            $this->assertCount(3, array_unique($entries), "{$table}: the three products read differently");
         }
     }
 
@@ -176,5 +176,50 @@ class ConsentCatalogTest extends TestCase
         $this->assertSame(264, OnDemandCatalog::productMemoHours('liabilities', 'institution'));
         $this->assertSame(40, OnDemandCatalog::liabilityMemoHours('plan'));
         $this->assertSame(264, OnDemandCatalog::liabilityMemoHours('institution'));
+    }
+
+    // ---- The statements sentences ----
+
+    private const STATEMENT_GRANTED = 'Statements added. They will appear within a few minutes.';
+    private const STATEMENT_NOT_GRANTED = 'Plaid did not report statements as granted for this link. You can try again.';
+    private const STATEMENT_START_FAILED = 'Plaid could not start adding statements. Please try again in a few minutes.';
+    private const STATEMENT_NEEDS_REPAIR = 'Repair this link first, then add statements.';
+
+    /** @return array<string, array{0: string, 1: string}> table, the statements sentence */
+    public static function statementSentences(): array
+    {
+        return [
+            'granted'      => ['GRANTED_MESSAGES', self::STATEMENT_GRANTED],
+            'not granted'  => ['NOT_GRANTED_MESSAGES', self::STATEMENT_NOT_GRANTED],
+            'start failed' => ['START_FAILED_MESSAGES', self::STATEMENT_START_FAILED],
+            'needs repair' => ['NEEDS_REPAIR_MESSAGES', self::STATEMENT_NEEDS_REPAIR],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('statementSentences')]
+    #[Test]
+    public function each_per_product_table_has_a_statements_entry_with_the_agreed_text_and_the_earlier_entries_are_unchanged(string $table, string $sentence): void
+    {
+        $class = new \ReflectionClass(ConsentCatalog::class);
+        $entries = $class->getConstant($table);
+
+        $this->assertIsArray($entries, $table);
+        $this->assertArrayHasKey('statements', $entries, "{$table} has a statements entry");
+        $this->assertSame($sentence, $entries['statements'], "{$table}: the agreed text");
+        $this->assertLessThanOrEqual(255, mb_strlen($entries['statements']), $table);
+        $this->assertStringNotContainsString('Plaid said', $entries['statements']);
+        $this->assertStringNotContainsString('{', $entries['statements'], 'no placeholder of any kind');
+
+        $this->assertSame(self::GRANTED, $class->getConstant('GRANTED_MESSAGES')['liabilities'], 'liabilities granted unchanged');
+        $this->assertSame(self::INVESTMENT_GRANTED, $class->getConstant('GRANTED_MESSAGES')['investments'], 'investments granted unchanged');
+        $this->assertSame(self::INVESTMENT_NEEDS_REPAIR, $class->getConstant('NEEDS_REPAIR_MESSAGES')['investments'], 'investments repair unchanged');
+        $this->assertSame(self::START_FAILED, $class->getConstant('START_FAILED_MESSAGES')['liabilities'], 'liabilities start-failed unchanged');
+    }
+
+    #[Test]
+    public function the_unconfirmed_sentence_stays_one_neutral_sentence_for_statements_too(): void
+    {
+        $this->assertSame(self::UNCONFIRMED, ConsentCatalog::UNCONFIRMED);
+        $this->assertStringNotContainsString('statement', strtolower(ConsentCatalog::UNCONFIRMED));
     }
 }

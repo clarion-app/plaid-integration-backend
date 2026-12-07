@@ -257,4 +257,49 @@ class DeterministicIdTest extends TestCase
             $this->assertTrue(Uuid::isValid($id), $kind);
         }
     }
+
+    // ---- Statements ----
+
+    private const STATEMENT_NAMESPACE = '5f1b7a8e-3c2d-4e6f-9a1b-146000000001';
+
+    #[Test]
+    public function a_statement_id_is_a_stable_v5_uuid_in_its_own_namespace(): void
+    {
+        $id = DeterministicId::statement(self::USER_A, 'stmt-plaid-1');
+
+        $this->assertTrue(Uuid::isValid($id), "'{$id}' is not a UUID");
+        $fields = Uuid::fromString($id)->getFields();
+        $this->assertInstanceOf(FieldsInterface::class, $fields);
+        $this->assertSame(5, $fields->getVersion());
+        $this->assertSame(Uuid::RFC_4122, $fields->getVariant());
+        $this->assertSame(Uuid::uuid5(self::STATEMENT_NAMESPACE, self::USER_A.':stmt-plaid-1')->toString(), $id, 'the name hashed is "{userId}:{plaidStatementId}"');
+        $this->assertSame($id, DeterministicId::statement(self::USER_A, 'stmt-plaid-1'), 'the same inputs give the same id');
+    }
+
+    #[Test]
+    public function a_statement_id_differs_per_user_and_per_plaid_statement_id(): void
+    {
+        $base = DeterministicId::statement(self::USER_A, 'same-plaid-id');
+
+        $this->assertNotSame($base, DeterministicId::statement(self::USER_B, 'same-plaid-id'));
+        $this->assertNotSame($base, DeterministicId::statement(self::USER_A, 'other-plaid-id'));
+    }
+
+    #[Test]
+    public function a_statement_id_never_equals_any_other_kind_of_id_for_the_same_inputs(): void
+    {
+        $ids = [
+            'statement'              => DeterministicId::statement(self::USER_A, 'same-plaid-id'),
+            'account'                => DeterministicId::account(self::USER_A, 'same-plaid-id'),
+            'transaction'            => DeterministicId::transaction(self::USER_A, 'same-plaid-id'),
+            'liability'              => DeterministicId::liability(self::USER_A, 'same-plaid-id'),
+            'recurringStream'        => DeterministicId::recurringStream(self::USER_A, 'same-plaid-id'),
+            'security'               => DeterministicId::security(self::USER_A, 'same-plaid-id'),
+            'investmentAccount'      => DeterministicId::investmentAccount(self::USER_A, 'same-plaid-id'),
+            'investmentTransaction'  => DeterministicId::investmentTransaction(self::USER_A, 'same-plaid-id'),
+            'investmentReceipt'      => DeterministicId::investmentReceipt(self::USER_A, 'same-plaid-id'),
+        ];
+
+        $this->assertCount(9, array_unique($ids), 'no two kinds of id collide for the same user and Plaid id');
+    }
 }

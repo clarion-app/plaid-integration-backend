@@ -372,6 +372,99 @@ trait LinksInstitutions
     }
 
     /**
+     * Put one link in the state it has when it predates statements (R16): the
+     * record without `statements`, `supports_statements` null on the link's
+     * institution, no statement rows, check row, download rows, `statements`
+     * memo, `statements` consent step or `statements` keys refusal for the
+     * owner, and an empty store.
+     *
+     * The helper asserts that it found state to remove (the link had some),
+     * unless the caller passes `allowEmpty: true` for a link that has none.
+     */
+    protected function predateStatements(string $itemId, bool $allowEmpty = false): void
+    {
+        $item = \Illuminate\Support\Facades\DB::table('plaid_items')->where('id', $itemId)->first();
+        $this->assertNotNull($item, "predateStatements: link {$itemId} does not exist");
+
+        \Illuminate\Support\Facades\DB::table('plaid_items')
+            ->where('id', $itemId)
+            ->update(['consented_products' => 'transactions', 'consented_products_at' => null]);
+
+        if ($item->institution_id !== null) {
+            \Illuminate\Support\Facades\DB::table('plaid_institutions')
+                ->where('user_id', $item->user_id)
+                ->where('institution_id', $item->institution_id)
+                ->update(['supports_statements' => null]);
+        }
+
+        $removed = 0;
+        foreach (['plaid_statements', 'plaid_statement_downloads', 'plaid_statement_checks', 'plaid_consent_steps'] as $table) {
+            $query = \Illuminate\Support\Facades\DB::table($table)->where('plaid_item_id', $itemId);
+            if ($table === 'plaid_consent_steps') {
+                $query->where('product', 'statements');
+            }
+            $removed += $query->delete();
+        }
+        $removed += \Illuminate\Support\Facades\DB::table('plaid_action_memos')
+            ->where('plaid_item_id', $itemId)
+            ->where('action', 'statements')
+            ->delete();
+        $removed += \Illuminate\Support\Facades\DB::table('plaid_product_refusals')
+            ->where('user_id', $item->user_id)
+            ->whereIn('product', ['statements', 'statements:inferred'])
+            ->delete();
+
+        $root = (string) config('plaid-integration.statements_path');
+        if ($root !== '' && is_dir($root)) {
+            foreach (new \FilesystemIterator($root, \FilesystemIterator::SKIP_DOTS) as $file) {
+                if ($file->isFile() && @unlink($file->getPathname())) {
+                    $removed++;
+                }
+            }
+        }
+
+        if (!$allowEmpty) {
+            $this->assertGreaterThan(0, $removed, "predateStatements: link {$itemId} had no statements state to remove; pass allowEmpty: true for a link without any");
+        }
+    }
+
+    /** Run `plaid:check-statements` through Artisan, assert it exits 0 and return the exit code. */
+    protected function runStatementCheck(): int
+    {
+        $exit = \Illuminate\Support\Facades\Artisan::call('plaid:check-statements');
+        $this->assertSame(0, $exit, 'plaid:check-statements exits 0, whatever Plaid answered');
+
+        return $exit;
+    }
+
+    /**
+     * Run the command, then a real worker per queued DownloadStatementJob,
+     * again and again until none is queued or $max jobs have run. Returns the
+     * number of jobs run.
+     */
+    protected function runStatementDownloads(int $max = 50): int
+    {
+        $ran = 0;
+        while ($ran < $max) {
+            $this->runStatementCheck();
+
+            $queued = \Illuminate\Support\Facades\DB::table('jobs')
+                ->where('payload', 'like', '%DownloadStatementJob%')
+                ->count();
+            if ($queued === 0) {
+                break;
+            }
+
+            for ($i = 0; $i < $queued && $ran < $max; $i++) {
+                $this->workQueueOnce();
+                $ran++;
+            }
+        }
+
+        return $ran;
+    }
+
+    /**
      * The consent step as the owner does it: start it (POST /link-token) and,
      * after Link, finish it (POST /items/{id}/repaired), both on the HTTP
      * kernel. Returns the second response. Plaid's answers come from the

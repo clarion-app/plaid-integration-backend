@@ -15,6 +15,7 @@ use Illuminate\Support\Str;
 use Orchestra\Testbench\TestCase as BaseTestCase;
 use ClarionApp\PlaidIntegration\Logos\HostResolver;
 use ClarionApp\PlaidIntegration\Logos\LogoHttp;
+use Tests\Feature\Concerns\UsesStatementsPath;
 use Tests\Support\FixedHostResolver;
 use Tests\Support\LogoStandInServer;
 use Tests\Support\PlaidStandInServer;
@@ -36,6 +37,8 @@ use Tests\Support\ScriptedPlaidTransport;
  */
 abstract class TestCase extends BaseTestCase
 {
+    use UsesStatementsPath;
+
     /** Sentinels (tasks.md safety rules). Never a real secret. */
     public const SENTINEL_SECRET = 'SENTINEL-PLAID-SECRET-137';
     public const SENTINEL_ACCESS_TOKEN = 'access-sandbox-SENTINEL-137';
@@ -84,6 +87,15 @@ abstract class TestCase extends BaseTestCase
         // investments new-link test turns it on itself, and the shipped
         // default is pinned by loading config/plaid-integration.php.
         $app['config']->set('plaid-integration.investments_on_new_links', false);
+
+        // The spec 144 and 145 tests describe a world with at most two optional
+        // products at Link, so the suite also starts with the statements switch
+        // off (the "statements_on_new_links baseline"). Every statements
+        // new-link test turns it on itself, and the shipped default is pinned
+        // by loading config/plaid-integration.php. Each test gets its own
+        // statements directory, removed in tearDown.
+        $app['config']->set('plaid-integration.statements_on_new_links', false);
+        $this->useFreshStatementsPath($app);
 
         // Disable bridge by default — tests opt in via enableRecordingBridge()
         $app['config']->set('eloquent-multichain-bridge.disabled', true);
@@ -955,6 +967,8 @@ abstract class TestCase extends BaseTestCase
             $server->destroy();
         }
         $this->logoStandIns = [];
+
+        $this->removeStatementsPath();
 
         parent::tearDown();
     }

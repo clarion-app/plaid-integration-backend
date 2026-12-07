@@ -676,7 +676,7 @@ class OnDemandCatalogTest extends TestCase
 
         $consent = $class->getConstant('CONSENT_MESSAGES');
         $this->assertIsArray($consent);
-        $this->assertSame([self::LIABILITIES => self::LIABILITY_CONSENT, 'investments' => 'This link has not granted investment details. Use Add investment details to grant them.'], $consent);
+        $this->assertSame([self::LIABILITIES => self::LIABILITY_CONSENT, 'investments' => 'This link has not granted investment details. Use Add investment details to grant them.', 'statements' => 'This link has not granted statements. Use Add statements to grant them.'], $consent);
     }
 
     #[Test]
@@ -1056,5 +1056,354 @@ class OnDemandCatalogTest extends TestCase
             }
             $this->assertGreaterThanOrEqual(7, count($sentences), "{$action}: distinct situations have distinct sentences");
         }
+    }
+
+    // ---- The statements actions ----
+
+    private const STATEMENTS = 'statements';
+    private const STATEMENTS_LIST = 'statements_list';
+    private const STATEMENTS_REFRESH = 'statements_refresh';
+    private const STATEMENT_DOWNLOAD = 'statement_download';
+
+    private const STATEMENT_CONSENT = 'This link has not granted statements. Use Add statements to grant them.';
+    private const STATEMENT_PLAN = 'Your Plaid account does not include statements. Ask Plaid to enable it.';
+    private const STATEMENT_INSTITUTION = 'This institution does not offer statements through Plaid.';
+    private const STATEMENT_NOT_READY = "Plaid is still collecting this link's statements. Clarion will check again later.";
+
+    /** The sentence family each statements action uses: the download part speaks of "a statement", the others of "statements". */
+    private function statementKeys(string $action): string
+    {
+        return $action === self::STATEMENT_DOWNLOAD
+            ? 'Plaid did not accept your Plaid keys, so a statement could not be downloaded. Check your keys in Plaid settings.'
+            : 'Plaid did not accept your Plaid keys, so statements could not be updated. Check your keys in Plaid settings.';
+    }
+
+    private function statementSlowDown(string $action): string
+    {
+        return $action === self::STATEMENT_DOWNLOAD
+            ? 'Plaid asked Clarion to slow down, so a statement could not be downloaded yet. Clarion will try again later.'
+            : 'Plaid asked Clarion to slow down, so statements could not be updated. Clarion will try again later.';
+    }
+
+    private function statementInstitutionDown(string $action): string
+    {
+        return $action === self::STATEMENT_DOWNLOAD
+            ? 'Your institution did not respond, so a statement could not be downloaded yet. Clarion will try again later.'
+            : 'Your institution did not respond, so statements could not be updated. Clarion will try again later.';
+    }
+
+    private function statementUnreachable(string $action): string
+    {
+        return $action === self::STATEMENT_DOWNLOAD
+            ? 'Clarion could not reach Plaid, so a statement could not be downloaded yet. Clarion will try again later.'
+            : 'Clarion could not reach Plaid, so statements could not be updated. Clarion will try again later.';
+    }
+
+    private function statementPlain(string $action): string
+    {
+        return $action === self::STATEMENT_DOWNLOAD
+            ? 'This statement will be downloaded again later.'
+            : 'Statements could not be updated. Clarion will try again later.';
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function statementParts(): array
+    {
+        return [
+            'the list part'     => [self::STATEMENTS_LIST],
+            'the download part' => [self::STATEMENT_DOWNLOAD],
+        ];
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function statementActions(): array
+    {
+        return [
+            'the product'       => [self::STATEMENTS],
+            'the list part'     => [self::STATEMENTS_LIST],
+            'the refresh part'  => [self::STATEMENTS_REFRESH],
+            'the download part' => [self::STATEMENT_DOWNLOAD],
+        ];
+    }
+
+    #[Test]
+    public function the_four_statements_action_names_exist_and_fit_the_memo_column(): void
+    {
+        $this->assertSame('statements', OnDemandCatalog::ACTION_STATEMENTS);
+        $this->assertSame('statements_list', OnDemandCatalog::ACTION_STATEMENTS_LIST);
+        $this->assertSame('statements_refresh', OnDemandCatalog::ACTION_STATEMENTS_REFRESH);
+        $this->assertSame('statement_download', OnDemandCatalog::ACTION_STATEMENT_DOWNLOAD);
+
+        foreach ([self::STATEMENTS, self::STATEMENTS_LIST, self::STATEMENTS_REFRESH, self::STATEMENT_DOWNLOAD] as $action) {
+            $this->assertLessThanOrEqual(24, strlen($action), $action);
+        }
+    }
+
+    #[DataProvider('statementParts')]
+    #[Test]
+    public function s1_additional_consent_required_is_unavailable_for_consent_with_the_consent_sentence(string $action): void
+    {
+        $result = OnDemandCatalog::classify($this->plaid('INVALID_REQUEST', 'ADDITIONAL_CONSENT_REQUIRED'), $action);
+
+        $this->assertSame('unavailable', $result['kind']);
+        $this->assertSame('consent', $result['reason']);
+        $this->assertSame(self::STATEMENT_CONSENT, $result['message']);
+        $this->assertSame(self::STATEMENT_CONSENT, OnDemandCatalog::CONSENT_MESSAGES[self::STATEMENTS]);
+    }
+
+    #[DataProvider('statementParts')]
+    #[Test]
+    public function s2_product_not_ready_is_the_not_ready_kind_with_its_sentence_and_no_memo_reason(string $action): void
+    {
+        $result = OnDemandCatalog::classify($this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'), $action);
+
+        $this->assertSame('not_ready', $result['kind']);
+        $this->assertSame(self::STATEMENT_NOT_READY, $result['message']);
+        $this->assertArrayNotHasKey('reason', $result);
+        $this->assertArrayNotHasKey('outcome', $result);
+    }
+
+    #[DataProvider('statementParts')]
+    #[Test]
+    public function a_missing_plaid_product_or_an_unsupporting_institution_is_unavailable_for_the_list_and_download_and_never_a_link_change(string $action): void
+    {
+        foreach ([['INVALID_INPUT', 'INVALID_PRODUCT'], ['ITEM_ERROR', 'PRODUCT_NOT_ENABLED']] as [$type, $code]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code), $action);
+            $this->assertSame('unavailable', $result['kind'], $code);
+            $this->assertSame('plan', $result['reason'], $code);
+            $this->assertSame(self::STATEMENT_PLAN, $result['message'], $code);
+            $this->assertArrayNotHasKey('outcome', $result, $code);
+        }
+
+        $result = OnDemandCatalog::classify($this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'), $action);
+        $this->assertSame('unavailable', $result['kind']);
+        $this->assertSame('institution', $result['reason']);
+        $this->assertSame(self::STATEMENT_INSTITUTION, $result['message']);
+        $this->assertArrayNotHasKey('outcome', $result);
+    }
+
+    #[Test]
+    public function the_refresh_part_marks_the_plan_and_institution_codes_unavailable_and_never_a_link_change(): void
+    {
+        foreach ([['INVALID_INPUT', 'INVALID_PRODUCT'], ['ITEM_ERROR', 'PRODUCT_NOT_ENABLED'], ['ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED']] as [$type, $code]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code), self::STATEMENTS_REFRESH);
+
+            $this->assertSame('unavailable', $result['kind'], $code);
+            $this->assertArrayNotHasKey('outcome', $result, "{$code}: never a link change");
+        }
+    }
+
+    #[DataProvider('statementActions')]
+    #[Test]
+    public function a_link_error_is_the_link_kind_with_the_catalogue_sentence_for_every_statements_action(string $action): void
+    {
+        foreach (['ITEM_LOGIN_REQUIRED', 'INVALID_ACCESS_TOKEN', 'ITEM_NOT_FOUND'] as $code) {
+            $error = $this->plaid('ITEM_ERROR', $code);
+            $result = OnDemandCatalog::classify($error, $action);
+
+            $this->assertSame('link', $result['kind'], $code);
+            $this->assertSame(ErrorCatalog::message($error), $result['message'], $code);
+            $this->assertContains($result['outcome'], [ErrorCatalog::OUTCOME_ATTENTION, ErrorCatalog::OUTCOME_DISCONNECT], $code);
+        }
+    }
+
+    #[DataProvider('statementActions')]
+    #[Test]
+    public function keys_rate_limits_institution_failures_and_everything_else_are_the_actions_own_sentences(string $action): void
+    {
+        foreach ([['INVALID_INPUT', 'INVALID_API_KEYS', 401], ['INVALID_INPUT', 'UNAUTHORIZED_ENVIRONMENT', 400]] as [$type, $code, $status]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code, $status), $action);
+            $this->assertSame('keys', $result['kind'], $code);
+            $this->assertSame($this->statementKeys($action), $result['message'], $code);
+        }
+
+        foreach ([['RATE_LIMIT_EXCEEDED', 'STATEMENTS_LIMIT', 429], ['RATE_LIMIT_EXCEEDED', 'RATE_LIMIT_EXCEEDED', 429], ['RATE_LIMIT_EXCEEDED', 'SOMETHING_NEW_LIMIT', 400]] as [$type, $code, $status]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code, $status), $action);
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame($this->statementSlowDown($action), $result['message'], $code);
+        }
+
+        foreach (['INSTITUTION_DOWN', 'INSTITUTION_NOT_RESPONDING', 'INSTITUTION_NOT_AVAILABLE', 'INSTITUTION_NO_LONGER_SUPPORTED'] as $code) {
+            $result = OnDemandCatalog::classify($this->plaid('INSTITUTION_ERROR', $code), $action);
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame($this->statementInstitutionDown($action), $result['message'], $code);
+        }
+
+        foreach ([['API_ERROR', 'INTERNAL_SERVER_ERROR', 500], ['API_ERROR', 'PLANNED_MAINTENANCE', 503]] as [$type, $code, $status]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code, $status), $action);
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame($this->statementUnreachable($action), $result['message'], $code);
+        }
+        $this->assertSame($this->statementUnreachable($action), OnDemandCatalog::classify($this->noAnswer(), $action)['message'], 'no answer at all');
+        $this->assertSame($this->statementUnreachable($action), OnDemandCatalog::classify($this->notPlaidJson(502), $action)['message'], 'a page that is not Plaid JSON');
+
+        foreach ([['INVALID_REQUEST', 'INVALID_ACCOUNT_ID'], ['INVALID_REQUEST', 'INVALID_FIELD'], ['INVALID_REQUEST', 'SOMETHING_UNKNOWN']] as [$type, $code]) {
+            $result = OnDemandCatalog::classify($this->plaid($type, $code), $action);
+            $this->assertSame('temporary', $result['kind'], $code);
+            $this->assertSame($this->statementPlain($action), $result['message'], $code);
+        }
+    }
+
+    #[Test]
+    public function the_product_action_classifies_every_failure_kind_without_an_error_exception_and_has_no_s1_or_s2_rows(): void
+    {
+        $cases = [
+            'plan'             => [$this->plaid('INVALID_INPUT', 'INVALID_PRODUCT'), 'unavailable', 'plan', self::STATEMENT_PLAN],
+            'institution'      => [$this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'), 'unavailable', 'institution', self::STATEMENT_INSTITUTION],
+            'keys'             => [$this->plaid('INVALID_INPUT', 'INVALID_API_KEYS', 401), 'keys', null, $this->statementKeys(self::STATEMENTS)],
+            'rate limit'       => [$this->plaid('RATE_LIMIT_EXCEEDED', 'RATE_LIMIT_EXCEEDED', 429), 'temporary', null, $this->statementSlowDown(self::STATEMENTS)],
+            'institution down' => [$this->plaid('INSTITUTION_ERROR', 'INSTITUTION_DOWN'), 'temporary', null, $this->statementInstitutionDown(self::STATEMENTS)],
+            'server error'     => [$this->plaid('API_ERROR', 'INTERNAL_SERVER_ERROR', 500), 'temporary', null, $this->statementUnreachable(self::STATEMENTS)],
+            'no answer'        => [$this->noAnswer(), 'temporary', null, $this->statementUnreachable(self::STATEMENTS)],
+            'invalid field'    => [$this->plaid('INVALID_REQUEST', 'INVALID_FIELD'), 'temporary', null, $this->statementPlain(self::STATEMENTS)],
+            'not ready'        => [$this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'), 'temporary', null, $this->statementPlain(self::STATEMENTS)],
+            'consent required' => [$this->plaid('INVALID_REQUEST', 'ADDITIONAL_CONSENT_REQUIRED'), 'temporary', null, $this->statementPlain(self::STATEMENTS)],
+        ];
+
+        foreach ($cases as $label => [$error, $kind, $reason, $message]) {
+            $result = OnDemandCatalog::classify($error, self::STATEMENTS);
+
+            $this->assertSame($kind, $result['kind'], $label);
+            $this->assertSame($message, $result['message'], $label);
+            if ($reason !== null) {
+                $this->assertSame($reason, $result['reason'], $label);
+            } else {
+                $this->assertArrayNotHasKey('reason', $result, $label);
+            }
+        }
+    }
+
+    #[Test]
+    public function every_per_action_table_has_an_entry_for_all_four_statements_actions_and_the_not_ready_table_for_the_list_and_download_parts(): void
+    {
+        $class = new ReflectionClass(OnDemandCatalog::class);
+
+        foreach (['PLAN_MESSAGES', 'INSTITUTION_UNSUPPORTED_MESSAGES', 'KEYS_MESSAGES', 'RATE_LIMIT_MESSAGES', 'INSTITUTION_MESSAGES', 'UNREACHABLE_MESSAGES', 'PLAIN_MESSAGES'] as $table) {
+            $entries = $class->getConstant($table);
+            $this->assertIsArray($entries, $table);
+            foreach ([self::STATEMENTS, self::STATEMENTS_LIST, self::STATEMENTS_REFRESH, self::STATEMENT_DOWNLOAD] as $action) {
+                $this->assertArrayHasKey($action, $entries, "{$table} has an entry for {$action}");
+                $this->assertIsString($entries[$action]);
+                $this->assertNotSame('', $entries[$action]);
+                $this->assertLessThanOrEqual(255, mb_strlen($entries[$action]), "{$table} {$action}");
+                $this->assertStringNotContainsString('{', $entries[$action], "{$table} {$action}: no placeholder");
+            }
+        }
+        $this->assertArrayHasKey(self::STATEMENTS, $class->getConstant('CONSENT_MESSAGES'));
+
+        $notReady = $class->getConstant('NOT_READY_MESSAGES');
+        $this->assertIsArray($notReady);
+        foreach ([self::STATEMENTS_LIST, self::STATEMENT_DOWNLOAD] as $action) {
+            $this->assertArrayHasKey($action, $notReady, $action);
+            $this->assertSame(self::STATEMENT_NOT_READY, $notReady[$action], $action);
+        }
+    }
+
+    #[Test]
+    public function the_statements_sentences_are_exactly_the_agreed_text_for_the_product_and_each_part(): void
+    {
+        $class = new ReflectionClass(OnDemandCatalog::class);
+
+        foreach ([self::STATEMENTS, self::STATEMENTS_LIST, self::STATEMENTS_REFRESH, self::STATEMENT_DOWNLOAD] as $action) {
+            $this->assertSame(self::STATEMENT_PLAN, $class->getConstant('PLAN_MESSAGES')[$action], "plan {$action}");
+            $this->assertSame(self::STATEMENT_INSTITUTION, $class->getConstant('INSTITUTION_UNSUPPORTED_MESSAGES')[$action], "unsupported {$action}");
+            $this->assertSame($this->statementKeys($action), $class->getConstant('KEYS_MESSAGES')[$action], "keys {$action}");
+            $this->assertSame($this->statementSlowDown($action), $class->getConstant('RATE_LIMIT_MESSAGES')[$action], "rate {$action}");
+            $this->assertSame($this->statementInstitutionDown($action), $class->getConstant('INSTITUTION_MESSAGES')[$action], "institution {$action}");
+            $this->assertSame($this->statementUnreachable($action), $class->getConstant('UNREACHABLE_MESSAGES')[$action], "unreachable {$action}");
+            $this->assertSame($this->statementPlain($action), $class->getConstant('PLAIN_MESSAGES')[$action], "plain {$action}");
+        }
+    }
+
+    #[Test]
+    public function product_of_maps_the_three_statements_parts_to_the_product_and_every_other_action_to_itself(): void
+    {
+        foreach ([self::STATEMENTS_LIST, self::STATEMENTS_REFRESH, self::STATEMENT_DOWNLOAD, self::STATEMENTS] as $action) {
+            $this->assertSame('statements', OnDemandCatalog::productOf($action), $action);
+        }
+        foreach ([self::FETCH, self::BALANCE, self::RECURRING, self::LIABILITIES, self::INVESTMENTS, self::HOLDINGS, self::INVESTMENT_TRANSACTIONS] as $action) {
+            $this->assertSame($action === self::HOLDINGS || $action === self::INVESTMENT_TRANSACTIONS ? 'investments' : $action, OnDemandCatalog::productOf($action), $action);
+        }
+    }
+
+    #[Test]
+    public function the_product_memo_hours_for_statements_are_read_from_config(): void
+    {
+        $this->assertSame(24, OnDemandCatalog::productMemoHours('statements', 'plan'));
+        $this->assertSame(24, OnDemandCatalog::productMemoHours('statements', 'consent'));
+        $this->assertSame(168, OnDemandCatalog::productMemoHours('statements', 'institution'));
+
+        config(['plaid-integration.statements_plan_unavailable_hours' => 30, 'plaid-integration.statements_institution_unavailable_days' => 9]);
+        $this->assertSame(30, OnDemandCatalog::productMemoHours('statements', 'plan'));
+        $this->assertSame(30, OnDemandCatalog::productMemoHours('statements', 'consent'));
+        $this->assertSame(216, OnDemandCatalog::productMemoHours('statements', 'institution'));
+    }
+
+    #[Test]
+    public function the_other_actions_classify_every_statements_code_exactly_as_before(): void
+    {
+        foreach ([self::FETCH, self::BALANCE, self::RECURRING, self::LIABILITIES, self::INVESTMENTS, self::HOLDINGS, self::INVESTMENT_TRANSACTIONS] as $action) {
+            $result = OnDemandCatalog::classify($this->plaid('INVALID_REQUEST', 'STATEMENTS_FAKE_CODE'), $action);
+            $this->assertSame('temporary', $result['kind'], "an unknown code for {$action}");
+        }
+
+        $this->assertSame($this->plain(self::FETCH), OnDemandCatalog::classify($this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'), self::FETCH)['message'], 'fetch: rule 8');
+        $this->assertSame($this->plain(self::BALANCE), OnDemandCatalog::classify($this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'), self::BALANCE)['message'], 'balance: rule 8');
+        $this->assertSame('not_ready', OnDemandCatalog::classify($this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'), self::RECURRING)['kind'], 'recurring keeps its own not_ready');
+        $this->assertSame(self::LIABILITY_CONSENT, OnDemandCatalog::classify($this->plaid('INVALID_REQUEST', 'ADDITIONAL_CONSENT_REQUIRED'), self::LIABILITIES)['message'], 'liabilities keeps its own consent sentence');
+        $this->assertSame(self::INVESTMENT_CONSENT, OnDemandCatalog::classify($this->plaid('INVALID_REQUEST', 'ADDITIONAL_CONSENT_REQUIRED'), self::HOLDINGS)['message'], 'investments keeps its own consent sentence');
+        $this->assertSame(self::INVESTMENT_NOT_READY, OnDemandCatalog::classify($this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'), self::HOLDINGS)['message'], 'investments keeps its own not-ready sentence');
+
+        foreach ([self::FETCH, self::BALANCE, self::RECURRING, self::LIABILITIES, self::INVESTMENTS] as $action) {
+            $consent = OnDemandCatalog::classify($this->plaid('INVALID_REQUEST', 'ADDITIONAL_CONSENT_REQUIRED'), $action);
+            if (!in_array($action, [self::LIABILITIES], true)) {
+                $this->assertArrayNotHasKey('reason', $consent, "ADDITIONAL_CONSENT_REQUIRED for {$action} gains no reason");
+            }
+        }
+    }
+
+    #[DataProvider('statementActions')]
+    #[Test]
+    public function an_unavailable_code_is_never_a_link_kind_for_a_statements_action(string $action): void
+    {
+        $unavailable = (new ReflectionClass(ErrorCatalog::class))->getConstant('UNAVAILABLE');
+        $this->assertNotEmpty($unavailable, 'premise: ErrorCatalog lists its unavailable codes');
+
+        foreach ($unavailable as $code) {
+            $result = OnDemandCatalog::classify($this->plaid('ITEM_ERROR', $code), $action);
+            $this->assertNotSame('link', $result['kind'], "{$code} for {$action}");
+            $this->assertSame('unavailable', $result['kind'], "{$code} for {$action}");
+        }
+    }
+
+    #[DataProvider('statementActions')]
+    #[Test]
+    public function every_statements_sentence_is_a_constant_within_255_characters_with_no_placeholder_and_nothing_plaid_said(string $action): void
+    {
+        $errors = [
+            $this->plaid('INVALID_REQUEST', 'ADDITIONAL_CONSENT_REQUIRED'),
+            $this->plaid('ITEM_ERROR', 'PRODUCT_NOT_READY'),
+            $this->plaid('INVALID_INPUT', 'INVALID_PRODUCT'),
+            $this->plaid('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'),
+            $this->plaid('INVALID_INPUT', 'INVALID_API_KEYS', 401),
+            $this->plaid('RATE_LIMIT_EXCEEDED', 'STATEMENTS_LIMIT', 429),
+            $this->plaid('INSTITUTION_ERROR', 'INSTITUTION_DOWN'),
+            $this->noAnswer(),
+            $this->plaid('INVALID_REQUEST', 'INVALID_FIELD'),
+        ];
+
+        $sentences = [];
+        foreach ($errors as $error) {
+            $result = OnDemandCatalog::classify($error, $action);
+            $this->assertArrayHasKey('message', $result);
+            $message = $result['message'];
+
+            $this->assertLessThanOrEqual(255, mb_strlen($message), $message);
+            $this->assertStringNotContainsString('{', $message);
+            $this->assertSame($message, OnDemandCatalog::classify($error, $action)['message'], 'a constant: the same answer every time');
+            $this->assertStringNotContainsString('a display message', $message, 'nothing of what Plaid said');
+            $sentences[$message] = true;
+        }
+        $this->assertGreaterThanOrEqual(5, count($sentences), "{$action}: distinct situations have distinct sentences");
     }
 }

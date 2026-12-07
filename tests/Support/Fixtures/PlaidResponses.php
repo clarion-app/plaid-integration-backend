@@ -819,6 +819,102 @@ final class PlaidResponses
         ];
     }
 
+    /**
+     * One statement entry of /statements/list. `month` and `year` are JSON
+     * integers (Plaid documents them as integers) and `date_posted` a date or
+     * null. $overrides replaces keys.
+     */
+    public static function statement(string $id, ?int $month, ?int $year, ?string $datePosted, array $overrides = []): array
+    {
+        return array_replace([
+            'statement_id' => $id,
+            'month'        => $month,
+            'year'         => $year,
+            'date_posted'  => $datePosted,
+        ], $overrides);
+    }
+
+    /**
+     * One account entry of /statements/list, with every field Plaid sends for
+     * it. The official name carries a sentinel full account number, so a test
+     * can prove it is never stored or served.
+     *
+     * @param list<array> $statements statement() results
+     */
+    public static function statementAccount(string $accountId, array $statements, array $overrides = []): array
+    {
+        return array_replace([
+            'account_id'            => $accountId,
+            'account_mask'          => '0000',
+            'account_name'          => 'Fixture Checking',
+            'account_official_name' => 'Fixture Checking SENTINEL-FULL-NUMBER-123456789012',
+            'account_subtype'       => 'checking',
+            'account_type'          => 'depository',
+            'statements'            => $statements,
+        ], $overrides);
+    }
+
+    /**
+     * /statements/list: the item and institution Plaid names, the accounts and
+     * a request id.
+     *
+     * @param list<array> $accounts statementAccount() results
+     */
+    public static function statementsList(array $accounts): array
+    {
+        return self::ok([
+            'item_id'          => 'item-fixture-0001',
+            'institution_id'   => 'ins_fixture_1',
+            'institution_name' => 'SENTINEL-STATEMENT-INSTITUTION-NAME',
+            'accounts'         => $accounts,
+            'request_id'       => 'req-statements-list-1',
+        ]);
+    }
+
+    /**
+     * /accounts/get for a link with a checking account (acc-checking), a
+     * savings account (acc-savings), a card (acc-card), a second checking
+     * account that a test closes (acc-closed), a brokerage account
+     * (acc-brokerage) and a loan (acc-loan).
+     */
+    public static function statementAccounts(): array
+    {
+        return self::accountsGet(self::statementAccountList());
+    }
+
+    /** @return list<array> the six account() results behind statementAccounts() */
+    public static function statementAccountList(): array
+    {
+        return [
+            self::account('acc-checking', name: 'Fixture Checking', mask: '0000', type: 'depository', subtype: 'checking'),
+            self::account('acc-savings', name: 'Fixture Savings', mask: '1111', type: 'depository', subtype: 'savings'),
+            self::account('acc-card', name: 'Fixture Card', mask: '4444', type: 'credit', subtype: 'credit card', current: 100.0, available: 900.0, limit: '1000'),
+            self::account('acc-closed', name: 'Fixture Old Checking', mask: '2222', type: 'depository', subtype: 'checking'),
+            self::account('acc-brokerage', name: 'Fixture Brokerage', mask: '8801', type: 'investment', subtype: 'brokerage', current: 25000.5, available: null),
+            self::account('acc-loan', name: 'Fixture Loan', mask: '9901', type: 'loan', subtype: 'student', current: 5000.0, available: null),
+        ];
+    }
+
+    /**
+     * Bytes of a statement document: `%PDF-1.7`, the marker, deterministic
+     * filler up to exactly $bytes (at least the length of the frame), and
+     * `%%EOF`. The same bytes come from the stand-in's statement_pdf mode for
+     * the same size and marker.
+     */
+    public static function statementPdf(int $bytes, string $marker = ''): string
+    {
+        $head = "%PDF-1.7\n%".$marker."\n";
+        $tail = "\n%%EOF\n";
+        $fill = max(0, $bytes - strlen($head) - strlen($tail));
+        $body = '';
+        $block = "0123456789abcdef-statement-fixture-line\n";
+        while (strlen($body) < $fill) {
+            $body .= $block;
+        }
+
+        return $head.substr($body, 0, $fill).$tail;
+    }
+
     private static function investmentItem(): array
     {
         return [
