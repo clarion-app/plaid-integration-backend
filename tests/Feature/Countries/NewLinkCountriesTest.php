@@ -126,4 +126,76 @@ class NewLinkCountriesTest extends TestCase
         $this->postToken($user)->assertStatus(409)->assertExactJson(['error' => 'credentials_missing']);
         $this->assertSame([], $this->server()->requests());
     }
+
+    /** @return array<string, array{0: string|list<mixed>}> every invalid form of the setting */
+    public static function everyInvalidForm(): array
+    {
+        return [
+            'a good code and an unknown one'  => ['US,XX'],
+            'only an unknown one'             => ['XX'],
+            'a three-letter code'             => ['USA,GB'],
+            'an array holding a number'       => [['US', 1]],
+            'an array holding null'           => [['US', null]],
+            'sixty-five tokens'               => [implode(',', array_fill(0, 65, 'US'))],
+            'sixty-five array entries'        => [array_fill(0, 65, 'GB')],
+        ];
+    }
+
+    /** @param string|list<mixed> $setting */
+    #[DataProvider('everyInvalidForm')]
+    #[Test]
+    public function every_invalid_form_of_the_setting_gets_the_plain_sentence_and_plaid_is_never_called(string|array $setting): void
+    {
+        $logged = [];
+        \Illuminate\Support\Facades\Log::listen(function (\Illuminate\Log\Events\MessageLogged $event) use (&$logged) {
+            $logged[] = $event->message.' '.json_encode($event->context);
+        });
+        config(['plaid-integration.country_codes' => $setting]);
+        $owner = $this->ownerWithKeys();
+        $this->tokenAnswers($this->okToken());
+
+        $response = $this->postToken($owner);
+
+        $response->assertStatus(409);
+        $response->assertExactJson(['error' => 'countries_unsupported', 'message' => ErrorCatalog::COUNTRY_UNSUPPORTED_MESSAGE]);
+        $this->assertLessThanOrEqual(255, strlen((string) $response->json('message')));
+        $this->assertSame([], $this->server()->requests(), 'Plaid was not called');
+        $this->assertSame([], $this->tokenBodies());
+        foreach (['XX', 'USA'] as $needle) {
+            $this->assertStringNotContainsString($needle, $response->getContent(), "response: {$needle}");
+            $this->assertStringNotContainsString($needle, implode("\n", $logged), "log: {$needle}");
+        }
+        $this->assertStringNotContainsString(self::SENTINEL_SECRET, $response->getContent().implode("\n", $logged));
+
+        // The administrator corrects the setting: the next click links normally.
+        config(['plaid-integration.country_codes' => 'US,GB']);
+        $this->postToken($owner)->assertOk()->assertJsonPath('link_token', 'link-sandbox-country-1');
+        $this->assertSame([['US', 'GB']], array_column($this->tokenBodies(), 'country_codes'), 'the corrected setting is what Plaid receives');
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function untidyButValid(): array
+    {
+        return [
+            'a trailing comma'     => ['US,GB,'],
+            'an empty token inside' => ['US,,GB'],
+            'spaces and a case'    => [' US , gb '],
+        ];
+    }
+
+    #[DataProvider('untidyButValid')]
+    #[Test]
+    public function an_untidy_but_valid_setting_is_not_refused(string $setting): void
+    {
+        config(['plaid-integration.country_codes' => $setting]);
+        $owner = $this->ownerWithKeys();
+        $this->tokenAnswers($this->okToken('link-sandbox-untidy'));
+
+        $this->postToken($owner)->assertOk()->assertJsonPath('link_token', 'link-sandbox-untidy');
+
+        $bodies = $this->tokenBodies();
+        $this->assertCount(1, $bodies, 'one call');
+        $this->assertArrayHasKey('country_codes', $bodies[0]);
+        $this->assertSame(['US', 'GB'], $bodies[0]['country_codes']);
+    }
 }

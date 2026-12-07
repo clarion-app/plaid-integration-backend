@@ -158,4 +158,40 @@ class UpdateModeCountriesTest extends TestCase
         $this->assertSame(0, DB::table('plaid_product_refusals')->count(), 'no product refusal is written');
         $this->assertSame(0, DB::table('plaid_action_memos')->count(), 'no action memo is written');
     }
+
+    /** @return array<string, array{0: string, 1: list<string>, 2: string}> an invalid setting now, a link made under a valid one */
+    public static function invalidNow(): array
+    {
+        $cases = [];
+        $invalid = ['a good code and an unknown one' => 'US,XX', 'only an unknown one' => 'XX', 'sixty-five tokens' => implode(',', array_fill(0, 65, 'US'))];
+        foreach (['US' => ['US'], 'GB' => ['GB']] as $madeUnder => $own) {
+            foreach ($invalid as $label => $setting) {
+                $cases["made under {$madeUnder}, now {$label}"] = [$madeUnder, $own, $setting];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('invalidNow')]
+    #[Test]
+    public function repair_accounts_and_consent_of_an_existing_link_still_work_while_the_setting_is_invalid(string $madeUnder, array $own, string $setting): void
+    {
+        [$owner, $itemId] = $this->link('invalid', $madeUnder);
+        config(['plaid-integration.country_codes' => $setting]);
+        $this->tokenAnswers($this->okToken('link-sandbox-a'), $this->okToken('link-sandbox-c'), $this->okToken('link-sandbox-r'));
+
+        $this->postToken($owner, ['item_id' => $itemId, 'mode' => 'accounts'])->assertOk()->assertJsonPath('link_token', 'link-sandbox-a');
+        $this->postToken($owner, ['item_id' => $itemId, 'mode' => 'consent', 'product' => 'liabilities'])->assertOk()->assertJsonPath('link_token', 'link-sandbox-c');
+        $this->breakTheLogin($itemId);
+        $this->postToken($owner, ['item_id' => $itemId])->assertOk()->assertJsonPath('link_token', 'link-sandbox-r');
+
+        $bodies = $this->tokenBodies();
+        $this->assertCount(3, $bodies, 'one call each');
+        foreach ($bodies as $n => $body) {
+            $this->assertArrayHasKey('country_codes', $body, "call {$n}");
+            $this->assertSame($own, $body['country_codes'], "call {$n}: the link's own countries");
+        }
+        $this->assertStringNotContainsString('XX', json_encode($bodies), 'XX is in no body');
+    }
 }
