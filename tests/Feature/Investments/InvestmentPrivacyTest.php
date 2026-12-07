@@ -3,6 +3,7 @@
 namespace Tests\Feature\Investments;
 
 use ClarionApp\Backend\Models\User;
+use ClarionApp\PlaidIntegration\Events\PlaidInvestmentsChanged;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -143,5 +144,31 @@ class InvestmentPrivacyTest extends TestCase
         $this->assertNotSame($ownerView['id'], $otherView['id']);
         $this->assertSame(DeterministicId::security((string) $this->owner->id, 'sec-shared'), $ownerView['id']);
         $this->assertSame(DeterministicId::security((string) $this->other->id, 'sec-shared'), $otherView['id']);
+    }
+
+    #[Test]
+    public function an_investment_announcement_goes_only_to_the_channel_of_the_user_whose_link_it_is(): void
+    {
+        // A day later both links are owed again; both are asked and each answer is announced.
+        $this->travel(25)->hours();
+        $recorder = $this->recordBroadcasts();
+
+        $this->runInvestmentCheck();
+
+        $this->assertCount(4, $this->investmentRequests($this->plaid, self::HOLDINGS_PATH), 'premise: both links were asked again');
+        $events = array_values(array_filter($recorder->broadcasts, fn (array $b) => $b['event'] === PlaidInvestmentsChanged::class));
+        $this->assertNotEmpty($events, 'premise: the checks were announced');
+        $perChannel = [];
+        foreach ($events as $event) {
+            $this->assertCount(1, $event['channels'], 'one channel each');
+            $perChannel[$event['channels'][0]][] = $event['payload'];
+        }
+        ksort($perChannel);
+        $this->assertEqualsCanonicalizing(['private-User.'.$this->owner->id, 'private-User.'.$this->other->id], array_keys($perChannel), 'exactly the two owners\' channels');
+        $this->assertArrayHasKey('private-User.'.$this->owner->id, $perChannel);
+        $this->assertArrayHasKey('private-User.'.$this->other->id, $perChannel);
+        $this->assertSame([['item_id' => $this->ownerItem]], array_values(array_unique($perChannel['private-User.'.$this->owner->id], SORT_REGULAR)), 'the owner hears only of their own link');
+        $this->assertSame([['item_id' => $this->otherItem]], array_values(array_unique($perChannel['private-User.'.$this->other->id], SORT_REGULAR)), 'and the other user only of theirs');
+        $this->assertSame(count($perChannel['private-User.'.$this->owner->id]), count($perChannel['private-User.'.$this->other->id]), 'each link was announced as often as the other');
     }
 }

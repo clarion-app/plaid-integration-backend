@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Concerns\ChecksHealth;
 use Tests\Feature\Concerns\ServesLogos;
+use Tests\Support\Fixtures\PlaidResponses;
 use Tests\Support\ScriptedPlaidTransport;
 use Tests\TestCase;
 
@@ -25,6 +26,7 @@ class PeerViewTest extends TestCase
 {
     use ChecksHealth, ServesLogos;
     use \Tests\Feature\Concerns\ChecksRecurring;
+    use \Tests\Feature\Concerns\ChecksInvestments;
 
     private const T0 = '2026-12-05 09:00:00';
 
@@ -609,5 +611,249 @@ class PeerViewTest extends TestCase
         $this->assertStringNotContainsString('712.3300', $list->getContent());
         $this->actingAs($this->owner, 'api')->getJson($this->api('/items/'.$this->itemId))->assertNotFound();
         $this->assertPeerAskedNothingOfLiabilities('after the removal blocks');
+    }
+
+    // ---- investments (spec 145 G25, FR-030, US7.3, SC-011) ----------------------
+
+    /**
+     * The order a peer that catches up hostilely receives the blocks in: the
+     * investment rows before the account, the security, the institution and
+     * the link they belong to.
+     */
+    private const HOSTILE_ORDER = [
+        'plaid_investment_accounts', 'plaid_investment_transactions', 'plaid_investment_receipts', 'plaid_securities',
+        'plaid_accounts', 'plaid_transactions', 'plaid_institutions', 'plaid_items',
+    ];
+
+    private function applyBlock(string $raw): void
+    {
+        $block = ['vout' => [['items' => [['data' => bin2hex($raw)]]]]];
+        Artisan::registerCommand($this->app->make(\ClarionApp\EloquentMultiChainBridge\Commands\NewBlock::class));
+        $this->assertSame(0, Artisan::call('datastream:new-block', ['data' => json_encode($block)]));
+    }
+
+    /**
+     * Apply what node A published, one block per row write, in the order given
+     * by `$order` (streams first to last; inside a stream, publish order).
+     *
+     * @param list<array{stream: string, raw: string}> $published
+     * @param list<string> $order
+     * @param ?callable(string): void $after called with the stream after each block
+     */
+    private function applyPublished(array $published, array $order, ?callable $after = null): void
+    {
+        $rank = array_flip($order);
+        $indexed = [];
+        foreach ($published as $i => $entry) {
+            $indexed[] = [$rank[$entry['stream']] ?? PHP_INT_MAX, $i, $entry];
+        }
+        usort($indexed, fn (array $a, array $b) => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
+        foreach ($indexed as [, , $entry]) {
+            $this->applyBlock($entry['raw']);
+            if ($after !== null) {
+                $after($entry['stream']);
+            }
+        }
+    }
+
+    /** Empty every plaid table, as a node that has received nothing yet. */
+    private function becomeAPeer(): void
+    {
+        foreach (DB::select("select name from sqlite_master where type = 'table' and name like 'plaid\\_%' escape '\\'") as $table) {
+            DB::table($table->name)->delete();
+        }
+        DB::table('jobs')->delete();
+        $this->plaid = $this->scriptPlaid();
+    }
+
+    /**
+     * Node A: a writing node (keys, a link with investment accounts, the bridge
+     * recording from before the link exists). Stage one is the first check,
+     * stage two a check a day later that finds the cash position sold. With
+     * $withRemoval a third stage is the removal of the link with its data.
+     * Each stage carries the blocks it published and what the owner saw after it.
+     *
+     * @return array{user: User, itemId: string, accounts: array<string, string>, bridge: \Tests\Support\RecordingMultiChain, stages: list<array{published: list<array>, investments: array, transactions: array}>}
+     */
+    private function nodeA(bool $withRemoval = false): array
+    {
+        $this->travelTo(Carbon::parse(self::T0));
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+        $itemId = $this->linkWithInvestmentAccounts($user, $plaid);
+        $this->grantInvestmentsByHealthCheck($plaid);
+        $entries = [
+            PlaidResponses::investmentTransaction('itx-a', 'acc-brokerage', 'sec-fund', '2026-12-04'),
+            PlaidResponses::investmentTransaction('itx-b', 'acc-brokerage', 'sec-cash', '2026-12-03', ['type' => 'cash', 'subtype' => 'dividend', 'amount' => -12.25]),
+            PlaidResponses::investmentTransaction('itx-c', 'acc-401k', 'sec-fund', '2026-12-02'),
+        ];
+        $this->answerHoldings($plaid, $this->fullHoldingsAnswer());
+        $this->answerInvestmentEntries($plaid, fn () => $entries);
+        $accounts = ['brokerage' => DeterministicId::account((string) $user->id, 'acc-brokerage'), '401k' => DeterministicId::account((string) $user->id, 'acc-401k')];
+
+        $view = fn () => [
+            'investments'  => $this->listInvestments($user),
+            'transactions' => $this->listInvestmentTransactions($user, $accounts['brokerage']),
+        ];
+
+        $this->runInvestmentCheck();
+        $stages = [['published' => $bridge->published] + $view()];
+        $bridge->reset();
+
+        $sold = $this->fullHoldingsAnswer();
+        $sold['body']['holdings'] = array_values(array_filter($sold['body']['holdings'], fn (array $h) => $h['security_id'] !== 'sec-cash'));
+        $this->answerHoldings($plaid, $sold);
+        $this->travel(25)->hours();
+        $this->runInvestmentCheck();
+        $stages[] = ['published' => $bridge->published] + $view();
+        $bridge->reset();
+
+        if ($withRemoval) {
+            $plaid->route('/item/remove', PlaidResponses::itemRemove());
+            $this->actingAs($user, 'api')->deleteJson($this->api('/items/'.$itemId.'?keep_data=false'))->assertStatus(202);
+            $this->workQueueOnce();
+            $this->assertNoFailedJobs();
+            $stages[] = ['published' => $bridge->published, 'investments' => ['data' => [], 'links' => []], 'transactions' => ['data' => []]];
+            $bridge->reset();
+        }
+
+        return compact('user', 'itemId', 'accounts', 'bridge', 'stages');
+    }
+
+    /** GET /items and GET /investments* answer 200 for $user, for every investment account whose row has arrived. */
+    private function assertPeerAnswers(User $user, string $when): void
+    {
+        $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        $this->actingAs($user, 'api')->getJson($this->api('/investments'))->assertOk();
+        $this->actingAs($user, 'api')->getJson($this->api('/investments/transactions').'?account_id=00000000-0000-4000-8000-000000000000')->assertStatus(404);
+        $known = array_merge(
+            DB::table('plaid_investment_accounts')->pluck('plaid_account_id')->all(),
+            DB::table('plaid_investment_receipts')->pluck('plaid_account_id')->all(),
+        );
+        foreach (array_unique($known) as $accountId) {
+            $response = $this->actingAs($user, 'api')->getJson($this->api('/investments/transactions').'?account_id='.$accountId);
+            $this->assertSame(200, $response->getStatusCode(), "{$when}: transactions of an account whose investment row has arrived answer 200");
+        }
+    }
+
+    #[Test]
+    public function a_peer_applying_node_as_blocks_in_a_hostile_order_answers_throughout_then_shows_the_same_holdings_securities_transactions_and_times_and_asks_nobody(): void
+    {
+        $a = $this->nodeA();
+        $user = $a['user'];
+        $first = $a['stages'][0];
+        $this->assertSame(3, count($first['investments']['data']), 'premise: node A shows three investment accounts');
+        $this->becomeAPeer();
+        $this->assertSame(0, DB::table('plaid_item_sync_states')->count() + DB::table('plaid_item_secrets')->count() + DB::table('plaid_credentials')->count() + DB::table('plaid_investment_checks')->count(), 'premise: a peer has only what the bridge brings');
+
+        $blocks = 0;
+        $this->applyPublished($first['published'], self::HOSTILE_ORDER, function (string $stream) use ($user, &$blocks) {
+            $blocks++;
+            $this->assertPeerAnswers($user, "after block {$blocks} ({$stream})");
+        });
+        $this->assertGreaterThan(10, $blocks, 'premise: many blocks were applied');
+
+        $this->assertSame($first['investments']['data'], $this->listInvestments($user)['data'], 'the same accounts, holdings, securities and times as node A');
+        $this->assertSame($first['transactions']['data'], $this->listInvestmentTransactions($user, $a['accounts']['brokerage'])['data'], 'the same transactions');
+        $peerLinks = $this->listInvestments($user)['links'];
+        $this->assertCount(1, $peerLinks);
+        $this->assertSame('other_node', $peerLinks[0]['state']);
+        $this->assertFalse($peerLinks[0]['consent_offered']);
+        $item = $this->investmentLinkOf($user, $a['itemId']);
+        $this->assertSame('other_node', $item['investments']['state']);
+        $this->assertFalse($item['investments']['consent_offered'], 'no action is offered on a peer');
+        $this->assertNotNull($item['investments']['holdings_received_at'], 'with the time node A received them');
+        $this->assertNotNull($item['investments']['transactions_received_at']);
+
+        // The peer asks nobody, and refuses both consent modes.
+        $this->assertSame(0, $this->runInvestmentCheck());
+        $this->assertSame(0, $this->plaid->requestCount(), 'a node without the keys asks Plaid for nothing');
+        $this->assertSame([], $this->plaid->unscriptedCalls());
+        $this->assertSame(0, DB::table('plaid_investment_checks')->count() + DB::table('plaid_consent_steps')->count() + DB::table('plaid_action_memos')->count() + DB::table('plaid_product_refusals')->count(), 'and writes no per-node row');
+        foreach ([
+            'start'  => $this->actingAs($user, 'api')->postJson($this->api('/link-token'), ['item_id' => $a['itemId'], 'mode' => 'consent', 'product' => 'investments']),
+            'finish' => $this->actingAs($user, 'api')->postJson($this->api('/items/'.$a['itemId'].'/repaired'), ['mode' => 'consent', 'product' => 'investments']),
+        ] as $which => $response) {
+            $this->assertSame(409, $response->getStatusCode(), "{$which}: refused");
+            $this->assertSame('other_node', $response->json('error'), "{$which}: because another node holds the link");
+        }
+        $this->assertSame(0, DB::table('jobs')->count(), 'nothing was queued');
+        $this->assertSame(0, $this->plaid->requestCount(), 'and no call was made');
+    }
+
+    #[Test]
+    public function a_peer_shows_a_sold_position_gone_after_node_as_next_replacement_and_none_of_the_data_after_node_as_removal_blocks(): void
+    {
+        $a = $this->nodeA(withRemoval: true);
+        $user = $a['user'];
+        [$first, $second, $removal] = $a['stages'];
+        $this->assertCount(4, $this->investmentAccountIn($first['investments'], $user, 'acc-brokerage')['holdings'], 'premise: node A first held four positions in the brokerage');
+        $this->assertCount(3, $this->investmentAccountIn($second['investments'], $user, 'acc-brokerage')['holdings'], 'premise: and three once the cash was sold');
+        $this->becomeAPeer();
+
+        $this->applyPublished($first['published'], self::HOSTILE_ORDER);
+        $this->assertSame($first['investments']['data'], $this->listInvestments($user)['data'], 'premise: the peer shows the first set');
+
+        $this->applyPublished($second['published'], self::HOSTILE_ORDER, fn (string $stream) => $this->assertPeerAnswers($user, 'second stage'));
+        $this->assertSame($second['investments']['data'], $this->listInvestments($user)['data'], 'the sold position is gone, and the times are the new ones');
+        $this->assertStringNotContainsString('U S Dollar', json_encode($this->investmentAccountIn($this->listInvestments($user), $user, 'acc-brokerage')['holdings']), 'no trace of the sold position in the brokerage');
+
+        $this->applyPublished($removal['published'], self::HOSTILE_ORDER, fn (string $stream) => $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk());
+        $listed = $this->actingAs($user, 'api')->getJson($this->api('/investments'))->assertOk();
+        $this->assertSame([], $listed->json('data'), 'no account is listed once node A\'s removal blocks are applied');
+        $this->assertSame([], $listed->json('links'), 'nor a link');
+        foreach (['Fixture Index Fund', 'Bitcoin', '1000.0000', $a['itemId']] as $word) {
+            $this->assertStringNotContainsString($word, $listed->getContent(), "nothing of the data: {$word}");
+        }
+        $this->actingAs($user, 'api')->getJson($this->api('/investments').'?item_id='.$a['itemId'])->assertStatus(404);
+        $this->actingAs($user, 'api')->getJson($this->api('/investments/transactions').'?account_id='.$a['accounts']['brokerage'])->assertStatus(404);
+        $this->assertSame([], $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk()->json('data'));
+        $this->assertSame(0, $this->plaid->requestCount(), 'the peer asked nobody at any point');
+    }
+
+    /**
+     * The bridge's known limitation, pinned so a change is visible (D46,
+     * person check P11): a peer applies each row write with raw SQL in the
+     * order its blocks are handled, with no check of which write is newer.
+     * Two updates of one investment-account row applied newest first leave the
+     * peer on the older complete set, and an update applied after the row's
+     * delete brings the row back. A per-row version guard added to the bridge
+     * turns this test red on purpose; it is then replaced by one that pins the
+     * guard.
+     */
+    #[Test]
+    public function two_updates_of_one_investment_account_row_applied_newest_first_leave_the_older_set_and_an_update_after_a_delete_brings_the_row_back(): void
+    {
+        $a = $this->nodeA();
+        $user = $a['user'];
+        $brokerageRow = DeterministicId::investmentAccount((string) $user->id, 'acc-brokerage');
+        $rowWrites = fn (array $stage) => array_values(array_filter($stage['published'], fn (array $p) => $p['stream'] === 'plaid_investment_accounts' && $p['entry']['tableData']['id'] === $brokerageRow));
+        $older = $rowWrites($a['stages'][0]);
+        $newer = $rowWrites($a['stages'][1]);
+        $this->assertCount(1, $older, 'premise: the first check published the row once');
+        $this->assertCount(1, $newer, 'premise: the second published it once, whole');
+        $this->assertCount(4, json_decode($older[0]['entry']['tableData']['holdings'], true), 'premise: the older set has four positions');
+        $this->assertCount(3, json_decode($newer[0]['entry']['tableData']['holdings'], true), 'premise: the newer set has three');
+
+        // Newest first.
+        $this->becomeAPeer();
+        $this->applyBlock($newer[0]['raw']);
+        $this->assertCount(3, json_decode((string) DB::table('plaid_investment_accounts')->where('id', $brokerageRow)->value('holdings'), true), 'premise: the newer set arrived');
+        $this->applyBlock($older[0]['raw']);
+        $row = DB::table('plaid_investment_accounts')->where('id', $brokerageRow)->first();
+        $this->assertCount(4, json_decode((string) $row->holdings, true), 'the older complete set was applied after the newer one and stays');
+        $this->assertNull($row->deleted_at);
+
+        // An update after the delete.
+        $this->becomeAPeer();
+        $this->applyBlock($older[0]['raw']);
+        $deleted = array_replace_recursive($newer[0]['entry'], ['tableData' => ['deleted_at' => '2026-12-07 10:00:00']]);
+        $this->applyBlock(json_encode($deleted));
+        $this->assertNotNull(DB::table('plaid_investment_accounts')->where('id', $brokerageRow)->value('deleted_at'), 'premise: the delete was applied');
+        $this->applyBlock($newer[0]['raw']);
+        $this->assertNull(DB::table('plaid_investment_accounts')->where('id', $brokerageRow)->value('deleted_at'), 'an update applied after the delete brings the row back');
+        $this->assertSame(1, DB::table('plaid_investment_accounts')->where('id', $brokerageRow)->count());
     }
 }

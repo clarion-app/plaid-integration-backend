@@ -33,7 +33,10 @@ class AssistantReadScopeTest extends TestCase
     use LinksInstitutions, SeedsLogoRows, StoresLogoBytes;
     use \Tests\Feature\Concerns\FetchesFromBank, \Tests\Feature\Concerns\ReadsRealtimeBalance;
     use \Tests\Feature\Concerns\ChecksRecurring;
-    use \Tests\Feature\Concerns\ChecksLiabilities;
+    use \Tests\Feature\Concerns\ChecksLiabilities, \Tests\Feature\Concerns\ChecksInvestments {
+        \Tests\Feature\Concerns\ChecksLiabilities::linkSnapshot insteadof \Tests\Feature\Concerns\ChecksInvestments;
+        \Tests\Feature\Concerns\ChecksLiabilities::linkKeyOfToken insteadof \Tests\Feature\Concerns\ChecksInvestments;
+    }
 
     protected function defineDatabaseMigrations(): void
     {
@@ -535,5 +538,143 @@ class AssistantReadScopeTest extends TestCase
         $this->assertSame('transactions', DB::table('plaid_items')->where('id', $ownerItem)->value('consented_products'), 'and no record changed');
         $this->assertSame([], array_values(array_filter(array_slice($plaid->paths(), $before), fn (string $p) => str_contains($p, 'liabilit') || str_contains($p, 'link/token') || str_contains($p, '/item/get'))), 'nothing asked Plaid for liabilities, a token or consent');
         $this->assertSame(0, DB::table('plaid_liability_checks')->where('plaid_item_id', $ownerItem)->where('state', '<>', 'idle')->count());
+    }
+
+    // ---- investments (spec 145 G27, G31, FR-029, SC-010) ------------------------
+
+    /**
+     * An owner and another user, each with a brokerage link that consented to
+     * investments and was read by the real `plaid:check-investments` (holdings
+     * and one investment transaction each), the owner also with one bank
+     * transaction, and the offered operations indexed.
+     *
+     * @return array{owner: \ClarionApp\Backend\Models\User, other: \ClarionApp\Backend\Models\User, ownerItem: string, otherItem: string, plaid: \Tests\Support\ScriptedPlaidTransport}
+     */
+    private function ownerWithInvestments(): array
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $owner = $this->makeUser();
+        $other = $this->makeUser();
+        $this->sentinelCredentials($owner);
+        $this->sentinelCredentials($other);
+        $plaid = $this->scriptPlaidRoutes();
+        $ownerItem = $this->linkInvestmentsLink($owner, $plaid, 'own');
+        $otherItem = $this->linkInvestmentsLink($other, $plaid, 'oth');
+        $this->recordInvestmentConsent([$ownerItem, $otherItem]);
+        $plaid->routeAlways(self::HOLDINGS_PATH, function ($request) {
+            $this->investmentRequestLog[] = ['path' => self::HOLDINGS_PATH, 'at' => Carbon::now()->getTimestamp()];
+            $key = $this->linkKeyOfToken((string) (json_decode((string) $request->getBody(), true)['access_token'] ?? ''));
+            $account = 'acc-'.$key.'-brokerage';
+            $quantity = $key === 'own' ? 1111.0 : 2222.0;
+
+            return PlaidResponses::investmentHoldings(
+                [PlaidResponses::account($account, name: 'Fixture brokerage', mask: $this->maskFor($key.'-brokerage'), type: 'investment', subtype: 'brokerage', current: 1000.0, available: null)],
+                [PlaidResponses::investmentHolding($account, 'sec-'.$key, ['quantity' => $quantity, 'institution_price' => 1.0, 'institution_value' => $quantity, 'cost_basis' => $quantity])],
+                [PlaidResponses::investmentSecurity('sec-'.$key, ['name' => ucfirst($key).' Holding Fund', 'ticker_symbol' => strtoupper($key)])],
+            );
+        });
+        $this->answerInvestmentTransactions($plaid, function (array $body) {
+            $key = $this->linkKeyOfToken((string) ($body['access_token'] ?? ''));
+            $account = 'acc-'.$key.'-brokerage';
+
+            return PlaidResponses::investmentTransactions(
+                [PlaidResponses::investmentTransaction('itx-'.$key, $account, 'sec-'.$key, '2026-12-04', ['name' => 'BUY '.ucfirst($key).' Trade Fund', 'amount' => 333.33])],
+                1,
+                [PlaidResponses::account($account, name: 'Fixture brokerage', mask: $this->maskFor($key.'-brokerage'), type: 'investment', subtype: 'brokerage', current: 1000.0, available: null)],
+                [PlaidResponses::investmentSecurity('sec-'.$key, ['name' => ucfirst($key).' Holding Fund', 'ticker_symbol' => strtoupper($key)])],
+            );
+        });
+        $this->runInvestmentCheck();
+        $this->assertSame(2, DB::table('plaid_investment_transactions')->count(), 'premise: both users\' investment transactions were stored');
+        $this->assertSame(2, DB::table('plaid_investment_accounts')->count(), 'premise: and their holdings');
+        (new ReindexOperationsJob())->handle();
+
+        return compact('owner', 'other', 'ownerItem', 'otherItem', 'plaid');
+    }
+
+    #[Test]
+    public function links_list_and_links_show_called_as_the_assistant_would_carry_the_investments_status_and_no_holding_security_or_investment_transaction_of_anyone(): void
+    {
+        ['owner' => $owner, 'ownerItem' => $ownerItem, 'otherItem' => $otherItem] = $this->ownerWithInvestments();
+        $list = $this->offeredCall('plaidIntegration.links.list');
+        $show = $this->offeredCall('plaidIntegration.links.show');
+
+        $listed = $this->actingAs($owner, 'api')->json($list['method'], $list['path'])->assertOk();
+        $shown = $this->actingAs($owner, 'api')->json($show['method'], str_replace('{id}', $ownerItem, $show['path']))->assertOk();
+
+        $this->assertSame([$ownerItem], array_column($listed->json('data'), 'id'), 'only the owner\'s link');
+        foreach ([$listed->json('data.0'), $shown->json('data')] as $item) {
+            $this->assertArrayHasKey('investments', $item, 'the status block is carried');
+            $this->assertSame('current', $item['investments']['state']);
+            $this->assertNotNull($item['investments']['holdings_received_at']);
+            $this->assertSame(['investments', 'transactions'], $item['consented_products'], 'with the record');
+        }
+        $keys = array_merge($this->everyKeyIn($listed->json()), $this->everyKeyIn($shown->json()));
+        $this->assertNotEmpty($keys, 'premise: the answers have keys');
+        foreach (['holdings', 'holding', 'securities', 'security', 'ticker_symbol', 'quantity', 'price', 'cost_basis', 'investment_transactions', 'plaid_security_id', 'tax_lots'] as $forbidden) {
+            $this->assertNotContains($forbidden, $keys, "no {$forbidden} key in what the assistant is given");
+        }
+        $text = $listed->getContent().$shown->getContent();
+        foreach (['Own Holding Fund', 'Oth Holding Fund', 'Own Trade Fund', '1111', '2222', '333.33', $otherItem, 'acc-oth', self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'req-'] as $word) {
+            $this->assertStringNotContainsString($word, $text, "the assistant is never given {$word}");
+        }
+        $this->actingAs($owner, 'api')->json($show['method'], str_replace('{id}', $otherItem, $show['path']))->assertStatus(404);
+    }
+
+    #[Test]
+    public function the_transactions_the_assistant_lists_never_include_an_investment_transaction_and_the_total_counts_bank_transactions_only(): void
+    {
+        ['owner' => $owner] = $this->ownerWithInvestments();
+        $bank = DB::table('plaid_transactions')->where('user_id', (string) $owner->id)->count();
+        $this->assertSame(1, $bank, 'premise: the owner has one bank transaction');
+        $call = $this->offeredCall('plaidIntegration.transactions.list');
+
+        $response = $this->actingAs($owner, 'api')->json($call['method'], $call['path'])->assertOk();
+
+        $this->assertSame(1, $response->json('meta.total'), 'only the bank transaction is counted');
+        $this->assertCount(1, $response->json('data'));
+        $investmentIds = DB::table('plaid_investment_transactions')->where('user_id', (string) $owner->id)->pluck('id')->all();
+        $this->assertCount(1, $investmentIds, 'premise: the owner has one investment transaction');
+        $this->assertSame([], array_values(array_intersect($investmentIds, array_column($response->json('data'), 'id'))), 'it is not listed');
+        foreach (['BUY Own Trade Fund', 'Own Holding Fund', '333.33'] as $word) {
+            $this->assertStringNotContainsString($word, $response->getContent(), "nothing of the investment transaction: {$word}");
+        }
+
+        // A search naming it finds nothing either.
+        $query = $this->actingAs($owner, 'api')->json($call['method'], $call['path'].'?'.http_build_query([$call['params'][array_search('q', $call['params'], true)] => 'Trade Fund']))->assertOk();
+        $this->assertSame([], $query->json('data'), 'a search by its name finds nothing');
+    }
+
+    #[Test]
+    public function no_offered_operation_starts_the_investments_consent_step_or_asks_plaid_for_investment_data(): void
+    {
+        ['owner' => $owner, 'ownerItem' => $ownerItem, 'plaid' => $plaid] = $this->ownerWithInvestments();
+        $this->predateInvestments($ownerItem);
+        $checkBefore = DB::table('plaid_investment_checks')->count();
+
+        $offered = DB::table('operation_search_index')->where('operation_id', 'like', 'plaidIntegration.%')->orderBy('operation_id')->get();
+        $this->assertSame(
+            ['plaidIntegration.links.list', 'plaidIntegration.links.refresh', 'plaidIntegration.links.show', 'plaidIntegration.recurring.list', 'plaidIntegration.transactions.list'],
+            $offered->pluck('operation_id')->all(),
+            'exactly the five offered operations, none of them an investments one'
+        );
+        foreach ($offered as $row) {
+            $details = ApiManager::getOperationDetails($row->operation_id);
+            $this->assertStringNotContainsString('investment', strtolower((string) $details['path']), "{$row->operation_id}: names no investments route");
+        }
+
+        $before = $plaid->requestCount();
+        foreach ($offered as $row) {
+            $details = ApiManager::getOperationDetails($row->operation_id);
+            $path = str_replace('{id}', $ownerItem, '/api'.$details['path']);
+            // Even a body naming the consent step changes nothing: no offered route reads it.
+            $this->actingAs($owner, 'api')->json(strtoupper($details['method']), $path, ['mode' => 'consent', 'product' => 'investments']);
+        }
+
+        $this->assertSame(0, DB::table('plaid_consent_steps')->count(), 'no consent step was started');
+        $this->assertSame('transactions', DB::table('plaid_items')->where('id', $ownerItem)->value('consented_products'), 'and no record changed');
+        $this->assertSame([], array_values(array_filter(array_slice($plaid->paths(), $before), fn (string $p) => str_contains($p, 'investment') || str_contains($p, 'link/token') || str_contains($p, '/item/get'))), 'nothing asked Plaid for investment data, a token or consent');
+        $this->assertSame($checkBefore, DB::table('plaid_investment_checks')->count(), 'no check row was made');
+        $this->assertSame(0, DB::table('plaid_investment_checks')->where('plaid_item_id', $ownerItem)->count());
     }
 }

@@ -3,6 +3,7 @@
 namespace Tests\Feature\Bridge;
 
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
@@ -24,7 +25,10 @@ class BridgeBoundaryTest extends TestCase
     use ChecksHealth, ServesLogos, SeedsLogoRows, StoresLogoBytes;
     use \Tests\Feature\Concerns\FetchesFromBank, \Tests\Feature\Concerns\ReadsRealtimeBalance;
     use \Tests\Feature\Concerns\ChecksRecurring;
-    use \Tests\Feature\Concerns\ChecksLiabilities;
+    use \Tests\Feature\Concerns\ChecksLiabilities, \Tests\Feature\Concerns\ChecksInvestments {
+        \Tests\Feature\Concerns\ChecksLiabilities::linkSnapshot insteadof \Tests\Feature\Concerns\ChecksInvestments;
+        \Tests\Feature\Concerns\ChecksLiabilities::linkKeyOfToken insteadof \Tests\Feature\Concerns\ChecksInvestments;
+    }
 
     private const BRIDGED = ['plaid_items', 'plaid_accounts', 'plaid_transactions'];
     private const UNBRIDGED = ['plaid_credentials', 'plaid_item_secrets', 'plaid_item_sync_states'];
@@ -900,6 +904,190 @@ class BridgeBoundaryTest extends TestCase
             self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'access_token', 'ECHO-', $echo,
             'SENTINEL-STUDENT-ACCOUNT-NUMBER', 'SENTINEL-MORTGAGE-ACCOUNT-NUMBER', 'account_number',
         ] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
+        }
+    }
+
+    // ---- investments (spec 145 G5, G25, FR-030) -------------------------------
+
+    /** @var list<string> keys no published investment row may carry: loaded relations */
+    private const INVESTMENT_RELATION_KEYS = [
+        'item', 'account', 'accounts', 'sync_state', 'syncState', 'secret', 'security', 'securities', 'investment_check',
+        'investmentCheck', 'investment_accounts', 'investmentAccounts', 'investment_receipts', 'investmentReceipts',
+        'investment_transactions', 'investmentTransactions', 'receipt', 'receipts', 'action_memos', 'actionMemos', 'consent_steps', 'consentSteps',
+    ];
+
+    /** @var list<array> the entries the transactions answer serves */
+    private array $investmentEntries = [];
+
+    /** A link with investment accounts, the bridge recording from before the link exists, consent recorded, the answers scripted; nothing checked yet. */
+    private function investmentBridgeLink(): array
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+        $itemId = $this->linkWithInvestmentAccounts($user, $plaid);
+        $this->grantInvestmentsByHealthCheck($plaid);
+        $this->investmentEntries = [
+            PlaidResponses::investmentTransaction('itx-a', 'acc-brokerage', 'sec-fund', '2026-12-05'),
+            PlaidResponses::investmentTransaction('itx-b', 'acc-brokerage', 'sec-cash', '2026-12-04', ['type' => 'cash', 'subtype' => 'dividend', 'amount' => -12.25]),
+            PlaidResponses::investmentTransaction('itx-c', 'acc-401k', 'sec-fund', '2026-12-03'),
+        ];
+        $this->answerHoldings($plaid, $this->fullHoldingsAnswer());
+        $this->answerInvestmentEntries($plaid, fn () => $this->investmentEntries);
+
+        return [$user, $plaid, $itemId, $bridge];
+    }
+
+    #[Test]
+    public function every_published_investment_row_carries_only_scalars_the_holdings_as_a_json_string_and_the_stored_column_is_a_list(): void
+    {
+        [$user, $plaid, $itemId, $bridge] = $this->investmentBridgeLink();
+        $bridge->reset();
+
+        $this->assertSame(0, $this->runInvestmentCheck());
+
+        $this->assertCount(2, $this->investmentRequests($plaid), 'premise: Plaid was asked for holdings and transactions');
+        $streams = ['plaid_securities', 'plaid_investment_accounts', 'plaid_investment_receipts', 'plaid_investment_transactions'];
+        foreach ($streams as $stream) {
+            $payloads = $bridge->payloadsFor($stream);
+            $this->assertNotSame([], $payloads, "premise: {$stream} was published");
+            foreach ($payloads as $entry) {
+                $this->assertSame($stream, $entry['tableName']);
+                foreach ($entry['tableData'] as $key => $value) {
+                    $this->assertTrue($value === null || is_scalar($value), "{$stream}.{$key} is a scalar or null, never an array or object");
+                }
+                $this->assertSame([], array_values(array_intersect($this->allKeys($entry['tableData']), self::INVESTMENT_RELATION_KEYS)), "{$stream}: no relation key rides along");
+                $this->assertSame((string) $user->id, $entry['tableData']['user_id']);
+            }
+        }
+
+        $published = $this->lastPayloadsById($bridge, 'plaid_investment_accounts');
+        $this->assertCount(3, $published, 'the three investment accounts');
+        foreach ($published as $id => $data) {
+            $this->assertArrayHasKey('holdings', $data);
+            $this->assertIsString($data['holdings'], 'the holdings are a JSON string');
+            $decoded = json_decode($data['holdings'], true);
+            $this->assertIsArray($decoded, 'which decodes to a list, not to another string');
+            $this->assertTrue(array_is_list($decoded));
+            $this->assertSame($itemId, $data['plaid_item_id']);
+            $this->assertSame($data['holdings'], (string) DB::table('plaid_investment_accounts')->where('id', $id)->value('holdings'), 'and it is the stored text itself');
+        }
+        // The stored column read raw is the list, not a JSON string holding one (the spec 144 lesson).
+        foreach (DB::table('plaid_investment_accounts')->pluck('holdings') as $stored) {
+            $list = json_decode((string) $stored, true);
+            $this->assertIsArray($list, 'the stored holdings decode to a list');
+            $this->assertTrue(array_is_list($list));
+        }
+        $brokerage = $published[DeterministicId::investmentAccount((string) $user->id, 'acc-brokerage')];
+        $this->assertCount(4, json_decode($brokerage['holdings'], true), 'the brokerage\'s four positions are all in the one string');
+        foreach ($bridge->payloadsFor('plaid_investment_transactions') as $entry) {
+            $this->assertSame($itemId, $entry['tableData']['plaid_item_id']);
+        }
+    }
+
+    #[Test]
+    public function one_changed_holdings_replacement_is_one_investment_account_publish_carrying_the_whole_new_list(): void
+    {
+        [$user, $plaid, $itemId, $bridge] = $this->investmentBridgeLink();
+        $this->assertSame(0, $this->runInvestmentCheck());
+        $this->assertCount(3, $bridge->payloadsFor('plaid_investment_accounts'), 'premise: the first check published the three accounts');
+        $bridge->reset();
+
+        // A day later the brokerage has sold its cash position; the other two accounts are as they were.
+        $changed = $this->fullHoldingsAnswer();
+        $changed['body']['holdings'] = array_values(array_filter($changed['body']['holdings'], fn (array $h) => $h['security_id'] !== 'sec-cash'));
+        $this->answerHoldings($plaid, $changed);
+        $this->travel(25)->hours();
+        $this->assertSame(0, $this->runInvestmentCheck());
+
+        $accounts = $bridge->payloadsFor('plaid_investment_accounts');
+        $this->assertCount(1, $accounts, 'one publish for the whole replacement, not one per position');
+        $data = $accounts[0]['tableData'];
+        $this->assertSame(DeterministicId::investmentAccount((string) $user->id, 'acc-brokerage'), $data['id'], 'the brokerage');
+        $list = json_decode($data['holdings'], true);
+        $this->assertCount(3, $list, 'carrying the whole new list: three positions are left');
+        $this->assertSame(3, (int) $data['holdings_count']);
+        $this->assertNotContains(DeterministicId::security((string) $user->id, 'sec-cash'), array_column($list, 'security_id'), 'the sold position is gone from it');
+        $this->assertSame($data['holdings'], (string) DB::table('plaid_investment_accounts')->where('id', $data['id'])->value('holdings'));
+    }
+
+    #[Test]
+    public function an_institution_published_by_a_health_check_carries_supports_investments_as_a_boolean_or_null(): void
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $this->linkWithInvestmentAccounts($user, $plaid);
+        $bridge = $this->enableRecordingBridge();
+
+        // The institution gives no list of its products: the flag stays null, and is published as null.
+        $plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet(lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(), consentedProducts: ['transactions']));
+        $plaid->routeAlways('/institutions/get_by_id', fn () => PlaidResponses::institution(omit: ['institution.products']));
+        $this->runHealthCheck();
+        $published = $bridge->payloadsFor('plaid_institutions');
+        $this->assertNotSame([], $published, 'premise: the institution was published');
+        foreach ($published as $entry) {
+            // A flag that was never set is not an attribute of the new row, so the key is left out; the peer's insert leaves its column null. It is never false.
+            if (array_key_exists('supports_investments', $entry['tableData'])) {
+                $this->assertNull($entry['tableData']['supports_investments'], 'null, not false, when nothing was said');
+            }
+            $this->assertNotSame(false, $entry['tableData']['supports_investments'] ?? null, 'never false when nothing was said');
+        }
+
+        // Later it lists the product: a boolean.
+        $bridge->reset();
+        $this->travel(10)->days();
+        $this->grantInvestmentsByHealthCheck($plaid);
+        $published = $bridge->payloadsFor('plaid_institutions');
+        $this->assertNotSame([], $published, 'premise: the institution was published again');
+        foreach ($published as $entry) {
+            $this->assertSame(true, $entry['tableData']['supports_investments'], 'true, as a boolean, when the institution lists the product');
+        }
+    }
+
+    #[Test]
+    public function the_check_row_the_owner_lock_the_consent_step_and_every_secret_stay_off_the_bridge_through_a_check_and_a_consent_step(): void
+    {
+        [$user, $plaid, $itemId, $bridge] = $this->investmentBridgeLink();
+        $echo = 'ECHO-'.self::SENTINEL_SECRET.'-'.self::SENTINEL_ACCESS_TOKEN;
+        $this->assertSame(0, $this->runInvestmentCheck());
+
+        // A link from before the feature takes the consent step.
+        $step = $this->linkInvestmentsLink($user, $plaid, 'step', [['brokerage', 'investment', 'brokerage']]);
+        $this->predateInvestments($step, allowEmpty: true);
+        $plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate('link-sandbox-bridge-investments'));
+        $plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet(lastSuccess: '2026-12-06T08:00:00Z', consentedProducts: ['investments', 'transactions']));
+        $this->assertSame('granted', $this->completeConsent($user, $step, 'investments')->json('consent.outcome'), 'premise: the step was granted');
+
+        // A failed answer leaves a memo, carrying the echoed words.
+        $plaid->routeAlways(self::HOLDINGS_PATH, fn () => PlaidResponses::error('INVALID_REQUEST', 'PRODUCTS_NOT_SUPPORTED', $echo, 400, $echo));
+        $this->travel(25)->hours();
+        $this->assertSame(0, $this->runInvestmentCheck());
+        $this->assertGreaterThan(0, DB::table('plaid_action_memos')->where('action', 'investments')->count(), 'premise: a failure left a memo');
+        $this->assertGreaterThan(0, DB::table('plaid_investment_checks')->count(), 'premise: the check rows exist');
+        $this->assertGreaterThan(0, DB::table('plaid_investment_owner_locks')->count(), 'premise: the owner lock row exists');
+
+        $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        $this->actingAs($user, 'api')->getJson($this->api('/investments'))->assertOk();
+
+        $this->assertNotSame([], $bridge->published, 'premise: something was published');
+        foreach (['plaid_investment_checks', 'plaid_investment_owner_locks', 'plaid_consent_steps', 'plaid_product_refusals', 'plaid_action_memos', 'plaid_item_sync_states', 'plaid_credentials', 'plaid_item_secrets'] as $table) {
+            $this->assertNotContains($table, $bridge->streams(), "{$table} is never published");
+        }
+        $this->assertSame([], array_values(array_diff(array_unique($bridge->streams()), ['plaid_items', 'plaid_accounts', 'plaid_transactions', 'plaid_institutions', 'plaid_securities', 'plaid_investment_accounts', 'plaid_investment_receipts', 'plaid_investment_transactions'])), 'only the bridged streams');
+        foreach ($bridge->published as $published) {
+            $keys = $this->allKeys($published['entry'] ?? []);
+            foreach (['attempt_id', 'recent_requests', 'next_offset', 'window_start', 'window_end', 'window_total', 'seen_count', 'incomplete_reads', 'holdings_outcome', 'transactions_outcome', 'locked_at', 'confirm_attempts', 'claimed_at'] as $perNode) {
+                $this->assertNotContains($perNode, $keys, "no published row carries the per-node column {$perNode}");
+            }
+        }
+        $text = $bridge->allPayloadText();
+        foreach ([self::SENTINEL_SECRET, self::SENTINEL_ACCESS_TOKEN, self::SENTINEL_CLIENT_ID, 'access_token', 'ECHO-', $echo,
+            'SENTINEL-SECURITY-SUBTYPE', 'SENTINEL-ISIN', 'SENTINEL-CUSIP', 'SENTINEL-TAX-LOT', 'SENTINEL-CANCEL-TRANSACTION', 'tax_lots', 'vested_value'] as $forbidden) {
             $this->assertStringNotContainsString($forbidden, $text, "no bridge payload carries {$forbidden}");
         }
     }
