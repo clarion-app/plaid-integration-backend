@@ -7,6 +7,7 @@ use ClarionApp\PlaidIntegration\Models\PlaidItem;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSecret;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionClass;
 use ReflectionProperty;
@@ -181,6 +182,98 @@ class ItemCreationTest extends TestCase
     {
         $this->postJson($this->api('/items'), $this->linkRequestBody())->assertStatus(401);
         $this->assertSame(0, PlaidItem::withTrashed()->count());
+    }
+
+    /** @return array<string, array{0: string|array<int, string>, 1: string}> */
+    public static function countrySettings(): array
+    {
+        return [
+            'default'                    => [['US'], 'US'],
+            'string with spaces'         => ['us, gb', 'US,GB'],
+            'array, repeated, mixed case' => [['GB', 'US', 'gb'], 'GB,US'],
+            'one invalid code'           => ['US,XX', 'US'],
+        ];
+    }
+
+    /** The one link row of $user, read straight from the table. */
+    private function storedCountries(string $userId): ?string
+    {
+        $rows = DB::table('plaid_items')->where('user_id', $userId)->get();
+        $this->assertCount(1, $rows, 'premise: the link row exists');
+        $this->assertObjectHasProperty('country_codes', $rows[0], 'the column exists');
+
+        return $rows[0]->country_codes;
+    }
+
+    #[Test]
+    public function a_new_link_stores_the_countries_its_token_was_offered_with_by_default(): void
+    {
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+
+        $this->postItem($user, $plaid)->assertStatus(201);
+
+        $this->assertSame('US', $this->storedCountries($user->id));
+    }
+
+    #[DataProvider('countrySettings')]
+    #[Test]
+    public function a_new_link_stores_the_normalised_valid_countries_of_the_setting(string|array $setting, string $expected): void
+    {
+        config(['plaid-integration.country_codes' => $setting]);
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+
+        $this->postItem($user, $plaid)->assertStatus(201);
+
+        $stored = $this->storedCountries($user->id);
+        $this->assertSame($expected, $stored);
+        $this->assertStringNotContainsString('XX', (string) $stored, 'an invalid code is stored nowhere');
+    }
+
+    #[Test]
+    public function an_already_linked_refusal_writes_no_row_and_changes_no_existing_countries(): void
+    {
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $existingId = $this->linkAndSync($user, $plaid, [], [PlaidResponses::account('acc-1', mask: '0000', type: 'depository')]);
+        $this->assertSame('US', $this->storedCountries($user->id), 'premise: the existing link has its countries');
+
+        config(['plaid-integration.country_codes' => 'us, gb']);
+        $plaid->route('/item/remove', PlaidResponses::itemRemove());
+        $this->postItem($user, $plaid, $this->linkRequestBody(accounts: [
+            ['id' => 'acc-new-1', 'mask' => '0000', 'type' => 'depository', 'subtype' => 'checking'],
+        ]), plaidItemId: 'item-fixture-0002', accessToken: self::SENTINEL_ACCESS_TOKEN.'-DUPLICATE')
+            ->assertStatus(409)->assertExactJson(['error' => 'already_linked', 'item_id' => $existingId]);
+
+        $this->assertSame(1, PlaidItem::withTrashed()->count(), 'no row is written for the duplicate');
+        $this->assertSame('US', $this->storedCountries($user->id), 'the existing link keeps its countries');
+    }
+
+    #[Test]
+    public function the_response_and_the_item_listing_never_show_the_countries(): void
+    {
+        config(['plaid-integration.country_codes' => 'us, gb']);
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+
+        $response = $this->postItem($user, $plaid);
+        $response->assertStatus(201);
+
+        $listing = $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk();
+        foreach ([$response, $listing] as $answer) {
+            $this->assertStringNotContainsString('country_codes', $answer->getContent());
+            $this->assertStringNotContainsString('countries', $answer->getContent());
+        }
+        $data = $response->json('data');
+        $this->assertIsArray($data);
+        $this->assertArrayNotHasKey('country_codes', $data);
+        $this->assertArrayHasKey('institution_name', $data, 'premise: the resource has its usual keys');
+        $this->assertSame('US,GB', $this->storedCountries($user->id), 'premise: the countries are stored, only never shown');
     }
 
     /**

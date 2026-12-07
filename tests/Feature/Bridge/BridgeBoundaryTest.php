@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Bridge;
 
+use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
@@ -1249,6 +1250,131 @@ class BridgeBoundaryTest extends TestCase
         foreach ($forbidden as $word) {
             $this->assertStringNotContainsString($word, $text, "no bridge payload carries {$word}");
         }
+    }
+
+    // ---- the link's countries (spec 147 G21, R3) ------------------------------
+
+    /**
+     * Run every writer that republishes a link, one after the other, through
+     * the real routes, commands and worker: a health check, a repair after a
+     * login failure with the download it queues, and a product consent step.
+     * Returns, per writer, the payloads published for this link.
+     *
+     * @return array<string, list<array<string, mixed>>>
+     */
+    private function publishedByEachLinkWriter(User $user, \Tests\Support\ScriptedPlaidTransport $plaid, RecordingMultiChain $bridge, string $itemId, string $key): array
+    {
+        $published = [];
+        $collect = function (string $writer) use (&$published, $bridge, $itemId): void {
+            $published[$writer] = [];
+            foreach ($bridge->payloadsFor('plaid_items') as $payload) {
+                if (($payload['tableData']['id'] ?? null) === $itemId) {
+                    $published[$writer][] = $payload['tableData'];
+                }
+            }
+            $bridge->reset();
+        };
+        $accounts = [PlaidResponses::account('acc-'.$key.'-card', name: 'Fixture card', mask: $this->maskFor($key.'-card'), type: 'credit', subtype: 'credit card')];
+        $bridge->reset();
+
+        // A health check.
+        $this->grantByHealthCheck($plaid, ['transactions'], ['transactions']);
+        $collect('health check');
+
+        // A repair: the login fails, the owner repairs, the queued download runs.
+        $this->requestSync($itemId);
+        $plaid->route('/transactions/sync', PlaidResponses::error('ITEM_ERROR', 'ITEM_LOGIN_REQUIRED', 'Please sign in again.'));
+        $this->workQueueOnce();
+        $this->assertNoFailedJobs();
+        $plaid->routeAlways('/link/token/create', fn () => PlaidResponses::linkTokenCreate('link-sandbox-country-repair'));
+        $this->actingAs($user, 'api')->postJson($this->api('/link-token'), ['item_id' => $itemId])->assertOk();
+        $this->travel(1)->minutes();
+        $this->actingAs($user, 'api')->postJson($this->api('/items/'.$itemId.'/repaired'), ['mode' => 'repair'])->assertOk();
+        $collect('repair');
+
+        // The download the repair queued.
+        $this->runQueuedSync($plaid, [
+            PlaidResponses::syncPage(nextCursor: 'cursor-country-2', updateStatus: 'HISTORICAL_UPDATE_COMPLETE'),
+        ], $accounts);
+        $collect('sync');
+
+        // A consent step.
+        $this->predateLiabilities($itemId);
+        $plaid->routeAlways('/item/get', fn () => PlaidResponses::itemGet(
+            lastSuccess: Carbon::now()->subHour()->toIso8601ZuluString(),
+            consentedProducts: ['liabilities', 'transactions'],
+        ));
+        $this->completeConsent($user, $itemId)->assertOk();
+        $this->assertSame('liabilities,transactions', DB::table('plaid_items')->where('id', $itemId)->value('consented_products'), 'premise: the consent completed');
+        $collect('consent');
+
+        return $published;
+    }
+
+    #[Test]
+    public function a_new_link_publishes_its_countries_and_every_later_writer_republishes_them_unchanged(): void
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        config(['plaid-integration.country_codes' => 'us, gb']);
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+
+        $itemId = $this->linkAccountsLink($user, $plaid, 'cc', [['card', 'credit', 'credit card']]);
+
+        $created = [];
+        foreach ($bridge->payloadsFor('plaid_items') as $payload) {
+            if (($payload['tableData']['id'] ?? null) === $itemId) {
+                $created[] = $payload['tableData'];
+            }
+        }
+        $this->assertNotSame([], $created, 'premise: the link was published');
+        foreach ($created as $data) {
+            $this->assertArrayHasKey('country_codes', $data, 'the link is published with its countries');
+            $this->assertSame('US,GB', $data['country_codes']);
+        }
+
+        $byWriter = $this->publishedByEachLinkWriter($user, $plaid, $bridge, $itemId, 'cc');
+
+        foreach (['health check', 'repair', 'consent'] as $writer) {
+            $this->assertNotSame([], $byWriter[$writer], "premise: the {$writer} republished the link");
+        }
+        foreach ($byWriter as $writer => $payloads) {
+            foreach ($payloads as $data) {
+                $this->assertArrayHasKey('country_codes', $data, "the {$writer} republishes the countries");
+                $this->assertSame('US,GB', $data['country_codes'], "the {$writer} leaves them unchanged");
+            }
+        }
+        $this->assertSame('US,GB', DB::table('plaid_items')->where('id', $itemId)->value('country_codes'));
+    }
+
+    #[Test]
+    public function a_link_that_predates_the_countries_is_never_given_a_value_by_any_writer(): void
+    {
+        $this->travelTo('2026-12-06 09:00:00');
+        $user = $this->makeUser();
+        $this->sentinelCredentials($user);
+        $plaid = $this->scriptPlaidRoutes();
+        $bridge = $this->enableRecordingBridge();
+        $itemId = $this->linkAccountsLink($user, $plaid, 'cn', [['card', 'credit', 'credit card']]);
+
+        // The migration leaves an existing row with NULL.
+        $this->assertSame(1, DB::table('plaid_items')->where('id', $itemId)->update(['country_codes' => null]));
+        config(['plaid-integration.country_codes' => 'us, gb']);
+
+        $byWriter = $this->publishedByEachLinkWriter($user, $plaid, $bridge, $itemId, 'cn');
+
+        $this->assertNull(DB::table('plaid_items')->where('id', $itemId)->value('country_codes'), 'no writer gave the link a value');
+        $total = 0;
+        foreach ($byWriter as $writer => $payloads) {
+            foreach ($payloads as $data) {
+                $total++;
+                $this->assertArrayHasKey('country_codes', $data, "the {$writer} republishes the column");
+                $this->assertNull($data['country_codes'], "the {$writer} publishes NULL, not a value");
+            }
+        }
+        $this->assertGreaterThan(0, $total, 'premise: the writers republished the link');
     }
 }
 

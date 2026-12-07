@@ -1882,6 +1882,34 @@ class ModelBoundaryTest extends TestCase
         $this->assertSame(['ins_stmt_flag_0' => true, 'ins_stmt_flag_1' => false, 'ins_stmt_flag_2' => null], $published);
     }
 
+    #[Test]
+    public function an_item_carries_the_link_countries_as_a_plain_bounded_fillable_string_and_stays_bridged(): void
+    {
+        $item = new PlaidItem();
+
+        $this->assertContains('country_codes', $item->getFillable(), 'the column is mass assignable');
+        $this->assertArrayNotHasKey('country_codes', $item->getCasts(), 'a plain string: no cast');
+        $this->assertNotContains('country_codes', $item->getHidden(), 'it is not hidden from the bridge payload');
+
+        $bounds = (new \ReflectionMethod(PlaidItem::class, 'textBounds'))->invoke($item);
+        $this->assertArrayHasKey('country_codes', $bounds);
+        $this->assertSame(64, $bounds['country_codes']);
+
+        $this->assertContains(EloquentMultiChainBridge::class, class_uses_recursive(PlaidItem::class), 'the link is still bridged');
+        $this->assertSame('plaid_items', $this->streamOf($item), 'with the same stream');
+    }
+
+    #[Test]
+    public function an_item_cuts_a_longer_country_list_to_64_characters_and_keeps_a_short_one(): void
+    {
+        $item = new PlaidItem();
+        $item->country_codes = 'US,GB,ES,NL,FR,IE,CA,DE,IT,PL,DK,NO,SE,EE,LT,LV,PT,BE,AT,FI,ZZ,YY';
+        $this->assertSame(64, mb_strlen((string) $item->country_codes, 'UTF-8'));
+
+        $item->country_codes = 'US,GB';
+        $this->assertSame('US,GB', $item->country_codes);
+    }
+
     private function streamOf(object $model): ?string
     {
         if (!property_exists($model, 'stream')) {
