@@ -405,7 +405,7 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
             $maxDocument < 1048576 || $maxDocument > 104857600 => ['statements_max_document_bytes', 'from 1 MiB to 100 MiB'],
             $int('statements_storage_bytes', 5368709120) < $maxDocument => ['statements_storage_bytes', 'at least statements_max_document_bytes'],
             !is_string($path) || !self::isAbsolutePath($path) => ['statements_path', 'an absolute path'],
-            self::isInside($path, public_path()) || self::isInside($path, storage_path('app/public')) => ['statements_path', 'outside the public directory and storage/app/public'],
+            self::isInside($path, public_path()) || self::isInside($path, storage_path('app/public')) || self::isInside(self::resolved($path), self::resolved(public_path())) || self::isInside(self::resolved($path), self::resolved(storage_path('app/public'))) => ['statements_path', 'outside the public directory and storage/app/public'],
             $int('statements_download_retry_minutes', 60) < 60 => ['statements_download_retry_minutes', 'at least 60'],
             $early < 1 || $early > 3 => ['statements_download_early_attempts', 'from 1 to 3'],
             $int('statements_download_late_days', 7) < 7 => ['statements_download_late_days', 'at least 7'],
@@ -425,6 +425,35 @@ class PlaidIntegrationServiceProvider extends ClarionPackageServiceProvider
     private static function isAbsolutePath(string $path): bool
     {
         return str_starts_with($path, '/') || preg_match('~^[A-Za-z]:[\\\\/]~', $path) === 1;
+    }
+
+    /**
+     * The path with its `.` and `..` segments folded and every symlink in the
+     * part that exists followed; the part that does not exist yet is appended
+     * as it is (after folding), so a directory not yet made is judged by where
+     * its nearest existing ancestor really is.
+     */
+    private static function resolved(string $path): string
+    {
+        $path = str_replace('\\', '/', $path);
+        $tail = [];
+        $existing = $path;
+        while ($existing !== '' && $existing !== '/' && !file_exists($existing)) {
+            array_unshift($tail, basename($existing));
+            $existing = dirname($existing);
+        }
+
+        $real = realpath($existing === '' ? '/' : $existing);
+        $segments = $real === false ? [] : array_values(array_filter(explode('/', $real), fn (string $s) => $s !== ''));
+        foreach ($tail as $segment) {
+            if ($segment === '..') {
+                array_pop($segments);
+            } elseif ($segment !== '.' && $segment !== '') {
+                $segments[] = $segment;
+            }
+        }
+
+        return '/'.implode('/', $segments);
     }
 
     private static function isInside(string $path, string $directory): bool

@@ -4,7 +4,11 @@ namespace ClarionApp\PlaidIntegration\Plaid;
 
 use ClarionApp\PlaidIntegration\Models\PlaidCredential;
 use GuzzleHttp\ClientInterface;
+use ClarionApp\PlaidIntegration\Statements\DocumentRefused;
+use ClarionApp\PlaidIntegration\Statements\StatementSink;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Psr7\Response;
+use Psr\Http\Message\ResponseInterface;
 
 /**
  * A thin Guzzle client for the Plaid endpoints this package uses (research
@@ -222,6 +226,84 @@ class PlaidClient
             'start_date'   => $startDate,
             'end_date'     => $endDate,
         ]);
+    }
+
+    /**
+     * /statements/download: the document, streamed into $sink and never held
+     * whole in memory (not through post(), which reads and decodes a whole
+     * JSON body). After the transfer, in this order: a verdict the sink holds
+     * (too large, not a PDF, disk refused) ends the call normally and the
+     * caller reads sink->verdict(); a transport failure with no verdict is a
+     * PlaidError of code network; an error status is parsed by PlaidError from
+     * at most 64 KiB; success finishes the file and returns the
+     * Plaid-Content-Hash header when it is 64 hex characters, else null.
+     *
+     * @throws PlaidError
+     */
+    public function downloadStatement(string $accessToken, string $plaidStatementId, StatementSink $sink): ?string
+    {
+        $payload = [
+            'client_id'    => (string) $this->credential->client_id,
+            'secret'       => (string) $this->credential->secret,
+            'access_token' => $accessToken,
+            'statement_id' => $plaidStatementId,
+        ];
+
+        $response = null;
+        $failure = false;
+        try {
+            $response = $this->http->request('POST', $this->baseUrl().'/statements/download', [
+                'json'        => $payload,
+                'headers'     => ['Plaid-Version' => self::PLAID_VERSION],
+                'http_errors' => false,
+                'sink'        => $sink,
+                'on_headers'  => function (ResponseInterface $headers) use ($sink): void {
+                    $sink->begin($headers);
+                },
+            ]);
+        } catch (DocumentRefused) {
+            // The sink holds the verdict.
+        } catch (GuzzleException $e) {
+            // Nothing of $e is kept: it carries the request, whose body holds
+            // the secret and the access token.
+            $failure = true;
+        } catch (\Throwable $e) {
+            if ($sink->verdict() === null) {
+                $sink->abort();
+
+                throw $e;
+            }
+        }
+
+        // A refusal is never mistaken for a transport failure, even when the
+        // transport reports it as one (a transfer aborted by the sink).
+        if ($sink->verdict() !== null) {
+            $sink->abort();
+
+            return null;
+        }
+
+        if ($failure) {
+            $sink->abort();
+
+            throw new PlaidError(errorCode: PlaidError::CODE_NETWORK);
+        }
+
+        $status = $response->getStatusCode();
+        if ($status >= 300) {
+            $sink->abort();
+
+            throw PlaidError::fromResponse(new Response($status, [], $sink->errorBody()));
+        }
+
+        $sink->finish();
+        if ($sink->verdict() !== null) {
+            return null;
+        }
+
+        $hash = trim($response->getHeaderLine('Plaid-Content-Hash'));
+
+        return preg_match('/^[0-9a-fA-F]{64}$/', $hash) === 1 ? $hash : null;
     }
 
     /**

@@ -92,6 +92,12 @@ class PlaidClientFactory
         return $this->withTimeouts($credential, 'statements_refresh_timeout_seconds', 30, 'statements_http_connect_timeout_seconds', 10);
     }
 
+    /** A client with the statement download timeouts (a container-bound Client is used as it is). */
+    public function forStatementDownload(PlaidCredential $credential): PlaidClient
+    {
+        return $this->withTimeouts($credential, 'statements_download_timeout_seconds', 90, 'statements_http_connect_timeout_seconds', 10);
+    }
+
     private function withTimeouts(PlaidCredential $credential, string $timeoutKey, int $timeout, string $connectKey, int $connect): PlaidClient
     {
         $http = $this->app->bound(Client::class)
