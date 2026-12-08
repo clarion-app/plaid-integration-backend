@@ -609,4 +609,42 @@ class CountryRefusalFailurePathTest extends TestCase
         $this->assertUnavailable($response);
         $this->assertNothingOfPlaidSurfaces($response);
     }
+
+    /** @return array<string, array{0: string, 1: string}> refusals the ladder neither classifies nor drops (rule 6: thrown) */
+    public static function unclassifiedRefusals(): array
+    {
+        return [
+            'INVALID_REQUEST / INVALID_FIELD' => ['INVALID_REQUEST', 'INVALID_FIELD'],
+            'INVALID_REQUEST / another code'  => ['INVALID_REQUEST', 'MISSING_FIELDS'],
+        ];
+    }
+
+    /**
+     * The combined sentence answers the refusal that ends the click, also when
+     * that is a call with an optional product the ladder throws (no statements
+     * in the set, so not `dropped`): no transactions-only call follows, as
+     * under the default setting, and nothing is remembered.
+     */
+    #[DataProvider('unclassifiedRefusals')]
+    #[Test]
+    public function under_other_countries_an_unnamed_refusal_that_ends_the_ladder_at_a_product_set_gets_the_combined_sentence(string $type, string $code): void
+    {
+        config([
+            'plaid-integration.liabilities_on_new_links' => true,
+            'plaid-integration.investments_on_new_links' => false,
+            'plaid-integration.statements_on_new_links'  => false,
+        ]);
+        [$owner] = $this->askerFor('new', null, 'US,GB');
+        $this->tokenAnswers($this->silent($type, $code));
+
+        $response = $this->postToken($owner);
+
+        $response->assertStatus(409);
+        $response->assertExactJson(['error' => 'country_or_product_unavailable', 'message' => ErrorCatalog::COUNTRY_OR_PRODUCT_MESSAGE]);
+        $bodies = $this->tokenBodies();
+        $this->assertCount(1, $bodies, 'the refused call only');
+        $this->assertSame(['liabilities'], $bodies[0]['optional_products'] ?? null, 'premise: the refused call asked for the product');
+        $this->assertNothingRemembered();
+        $this->assertNothingOfPlaidSurfaces($response);
+    }
 }

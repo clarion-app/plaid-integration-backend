@@ -257,4 +257,38 @@ class LanguageFallbackTest extends TestCase
             'the refusal of the date object is remembered as inferred',
         );
     }
+
+    /**
+     * With the optional products on, a refusal naming both fields under other
+     * countries is a country refusal of the ladder's first call: one
+     * transactions-only call follows, still in the user's language (no
+     * English retry), and nothing is remembered.
+     */
+    #[Test]
+    public function with_the_optional_products_on_a_refusal_naming_both_fields_falls_back_in_the_same_language(): void
+    {
+        config([
+            'plaid-integration.liabilities_on_new_links' => true,
+            'plaid-integration.investments_on_new_links' => true,
+            'plaid-integration.statements_on_new_links'  => true,
+        ]);
+        [$owner, $body] = $this->askerFor('new', null, 'US,GB');
+        $both = $this->refusal('INVALID_REQUEST', 'INVALID_FIELD') + [
+            'error_message' => 'country_codes and language are not a supported pair; secret '.self::SENTINEL_SECRET,
+        ];
+        $this->tokenAnswers($both, $this->okToken('link-sandbox-both-fallback'));
+
+        $response = $this->ask($owner, $body);
+
+        $response->assertOk()->assertJsonPath('link_token', 'link-sandbox-both-fallback');
+        $bodies = $this->tokenBodies();
+        $this->assertCount(2, $bodies, 'the refused call and one transactions-only call');
+        $this->assertArrayHasKey('optional_products', $bodies[0], 'premise: the first call asked for the optional products');
+        $this->assertArrayNotHasKey('optional_products', $bodies[1], 'the second call asks for transactions only');
+        $this->assertSame('fr', $bodies[0]['language'] ?? null);
+        $this->assertSame('fr', $bodies[1]['language'] ?? null, 'no English retry');
+        $this->assertSame(0, DB::table('plaid_product_refusals')->count(), 'nothing remembered');
+        $this->assertSame(0, DB::table('plaid_action_memos')->count(), 'no memo');
+        $this->assertNothingOfPlaidSurfaces($response);
+    }
 }

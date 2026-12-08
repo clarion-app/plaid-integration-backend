@@ -5,8 +5,8 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * The countries a link's token was offered with, as a comma list of
- * two-letter codes. Nullable with no default: links that exist before this
+ * The countries on offer when the link was made (POST /items), as a comma
+ * list of two-letter codes. Nullable with no default: links that exist before this
  * migration read NULL, which means the United States.
  *
  * tests/TestCase.php::declarePlaidTables() declares the same column for the

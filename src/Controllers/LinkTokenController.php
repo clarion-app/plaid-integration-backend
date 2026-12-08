@@ -269,10 +269,11 @@ class LinkTokenController
             try {
                 return ['token' => $client->create($userId, optionalProducts: $products, productOptions: ConsentProducts::newLinkOptions($products, $today))];
             } catch (PlaidError $error) {
-                // A language refusal after the English retry is spent ends the click; nothing is remembered.
+                // A country refusal (non-default countries only) comes first.
                 if (ErrorCatalog::isCountryRefusal($error, $client->locale()->countryCodes)) {
                     return ['error' => $error, 'kind' => 'country'];
                 }
+                // A language refusal after the English retry is spent ends the click; nothing is remembered.
                 if ($client->retriedInEnglish() && ErrorCatalog::isLanguageRefusal($error)) {
                     throw $error;
                 }
