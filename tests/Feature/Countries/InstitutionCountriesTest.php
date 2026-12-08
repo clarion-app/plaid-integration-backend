@@ -222,6 +222,40 @@ class InstitutionCountriesTest extends TestCase
     }
 
     #[Test]
+    public function links_are_listed_oldest_first_whatever_order_their_rows_were_written_in(): void
+    {
+        $owner = $this->ownerWithKeys();
+        $this->travelTo(Carbon::parse('2026-12-05 10:00:00'));
+        $written = [];
+        foreach (['GB' => '2026-12-03 10:00:00', 'DE' => '2026-12-01 10:00:00', 'FR' => '2026-12-02 10:00:00'] as $country => $createdAt) {
+            $written[$country] = $this->linkUnder($owner, 'order-'.strtolower($country), $country);
+            $this->assertSame(1, DB::table('plaid_items')->where('id', $written[$country])->update(['created_at' => $createdAt]));
+        }
+
+        $this->assertSame(['DE', 'FR', 'GB'], PlaidCountries::forInstitution((string) $owner->id, 'ins_fixture_1'), 'oldest first, not in the order the rows were written');
+
+        $this->scriptHealthy();
+        $this->assertSame([['DE', 'FR', 'GB']], array_map(fn (array $b) => $b['country_codes'], $this->lookupCountriesAfter(1)));
+    }
+
+    #[Test]
+    public function six_links_made_in_the_same_second_are_listed_in_the_order_of_their_ids(): void
+    {
+        $owner = $this->ownerWithKeys();
+        $this->travelTo(Carbon::parse('2026-12-01 10:00:00'));
+        $byId = [];
+        foreach (['GB', 'DE', 'FR', 'IE', 'CA', 'ES'] as $country) {
+            $id = $this->linkUnder($owner, 'same-'.strtolower($country), $country);
+            $this->assertSame(1, DB::table('plaid_items')->where('id', $id)->update(['created_at' => '2026-12-01 10:00:00']));
+            $byId[$id] = $country;
+        }
+        $this->assertCount(6, $byId, 'premise: six distinct links');
+        ksort($byId);
+
+        $this->assertSame(array_values($byId), PlaidCountries::forInstitution((string) $owner->id, 'ins_fixture_1'));
+    }
+
+    #[Test]
     public function a_disconnected_or_removed_link_does_not_contribute_and_does_again_once_restored(): void
     {
         $owner = $this->ownerWithKeys();

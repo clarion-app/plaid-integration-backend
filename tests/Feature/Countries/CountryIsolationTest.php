@@ -3,6 +3,7 @@
 namespace Tests\Feature\Countries;
 
 use ClarionApp\Backend\Models\User;
+use ClarionApp\PlaidIntegration\PlaidIntegrationServiceProvider;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -188,6 +189,20 @@ class CountryIsolationTest extends TestCase
         foreach ($other['institution'] as $countries) {
             $this->assertSame(['US'], $countries, 'the institution lookup carries the link\'s own countries');
         }
+    }
+
+    /** @param string|list<string> $setting */
+    #[DataProvider('settings')]
+    #[Test]
+    public function the_provider_boots_with_an_unusual_setting_and_asserts_nothing_about_it(string|array $setting): void
+    {
+        config(['plaid-integration.country_codes' => $setting]);
+        $provider = $this->app->getProvider(PlaidIntegrationServiceProvider::class);
+        $this->assertNotNull($provider, 'premise: the package provider is registered');
+
+        $provider->boot();
+
+        $this->addToAssertionCount(1);
     }
 
     #[Test]
