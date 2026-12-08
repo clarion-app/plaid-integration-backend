@@ -139,8 +139,7 @@ trait DrivesCountryTokens
     /** The column a link made before this feature has: no countries stored. */
     protected function makeLegacy(string $itemId): void
     {
-        $this->assertTrue(\Illuminate\Support\Facades\Schema::hasColumn('plaid_items', 'country_codes'), 'premise: the column exists');
-        $this->assertSame(1, DB::table('plaid_items')->where('id', $itemId)->update(['country_codes' => null]), 'premise: the link row exists');
+        $this->predateCountries($itemId);
     }
 
     protected function storedCountriesOf(string $itemId): ?string

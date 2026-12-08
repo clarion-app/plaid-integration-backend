@@ -827,5 +827,63 @@ class AssistantReadScopeTest extends TestCase
         $this->assertSame($checks, DB::table('plaid_statement_checks')->get()->map(fn ($r) => (array) $r)->all(), 'no check row moved');
         $this->assertSame($statements, DB::table('plaid_statements')->orderBy('id')->get()->map(fn ($r) => (array) $r)->all(), 'and no statement row');
     }
+
+    /** @return list<string> every key, at any depth, that names a country */
+    private function countryKeysIn(mixed $value, string $path = ''): array
+    {
+        $found = [];
+        if (is_array($value)) {
+            foreach ($value as $key => $inner) {
+                if (is_string($key) && stripos($key, 'countr') !== false) {
+                    $found[] = $path.'/'.$key;
+                }
+                $found = array_merge($found, $this->countryKeysIn($inner, $path.'/'.$key));
+            }
+        }
+
+        return $found;
+    }
+
+    #[Test]
+    public function links_list_and_links_show_called_as_the_assistant_would_carry_no_country_for_a_link_made_under_several_or_for_a_link_from_before_the_setting(): void
+    {
+        $this->travelTo('2026-12-07 09:00:00');
+        $maker = $this->makeUser();
+        $legacy = $this->makeUser();
+        $this->sentinelCredentials($maker);
+        $this->sentinelCredentials($legacy);
+        $plaid = $this->scriptPlaidRoutes();
+        config(['plaid-integration.country_codes' => 'US,GB']);
+        $madeItem = $this->linkAndSync($maker, $plaid, [PlaidResponses::transaction('tx-1', 'acc-1')], [PlaidResponses::account('acc-1')]);
+        $legacyItem = $this->linkAndSync($legacy, $plaid, [PlaidResponses::transaction('tx-2', 'acc-1')], [PlaidResponses::account('acc-1')], plaidItemId: 'item-fixture-legacy');
+        $this->predateCountries($legacyItem);
+        $this->assertSame('US,GB', DB::table('plaid_items')->where('id', $madeItem)->value('country_codes'), 'premise: the link keeps its countries');
+        $this->assertNull(DB::table('plaid_items')->where('id', $legacyItem)->value('country_codes'), 'premise: the other link predates the setting');
+
+        (new ReindexOperationsJob())->handle();
+        $offered = DB::table('operation_search_index')->where('operation_id', 'like', 'plaidIntegration.%')->orderBy('operation_id')->pluck('operation_id')->all();
+        $this->assertSame(
+            ['plaidIntegration.links.list', 'plaidIntegration.links.refresh', 'plaidIntegration.links.show', 'plaidIntegration.recurring.list', 'plaidIntegration.transactions.list'],
+            $offered,
+            'the five offered operations, no more'
+        );
+        $list = $this->offeredCall('plaidIntegration.links.list');
+        $show = $this->offeredCall('plaidIntegration.links.show');
+
+        foreach ([[$maker, $madeItem], [$legacy, $legacyItem]] as [$user, $itemId]) {
+            $listed = $this->actingAs($user, 'api')->json($list['method'], $list['path'])->assertOk();
+            $shown = $this->actingAs($user, 'api')->json($show['method'], str_replace('{id}', $itemId, $show['path']))->assertOk();
+            $resource = $this->actingAs($user, 'api')->getJson($this->api('/items/'.$itemId))->assertOk();
+            $this->assertCount(1, $listed->json('data'), 'the owner\'s one link');
+            $this->assertSame($itemId, $listed->json('data.0.id'));
+            $this->assertSame($itemId, $shown->json('data.id'));
+            foreach ([$listed->json(), $shown->json(), $resource->json(), $this->actingAs($user, 'api')->getJson($this->api('/items'))->assertOk()->json()] as $body) {
+                $this->assertSame([], $this->countryKeysIn($body), 'no key of the response names a country');
+            }
+            foreach ([$listed, $shown, $resource] as $response) {
+                $this->assertStringNotContainsString('US,GB', $response->getContent());
+            }
+        }
+    }
 }
 

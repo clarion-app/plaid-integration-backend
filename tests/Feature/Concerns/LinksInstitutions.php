@@ -160,6 +160,22 @@ trait LinksInstitutions
     }
 
     /**
+     * Put one link in the state it has when it predates the country setting:
+     * the migration adds `plaid_items.country_codes` as NULL for every
+     * existing row, and nothing is published for it (CountryMigrationTest
+     * asserts that on the real engine). The write is a direct column update,
+     * as a migration would leave it, so no bridge event fires.
+     */
+    protected function predateCountries(string $itemId, bool $allowEmpty = false): void
+    {
+        $this->assertTrue(\Illuminate\Support\Facades\Schema::hasColumn('plaid_items', 'country_codes'), 'premise: the column exists');
+        $changed = \Illuminate\Support\Facades\DB::table('plaid_items')->where('id', $itemId)->update(['country_codes' => null]);
+        if (! $allowEmpty) {
+            $this->assertSame(1, $changed, 'premise: the link row exists');
+        }
+    }
+
+    /**
      * Put every link and transaction in the state they have before the logo
      * feature: no merchant logo row, no stored picture and no institution
      * logo row. The transactions' `logo_url` and the institutions are left as
