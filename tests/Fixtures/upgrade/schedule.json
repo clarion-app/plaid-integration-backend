@@ -1,0 +1,86 @@
+{
+    "captured_on": {
+        "laravel": "11.57.2",
+        "php": "8.6.0"
+    },
+    "event_count": 7,
+    "events": [
+        {
+            "command": "plaid:sync-items",
+            "command_class": "ClarionApp\\PlaidIntegration\\Console\\SyncPlaidItemsCommand",
+            "command_line": "php artisan plaid:sync-items",
+            "expires_at": 5,
+            "expression": "* * * * *",
+            "mutex_name": "framework/schedule-fd20268dac57208f9d99443e91124abbca5c81ba",
+            "on_one_server": false,
+            "run_in_background": false,
+            "without_overlapping": true
+        },
+        {
+            "command": "plaid:check-health",
+            "command_class": "ClarionApp\\PlaidIntegration\\Console\\CheckPlaidHealthCommand",
+            "command_line": "php artisan plaid:check-health",
+            "expires_at": 10,
+            "expression": "*/5 * * * *",
+            "mutex_name": "framework/schedule-505eb58d09a8fe6a3362dbb840809ff3320d2539",
+            "on_one_server": false,
+            "run_in_background": true,
+            "without_overlapping": true
+        },
+        {
+            "command": "plaid:tend-logos",
+            "command_class": "ClarionApp\\PlaidIntegration\\Console\\TendPlaidLogosCommand",
+            "command_line": "php artisan plaid:tend-logos",
+            "expires_at": 5,
+            "expression": "* * * * *",
+            "mutex_name": "framework/schedule-97d909771a4045738017791d7665c52329db9b37",
+            "on_one_server": false,
+            "run_in_background": false,
+            "without_overlapping": true
+        },
+        {
+            "command": "plaid:check-recurring",
+            "command_class": "ClarionApp\\PlaidIntegration\\Console\\CheckRecurringStreamsCommand",
+            "command_line": "php artisan plaid:check-recurring",
+            "expires_at": 10,
+            "expression": "*/5 * * * *",
+            "mutex_name": "framework/schedule-c4888f1fd16fb92d1e47b02ec15b09030b0cf91f",
+            "on_one_server": false,
+            "run_in_background": true,
+            "without_overlapping": true
+        },
+        {
+            "command": "plaid:check-liabilities",
+            "command_class": "ClarionApp\\PlaidIntegration\\Console\\CheckLiabilitiesCommand",
+            "command_line": "php artisan plaid:check-liabilities",
+            "expires_at": 10,
+            "expression": "*/5 * * * *",
+            "mutex_name": "framework/schedule-b069b4fca7828b355cf0c87e2f34f62b87999e49",
+            "on_one_server": false,
+            "run_in_background": true,
+            "without_overlapping": true
+        },
+        {
+            "command": "plaid:check-investments",
+            "command_class": "ClarionApp\\PlaidIntegration\\Console\\CheckInvestmentsCommand",
+            "command_line": "php artisan plaid:check-investments",
+            "expires_at": 10,
+            "expression": "*/5 * * * *",
+            "mutex_name": "framework/schedule-7cfb64b218fae8c301e91495f0885704070e12ec",
+            "on_one_server": false,
+            "run_in_background": true,
+            "without_overlapping": true
+        },
+        {
+            "command": "plaid:check-statements",
+            "command_class": "ClarionApp\\PlaidIntegration\\Console\\CheckStatementsCommand",
+            "command_line": "php artisan plaid:check-statements",
+            "expires_at": 10,
+            "expression": "* * * * *",
+            "mutex_name": "framework/schedule-f39d39a30631868f08ffba49a76b7106f6352e57",
+            "on_one_server": false,
+            "run_in_background": true,
+            "without_overlapping": true
+        }
+    ]
+}

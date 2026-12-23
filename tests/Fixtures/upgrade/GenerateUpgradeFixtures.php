@@ -5,6 +5,8 @@ namespace Tests\Fixtures\upgrade;
 use ClarionApp\Backend\Models\User;
 use ClarionApp\PlaidIntegration\Models\PlaidItemSyncState;
 use ClarionApp\PlaidIntegration\Support\DeterministicId;
+use Illuminate\Console\Scheduling\Event;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Carbon;
@@ -963,6 +965,68 @@ class GenerateUpgradeFixtures extends TestCase
                 $pair('stored_at', '2026-12-23 12:20:30.400000', true),
             ],
         ];
+    }
+
+    /**
+     * schedule.json: the package's scheduled events in registration order, read
+     * from the resolved Schedule with the package's default configuration: the
+     * artisan command and its class, the cron expression, whether the event
+     * refuses to overlap itself and the overlap mutex's expiry in minutes, the
+     * background and one-server flags, and the mutex name with the normalised
+     * command line it is hashed from ("php artisan <command>", so the name does
+     * not depend on where PHP or artisan live).
+     */
+    #[Test]
+    public function schedule(): void
+    {
+        $registered = Artisan::all();
+
+        $events = [];
+        foreach ($this->app->make(Schedule::class)->events() as $event) {
+            if (!preg_match("/^.*?'?artisan'?\\s+(plaid:\\S+)$/", (string) $event->command, $match)) {
+                continue;
+            }
+            $command = $match[1];
+            $this->assertArrayHasKey($command, $registered, "{$command} is scheduled and registered");
+
+            $events[] = [
+                'command' => $command,
+                'command_class' => $registered[$command]::class,
+                'command_line' => Event::normalizeCommand((string) $event->command),
+                'expression' => $event->expression,
+                'without_overlapping' => $event->withoutOverlapping,
+                'expires_at' => $event->expiresAt,
+                'run_in_background' => $event->runInBackground,
+                'on_one_server' => $event->onOneServer,
+                'mutex_name' => $event->mutexName(),
+            ];
+        }
+
+        $commands = array_column($events, 'command');
+        $this->assertSame([
+            'plaid:sync-items',
+            'plaid:check-health',
+            'plaid:tend-logos',
+            'plaid:check-recurring',
+            'plaid:check-liabilities',
+            'plaid:check-investments',
+            'plaid:check-statements',
+        ], $commands, 'the seven package events, each once, in registration order');
+        foreach ($events as $entry) {
+            $this->assertTrue($entry['without_overlapping'], "{$entry['command']} refuses to overlap itself");
+            $this->assertSame('php artisan '.$entry['command'], $entry['command_line']);
+            $this->assertSame(
+                'framework'.DIRECTORY_SEPARATOR.'schedule-'.sha1($entry['expression'].$entry['command_line']),
+                $entry['mutex_name'],
+                "{$entry['command']}'s mutex is the framework's default name",
+            );
+        }
+
+        $this->writeFixture('schedule.json', [
+            'captured_on' => $this->capturedOn(),
+            'event_count' => count($events),
+            'events' => $events,
+        ]);
     }
 
     /**
