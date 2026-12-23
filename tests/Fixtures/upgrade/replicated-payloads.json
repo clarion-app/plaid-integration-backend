@@ -1,0 +1,1356 @@
+{
+    "capture_instant": "2026-12-23 12:34:56",
+    "captured_on": {
+        "laravel": "11.57.2",
+        "php": "8.6.0"
+    },
+    "dependency_order": [
+        "PlaidItem",
+        "PlaidAccount",
+        "PlaidInstitution",
+        "PlaidInstitutionLogo",
+        "PlaidTransaction",
+        "PlaidRecurringStream",
+        "PlaidLiability",
+        "PlaidSecurity",
+        "PlaidInvestmentAccount",
+        "PlaidInvestmentReceipt",
+        "PlaidInvestmentTransaction",
+        "PlaidStatement"
+    ],
+    "models": {
+        "PlaidAccount": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "68a44958-bd66-5609-9694-887ae811fb6f"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_item_id",
+                    "value": "c0ffee15-9a11-4b0d-8e13-000000000159"
+                },
+                {
+                    "column": "plaid_account_id",
+                    "value": "acc-upgrade-replicated"
+                },
+                {
+                    "column": "name",
+                    "value": "Everyday ✓ \"Checking\" / main \\ 1"
+                },
+                {
+                    "column": "official_name",
+                    "value": null
+                },
+                {
+                    "column": "mask",
+                    "value": "0159"
+                },
+                {
+                    "column": "type",
+                    "value": "depository"
+                },
+                {
+                    "column": "subtype",
+                    "value": "checking"
+                },
+                {
+                    "column": "currency_code",
+                    "value": "USD"
+                },
+                {
+                    "column": "currency_is_official",
+                    "value": true
+                },
+                {
+                    "column": "current_balance",
+                    "value": "-1234.5600"
+                },
+                {
+                    "column": "available_balance",
+                    "value": 0.30000000000000004
+                },
+                {
+                    "column": "credit_limit",
+                    "value": "999999999999999.9999"
+                },
+                {
+                    "carbon": true,
+                    "column": "balance_updated_at",
+                    "value": "2026-12-23 12:34:00.654321"
+                },
+                {
+                    "column": "balance_realtime_at",
+                    "value": null
+                },
+                {
+                    "column": "closed_at",
+                    "value": null
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidAccount",
+            "id": "68a44958-bd66-5609-9694-887ae811fb6f",
+            "published": {
+                "json": "{\"tableName\":\"plaid_accounts\",\"tableData\":{\"id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"plaid_account_id\":\"acc-upgrade-replicated\",\"name\":\"Everyday \\u2713 \\\"Checking\\\" \\/ main \\\\ 1\",\"official_name\":null,\"mask\":\"0159\",\"type\":\"depository\",\"subtype\":\"checking\",\"currency_code\":\"USD\",\"currency_is_official\":true,\"current_balance\":\"-1234.5600\",\"available_balance\":\"0.3000\",\"credit_limit\":\"999999999999999.9999\",\"balance_updated_at\":\"2026-12-23 12:34:00\",\"balance_realtime_at\":null,\"closed_at\":null,\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "68a44958-bd66-5609-9694-887ae811fb6f",
+                "stream": "plaid_accounts",
+                "tableData": {
+                    "available_balance": "0.3000",
+                    "balance_realtime_at": null,
+                    "balance_updated_at": "2026-12-23 12:34:00",
+                    "closed_at": null,
+                    "created_at": "2026-12-23 12:34:56",
+                    "credit_limit": "999999999999999.9999",
+                    "currency_code": "USD",
+                    "currency_is_official": true,
+                    "current_balance": "-1234.5600",
+                    "id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "mask": "0159",
+                    "name": "Everyday ✓ \"Checking\" / main \\ 1",
+                    "official_name": null,
+                    "plaid_account_id": "acc-upgrade-replicated",
+                    "plaid_item_id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "subtype": "checking",
+                    "type": "depository",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_accounts"
+            },
+            "table": "plaid_accounts"
+        },
+        "PlaidInstitution": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "3e5b97d7-8bee-53d3-b69e-a8b8b5dfae22"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "institution_id",
+                    "value": "ins_upgrade_replicated"
+                },
+                {
+                    "column": "name",
+                    "value": "Café \"Zoë\" / Ünïcødé — 日本 \\ back"
+                },
+                {
+                    "column": "website",
+                    "value": "https://bank.example/upgrade/\"replicated\""
+                },
+                {
+                    "column": "oauth",
+                    "value": true
+                },
+                {
+                    "column": "health",
+                    "value": "HEALTHY"
+                },
+                {
+                    "carbon": true,
+                    "column": "health_checked_at",
+                    "value": "2026-12-23 12:30:07"
+                },
+                {
+                    "column": "supports_liabilities",
+                    "value": false
+                },
+                {
+                    "column": "supports_investments",
+                    "value": null
+                },
+                {
+                    "column": "supports_statements",
+                    "value": true
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidInstitution",
+            "id": "3e5b97d7-8bee-53d3-b69e-a8b8b5dfae22",
+            "published": {
+                "json": "{\"tableName\":\"plaid_institutions\",\"tableData\":{\"id\":\"3e5b97d7-8bee-53d3-b69e-a8b8b5dfae22\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"institution_id\":\"ins_upgrade_replicated\",\"name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\" \\/ \\u00dcn\\u00efc\\u00f8d\\u00e9 \\u2014 \\u65e5\\u672c \\\\ back\",\"website\":\"https:\\/\\/bank.example\\/upgrade\\/\\\"replicated\\\"\",\"oauth\":true,\"health\":\"HEALTHY\",\"health_checked_at\":\"2026-12-23 12:30:07\",\"supports_liabilities\":false,\"supports_investments\":null,\"supports_statements\":true,\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "3e5b97d7-8bee-53d3-b69e-a8b8b5dfae22",
+                "stream": "plaid_institutions",
+                "tableData": {
+                    "created_at": "2026-12-23 12:34:56",
+                    "health": "HEALTHY",
+                    "health_checked_at": "2026-12-23 12:30:07",
+                    "id": "3e5b97d7-8bee-53d3-b69e-a8b8b5dfae22",
+                    "institution_id": "ins_upgrade_replicated",
+                    "name": "Café \"Zoë\" / Ünïcødé — 日本 \\ back",
+                    "oauth": true,
+                    "supports_investments": null,
+                    "supports_liabilities": false,
+                    "supports_statements": true,
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                    "website": "https://bank.example/upgrade/\"replicated\""
+                },
+                "tableName": "plaid_institutions"
+            },
+            "table": "plaid_institutions"
+        },
+        "PlaidInstitutionLogo": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "2ac6420a-1cc2-5aba-bd19-6e5710fff246"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "institution_id",
+                    "value": "ins_upgrade_replicated"
+                },
+                {
+                    "column": "served_id",
+                    "value": "b16b00b5-0159-4c0d-9e11-000000000001"
+                },
+                {
+                    "column": "content_sha256",
+                    "value": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77"
+                },
+                {
+                    "column": "format",
+                    "value": "png"
+                },
+                {
+                    "column": "width",
+                    "value": "1"
+                },
+                {
+                    "column": "height",
+                    "value": 1
+                },
+                {
+                    "column": "byte_size",
+                    "value": 70
+                },
+                {
+                    "column": "data",
+                    "value": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidInstitutionLogo",
+            "id": "2ac6420a-1cc2-5aba-bd19-6e5710fff246",
+            "published": {
+                "json": "{\"tableName\":\"plaid_institution_logos\",\"tableData\":{\"id\":\"2ac6420a-1cc2-5aba-bd19-6e5710fff246\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"institution_id\":\"ins_upgrade_replicated\",\"served_id\":\"b16b00b5-0159-4c0d-9e11-000000000001\",\"content_sha256\":\"c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77\",\"format\":\"png\",\"width\":1,\"height\":1,\"byte_size\":70,\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "2ac6420a-1cc2-5aba-bd19-6e5710fff246",
+                "stream": "plaid_institution_logos",
+                "tableData": {
+                    "byte_size": 70,
+                    "content_sha256": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77",
+                    "created_at": "2026-12-23 12:34:56",
+                    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                    "format": "png",
+                    "height": 1,
+                    "id": "2ac6420a-1cc2-5aba-bd19-6e5710fff246",
+                    "institution_id": "ins_upgrade_replicated",
+                    "served_id": "b16b00b5-0159-4c0d-9e11-000000000001",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                    "width": 1
+                },
+                "tableName": "plaid_institution_logos"
+            },
+            "table": "plaid_institution_logos"
+        },
+        "PlaidInvestmentAccount": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "d3aa311f-7c07-5760-9a85-d9c1a6ceb1ab"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_item_id",
+                    "value": "c0ffee15-9a11-4b0d-8e13-000000000159"
+                },
+                {
+                    "column": "plaid_account_id",
+                    "value": "68a44958-bd66-5609-9694-887ae811fb6f"
+                },
+                {
+                    "column": "holdings",
+                    "value": "[{\"security_id\":\"92cf0f89-657e-5a9b-a2b4-5e89915b1308\",\"quantity\":\"12.3456789012\",\"price\":\"101.25\",\"price_as_of\":\"2026-12-22\",\"value\":\"1250.0000\",\"cost_basis\":null,\"currency_code\":\"USD\",\"currency_is_official\":true}]"
+                },
+                {
+                    "column": "holdings_count",
+                    "value": 1
+                },
+                {
+                    "column": "holdings_truncated",
+                    "value": false
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidInvestmentAccount",
+            "id": "d3aa311f-7c07-5760-9a85-d9c1a6ceb1ab",
+            "published": {
+                "json": "{\"tableName\":\"plaid_investment_accounts\",\"tableData\":{\"id\":\"d3aa311f-7c07-5760-9a85-d9c1a6ceb1ab\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"plaid_account_id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"holdings\":\"[{\\\"security_id\\\":\\\"92cf0f89-657e-5a9b-a2b4-5e89915b1308\\\",\\\"quantity\\\":\\\"12.3456789012\\\",\\\"price\\\":\\\"101.25\\\",\\\"price_as_of\\\":\\\"2026-12-22\\\",\\\"value\\\":\\\"1250.0000\\\",\\\"cost_basis\\\":null,\\\"currency_code\\\":\\\"USD\\\",\\\"currency_is_official\\\":true}]\",\"holdings_count\":1,\"holdings_truncated\":false,\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "d3aa311f-7c07-5760-9a85-d9c1a6ceb1ab",
+                "stream": "plaid_investment_accounts",
+                "tableData": {
+                    "created_at": "2026-12-23 12:34:56",
+                    "holdings": "[{\"security_id\":\"92cf0f89-657e-5a9b-a2b4-5e89915b1308\",\"quantity\":\"12.3456789012\",\"price\":\"101.25\",\"price_as_of\":\"2026-12-22\",\"value\":\"1250.0000\",\"cost_basis\":null,\"currency_code\":\"USD\",\"currency_is_official\":true}]",
+                    "holdings_count": 1,
+                    "holdings_truncated": false,
+                    "id": "d3aa311f-7c07-5760-9a85-d9c1a6ceb1ab",
+                    "plaid_account_id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "plaid_item_id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_investment_accounts"
+            },
+            "table": "plaid_investment_accounts"
+        },
+        "PlaidInvestmentReceipt": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "a52eedea-8db1-5479-a627-39f2c11d464a"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_item_id",
+                    "value": "c0ffee15-9a11-4b0d-8e13-000000000159"
+                },
+                {
+                    "column": "plaid_account_id",
+                    "value": "68a44958-bd66-5609-9694-887ae811fb6f"
+                },
+                {
+                    "carbon": true,
+                    "column": "holdings_received_at",
+                    "value": "2026-12-23 12:10:11.000001"
+                },
+                {
+                    "column": "transactions_received_at",
+                    "value": null
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidInvestmentReceipt",
+            "id": "a52eedea-8db1-5479-a627-39f2c11d464a",
+            "published": {
+                "json": "{\"tableName\":\"plaid_investment_receipts\",\"tableData\":{\"id\":\"a52eedea-8db1-5479-a627-39f2c11d464a\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"plaid_account_id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"holdings_received_at\":\"2026-12-23 12:10:11\",\"transactions_received_at\":null,\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "a52eedea-8db1-5479-a627-39f2c11d464a",
+                "stream": "plaid_investment_receipts",
+                "tableData": {
+                    "created_at": "2026-12-23 12:34:56",
+                    "holdings_received_at": "2026-12-23 12:10:11",
+                    "id": "a52eedea-8db1-5479-a627-39f2c11d464a",
+                    "plaid_account_id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "plaid_item_id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "transactions_received_at": null,
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_investment_receipts"
+            },
+            "table": "plaid_investment_receipts"
+        },
+        "PlaidInvestmentTransaction": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "8d4addac-743f-5e95-bac0-a53664c31ca7"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_item_id",
+                    "value": "c0ffee15-9a11-4b0d-8e13-000000000159"
+                },
+                {
+                    "column": "plaid_account_id",
+                    "value": "68a44958-bd66-5609-9694-887ae811fb6f"
+                },
+                {
+                    "column": "plaid_investment_transaction_id",
+                    "value": "invtx-upgrade-replicated"
+                },
+                {
+                    "column": "security_id",
+                    "value": "92cf0f89-657e-5a9b-a2b4-5e89915b1308"
+                },
+                {
+                    "column": "date",
+                    "value": "2026-12-20"
+                },
+                {
+                    "column": "type",
+                    "value": "buy"
+                },
+                {
+                    "column": "subtype",
+                    "value": "buy"
+                },
+                {
+                    "column": "name",
+                    "value": "Café \"Zoë\" / Ünïcødé — 日本 \\ back"
+                },
+                {
+                    "column": "quantity",
+                    "value": "12.3456789012"
+                },
+                {
+                    "column": "price",
+                    "value": 101.25
+                },
+                {
+                    "column": "amount",
+                    "value": "-1250.000000"
+                },
+                {
+                    "column": "fees",
+                    "value": "0.990000"
+                },
+                {
+                    "column": "currency_code",
+                    "value": "USD"
+                },
+                {
+                    "column": "currency_is_official",
+                    "value": true
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidInvestmentTransaction",
+            "id": "8d4addac-743f-5e95-bac0-a53664c31ca7",
+            "published": {
+                "json": "{\"tableName\":\"plaid_investment_transactions\",\"tableData\":{\"id\":\"8d4addac-743f-5e95-bac0-a53664c31ca7\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"plaid_account_id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"plaid_investment_transaction_id\":\"invtx-upgrade-replicated\",\"security_id\":\"92cf0f89-657e-5a9b-a2b4-5e89915b1308\",\"date\":\"2026-12-20\",\"type\":\"buy\",\"subtype\":\"buy\",\"name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\" \\/ \\u00dcn\\u00efc\\u00f8d\\u00e9 \\u2014 \\u65e5\\u672c \\\\ back\",\"quantity\":\"12.3456789012\",\"price\":\"101.2500000000\",\"amount\":\"-1250.000000\",\"fees\":\"0.990000\",\"currency_code\":\"USD\",\"currency_is_official\":true,\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "8d4addac-743f-5e95-bac0-a53664c31ca7",
+                "stream": "plaid_investment_transactions",
+                "tableData": {
+                    "amount": "-1250.000000",
+                    "created_at": "2026-12-23 12:34:56",
+                    "currency_code": "USD",
+                    "currency_is_official": true,
+                    "date": "2026-12-20",
+                    "fees": "0.990000",
+                    "id": "8d4addac-743f-5e95-bac0-a53664c31ca7",
+                    "name": "Café \"Zoë\" / Ünïcødé — 日本 \\ back",
+                    "plaid_account_id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "plaid_investment_transaction_id": "invtx-upgrade-replicated",
+                    "plaid_item_id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "price": "101.2500000000",
+                    "quantity": "12.3456789012",
+                    "security_id": "92cf0f89-657e-5a9b-a2b4-5e89915b1308",
+                    "subtype": "buy",
+                    "type": "buy",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_investment_transactions"
+            },
+            "table": "plaid_investment_transactions"
+        },
+        "PlaidItem": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "c0ffee15-9a11-4b0d-8e13-000000000159"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_item_id",
+                    "value": "item-upgrade-replicated"
+                },
+                {
+                    "column": "institution_id",
+                    "value": "ins_upgrade_replicated"
+                },
+                {
+                    "column": "institution_name",
+                    "value": "Café \"Zoë\" / Ünïcødé — 日本 \\ back"
+                },
+                {
+                    "column": "key_fingerprint",
+                    "value": "74b36a98455bad9c6903370c499236997fb50005c1432e6dbb3a72d16944dbef"
+                },
+                {
+                    "column": "disconnected_at",
+                    "value": null
+                },
+                {
+                    "carbon": true,
+                    "column": "consent_expires_at",
+                    "value": "2027-03-01 08:09:10.123456"
+                },
+                {
+                    "column": "bank_last_success_at",
+                    "value": "2026-12-23 11:00:01"
+                },
+                {
+                    "column": "bank_last_failure_at",
+                    "value": null
+                },
+                {
+                    "carbon": true,
+                    "column": "health_checked_at",
+                    "value": "2026-12-23 12:00:59"
+                },
+                {
+                    "column": "health_problem",
+                    "value": null
+                },
+                {
+                    "column": "repaired_at",
+                    "value": null
+                },
+                {
+                    "column": "recurring_received_at",
+                    "value": "2026-12-22 23:59:59"
+                },
+                {
+                    "column": "consented_products",
+                    "value": "liabilities,statements,transactions"
+                },
+                {
+                    "carbon": true,
+                    "column": "consented_products_at",
+                    "value": "2026-12-20 07:06:05.999999"
+                },
+                {
+                    "column": "country_codes",
+                    "value": "US,CA"
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidItem",
+            "id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+            "published": {
+                "json": "{\"tableName\":\"plaid_items\",\"tableData\":{\"id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"item-upgrade-replicated\",\"institution_id\":\"ins_upgrade_replicated\",\"institution_name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\" \\/ \\u00dcn\\u00efc\\u00f8d\\u00e9 \\u2014 \\u65e5\\u672c \\\\ back\",\"key_fingerprint\":\"74b36a98455bad9c6903370c499236997fb50005c1432e6dbb3a72d16944dbef\",\"disconnected_at\":null,\"consent_expires_at\":\"2027-03-01 08:09:10\",\"bank_last_success_at\":\"2026-12-23 11:00:01\",\"bank_last_failure_at\":null,\"health_checked_at\":\"2026-12-23 12:00:59\",\"health_problem\":null,\"repaired_at\":null,\"recurring_received_at\":\"2026-12-22 23:59:59\",\"consented_products\":\"liabilities,statements,transactions\",\"consented_products_at\":\"2026-12-20 07:06:05\",\"country_codes\":\"US,CA\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                "stream": "plaid_items",
+                "tableData": {
+                    "bank_last_failure_at": null,
+                    "bank_last_success_at": "2026-12-23 11:00:01",
+                    "consent_expires_at": "2027-03-01 08:09:10",
+                    "consented_products": "liabilities,statements,transactions",
+                    "consented_products_at": "2026-12-20 07:06:05",
+                    "country_codes": "US,CA",
+                    "created_at": "2026-12-23 12:34:56",
+                    "disconnected_at": null,
+                    "health_checked_at": "2026-12-23 12:00:59",
+                    "health_problem": null,
+                    "id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "institution_id": "ins_upgrade_replicated",
+                    "institution_name": "Café \"Zoë\" / Ünïcødé — 日本 \\ back",
+                    "key_fingerprint": "74b36a98455bad9c6903370c499236997fb50005c1432e6dbb3a72d16944dbef",
+                    "plaid_item_id": "item-upgrade-replicated",
+                    "recurring_received_at": "2026-12-22 23:59:59",
+                    "repaired_at": null,
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_items"
+            },
+            "table": "plaid_items"
+        },
+        "PlaidLiability": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "f6da9967-44ac-5c39-b7da-21e169044c96"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_item_id",
+                    "value": "c0ffee15-9a11-4b0d-8e13-000000000159"
+                },
+                {
+                    "column": "plaid_account_id",
+                    "value": "867cbaee-d3a4-5f80-a3a8-e466a057128f"
+                },
+                {
+                    "column": "kind",
+                    "value": "credit"
+                },
+                {
+                    "column": "aprs",
+                    "value": "[{\"type\":\"purchase_apr\",\"percentage\":\"24.99\",\"balance_subject_to_apr\":\"1562.32\",\"interest_charge_amount\":\"130.22\"}]"
+                },
+                {
+                    "column": "is_overdue",
+                    "value": false
+                },
+                {
+                    "column": "last_payment_amount",
+                    "value": "168.2500"
+                },
+                {
+                    "column": "last_payment_date",
+                    "value": "2026-12-01"
+                },
+                {
+                    "column": "last_statement_balance",
+                    "value": 1708.77
+                },
+                {
+                    "column": "last_statement_issue_date",
+                    "value": "2026-11-28"
+                },
+                {
+                    "column": "minimum_payment_amount",
+                    "value": "-0.0001"
+                },
+                {
+                    "column": "next_payment_due_date",
+                    "value": "2027-01-15"
+                },
+                {
+                    "column": "interest_rate_percentage",
+                    "value": "24.990000"
+                },
+                {
+                    "column": "interest_rate_type",
+                    "value": null
+                },
+                {
+                    "column": "origination_principal_amount",
+                    "value": null
+                },
+                {
+                    "column": "origination_date",
+                    "value": null
+                },
+                {
+                    "column": "outstanding_interest_amount",
+                    "value": null
+                },
+                {
+                    "column": "expected_payoff_date",
+                    "value": null
+                },
+                {
+                    "column": "loan_name",
+                    "value": null
+                },
+                {
+                    "column": "loan_status_type",
+                    "value": null
+                },
+                {
+                    "column": "loan_status_end_date",
+                    "value": null
+                },
+                {
+                    "column": "repayment_plan_type",
+                    "value": null
+                },
+                {
+                    "column": "repayment_plan_description",
+                    "value": null
+                },
+                {
+                    "column": "maturity_date",
+                    "value": null
+                },
+                {
+                    "column": "next_monthly_payment",
+                    "value": null
+                },
+                {
+                    "column": "past_due_amount",
+                    "value": "0.0000"
+                },
+                {
+                    "column": "current_late_fee",
+                    "value": null
+                },
+                {
+                    "column": "escrow_balance",
+                    "value": null
+                },
+                {
+                    "column": "loan_type_description",
+                    "value": null
+                },
+                {
+                    "column": "loan_term",
+                    "value": null
+                },
+                {
+                    "carbon": true,
+                    "column": "received_at",
+                    "value": "2026-12-23 12:00:00.500000"
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidLiability",
+            "id": "f6da9967-44ac-5c39-b7da-21e169044c96",
+            "published": {
+                "json": "{\"tableName\":\"plaid_liabilities\",\"tableData\":{\"id\":\"f6da9967-44ac-5c39-b7da-21e169044c96\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"plaid_account_id\":\"867cbaee-d3a4-5f80-a3a8-e466a057128f\",\"kind\":\"credit\",\"aprs\":\"[{\\\"type\\\":\\\"purchase_apr\\\",\\\"percentage\\\":\\\"24.99\\\",\\\"balance_subject_to_apr\\\":\\\"1562.32\\\",\\\"interest_charge_amount\\\":\\\"130.22\\\"}]\",\"is_overdue\":false,\"last_payment_amount\":\"168.2500\",\"last_payment_date\":\"2026-12-01\",\"last_statement_balance\":\"1708.7700\",\"last_statement_issue_date\":\"2026-11-28\",\"minimum_payment_amount\":\"-0.0001\",\"next_payment_due_date\":\"2027-01-15\",\"interest_rate_percentage\":\"24.990000\",\"interest_rate_type\":null,\"origination_principal_amount\":null,\"origination_date\":null,\"outstanding_interest_amount\":null,\"expected_payoff_date\":null,\"loan_name\":null,\"loan_status_type\":null,\"loan_status_end_date\":null,\"repayment_plan_type\":null,\"repayment_plan_description\":null,\"maturity_date\":null,\"next_monthly_payment\":null,\"past_due_amount\":\"0.0000\",\"current_late_fee\":null,\"escrow_balance\":null,\"loan_type_description\":null,\"loan_term\":null,\"received_at\":\"2026-12-23 12:00:00\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "f6da9967-44ac-5c39-b7da-21e169044c96",
+                "stream": "plaid_liabilities",
+                "tableData": {
+                    "aprs": "[{\"type\":\"purchase_apr\",\"percentage\":\"24.99\",\"balance_subject_to_apr\":\"1562.32\",\"interest_charge_amount\":\"130.22\"}]",
+                    "created_at": "2026-12-23 12:34:56",
+                    "current_late_fee": null,
+                    "escrow_balance": null,
+                    "expected_payoff_date": null,
+                    "id": "f6da9967-44ac-5c39-b7da-21e169044c96",
+                    "interest_rate_percentage": "24.990000",
+                    "interest_rate_type": null,
+                    "is_overdue": false,
+                    "kind": "credit",
+                    "last_payment_amount": "168.2500",
+                    "last_payment_date": "2026-12-01",
+                    "last_statement_balance": "1708.7700",
+                    "last_statement_issue_date": "2026-11-28",
+                    "loan_name": null,
+                    "loan_status_end_date": null,
+                    "loan_status_type": null,
+                    "loan_term": null,
+                    "loan_type_description": null,
+                    "maturity_date": null,
+                    "minimum_payment_amount": "-0.0001",
+                    "next_monthly_payment": null,
+                    "next_payment_due_date": "2027-01-15",
+                    "origination_date": null,
+                    "origination_principal_amount": null,
+                    "outstanding_interest_amount": null,
+                    "past_due_amount": "0.0000",
+                    "plaid_account_id": "867cbaee-d3a4-5f80-a3a8-e466a057128f",
+                    "plaid_item_id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "received_at": "2026-12-23 12:00:00",
+                    "repayment_plan_description": null,
+                    "repayment_plan_type": null,
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_liabilities"
+            },
+            "table": "plaid_liabilities"
+        },
+        "PlaidRecurringStream": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "21e7f2d6-81a8-55a4-ac6c-e3db1ba32906"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_item_id",
+                    "value": "c0ffee15-9a11-4b0d-8e13-000000000159"
+                },
+                {
+                    "column": "plaid_account_id",
+                    "value": "68a44958-bd66-5609-9694-887ae811fb6f"
+                },
+                {
+                    "column": "plaid_stream_id",
+                    "value": "stream-upgrade-replicated"
+                },
+                {
+                    "column": "direction",
+                    "value": "outflow"
+                },
+                {
+                    "column": "description",
+                    "value": "Café \"Zoë\" / Ünïcødé — 日本 \\ back"
+                },
+                {
+                    "column": "merchant_name",
+                    "value": null
+                },
+                {
+                    "column": "frequency",
+                    "value": "MONTHLY"
+                },
+                {
+                    "column": "category_primary",
+                    "value": "FOOD_AND_DRINK"
+                },
+                {
+                    "column": "category_detailed",
+                    "value": null
+                },
+                {
+                    "column": "average_amount",
+                    "value": "-42.1000"
+                },
+                {
+                    "column": "average_currency_code",
+                    "value": "USD"
+                },
+                {
+                    "column": "average_currency_is_official",
+                    "value": true
+                },
+                {
+                    "column": "last_amount",
+                    "value": 42.1
+                },
+                {
+                    "column": "last_currency_code",
+                    "value": "USD"
+                },
+                {
+                    "column": "last_currency_is_official",
+                    "value": false
+                },
+                {
+                    "column": "first_date",
+                    "value": "2026-01-21"
+                },
+                {
+                    "column": "last_date",
+                    "value": "2026-12-21"
+                },
+                {
+                    "column": "predicted_next_date",
+                    "value": null
+                },
+                {
+                    "column": "plaid_is_active",
+                    "value": true
+                },
+                {
+                    "column": "plaid_status",
+                    "value": "MATURE"
+                },
+                {
+                    "column": "ended_at",
+                    "value": null
+                },
+                {
+                    "column": "end_reason",
+                    "value": null
+                },
+                {
+                    "column": "transaction_ids",
+                    "value": "[\"6b347afc-856b-5e67-ae52-a1ab26871b99\"]"
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidRecurringStream",
+            "id": "21e7f2d6-81a8-55a4-ac6c-e3db1ba32906",
+            "published": {
+                "json": "{\"tableName\":\"plaid_recurring_streams\",\"tableData\":{\"id\":\"21e7f2d6-81a8-55a4-ac6c-e3db1ba32906\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"plaid_account_id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"plaid_stream_id\":\"stream-upgrade-replicated\",\"direction\":\"outflow\",\"description\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\" \\/ \\u00dcn\\u00efc\\u00f8d\\u00e9 \\u2014 \\u65e5\\u672c \\\\ back\",\"merchant_name\":null,\"frequency\":\"MONTHLY\",\"category_primary\":\"FOOD_AND_DRINK\",\"category_detailed\":null,\"average_amount\":\"-42.1000\",\"average_currency_code\":\"USD\",\"average_currency_is_official\":true,\"last_amount\":\"42.1000\",\"last_currency_code\":\"USD\",\"last_currency_is_official\":false,\"first_date\":\"2026-01-21\",\"last_date\":\"2026-12-21\",\"predicted_next_date\":null,\"plaid_is_active\":true,\"plaid_status\":\"MATURE\",\"ended_at\":null,\"end_reason\":null,\"transaction_ids\":\"[\\\"6b347afc-856b-5e67-ae52-a1ab26871b99\\\"]\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "21e7f2d6-81a8-55a4-ac6c-e3db1ba32906",
+                "stream": "plaid_recurring_streams",
+                "tableData": {
+                    "average_amount": "-42.1000",
+                    "average_currency_code": "USD",
+                    "average_currency_is_official": true,
+                    "category_detailed": null,
+                    "category_primary": "FOOD_AND_DRINK",
+                    "created_at": "2026-12-23 12:34:56",
+                    "description": "Café \"Zoë\" / Ünïcødé — 日本 \\ back",
+                    "direction": "outflow",
+                    "end_reason": null,
+                    "ended_at": null,
+                    "first_date": "2026-01-21",
+                    "frequency": "MONTHLY",
+                    "id": "21e7f2d6-81a8-55a4-ac6c-e3db1ba32906",
+                    "last_amount": "42.1000",
+                    "last_currency_code": "USD",
+                    "last_currency_is_official": false,
+                    "last_date": "2026-12-21",
+                    "merchant_name": null,
+                    "plaid_account_id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "plaid_is_active": true,
+                    "plaid_item_id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "plaid_status": "MATURE",
+                    "plaid_stream_id": "stream-upgrade-replicated",
+                    "predicted_next_date": null,
+                    "transaction_ids": "[\"6b347afc-856b-5e67-ae52-a1ab26871b99\"]",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_recurring_streams"
+            },
+            "table": "plaid_recurring_streams"
+        },
+        "PlaidSecurity": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "92cf0f89-657e-5a9b-a2b4-5e89915b1308"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_security_id",
+                    "value": "sec-upgrade-replicated"
+                },
+                {
+                    "column": "name",
+                    "value": "Café \"Zoë\" / Ünïcødé — 日本 \\ back"
+                },
+                {
+                    "column": "ticker_symbol",
+                    "value": "UPGR"
+                },
+                {
+                    "column": "type",
+                    "value": "etf"
+                },
+                {
+                    "column": "currency_code",
+                    "value": "USD"
+                },
+                {
+                    "column": "currency_is_official",
+                    "value": true
+                },
+                {
+                    "column": "described_at",
+                    "value": "2026-12-23 12:00:00"
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidSecurity",
+            "id": "92cf0f89-657e-5a9b-a2b4-5e89915b1308",
+            "published": {
+                "json": "{\"tableName\":\"plaid_securities\",\"tableData\":{\"id\":\"92cf0f89-657e-5a9b-a2b4-5e89915b1308\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_security_id\":\"sec-upgrade-replicated\",\"name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\" \\/ \\u00dcn\\u00efc\\u00f8d\\u00e9 \\u2014 \\u65e5\\u672c \\\\ back\",\"ticker_symbol\":\"UPGR\",\"type\":\"etf\",\"currency_code\":\"USD\",\"currency_is_official\":true,\"described_at\":\"2026-12-23 12:00:00\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "92cf0f89-657e-5a9b-a2b4-5e89915b1308",
+                "stream": "plaid_securities",
+                "tableData": {
+                    "created_at": "2026-12-23 12:34:56",
+                    "currency_code": "USD",
+                    "currency_is_official": true,
+                    "described_at": "2026-12-23 12:00:00",
+                    "id": "92cf0f89-657e-5a9b-a2b4-5e89915b1308",
+                    "name": "Café \"Zoë\" / Ünïcødé — 日本 \\ back",
+                    "plaid_security_id": "sec-upgrade-replicated",
+                    "ticker_symbol": "UPGR",
+                    "type": "etf",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_securities"
+            },
+            "table": "plaid_securities"
+        },
+        "PlaidStatement": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "57ab6d62-1113-50b6-a57a-f3283c4f2794"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_item_id",
+                    "value": "c0ffee15-9a11-4b0d-8e13-000000000159"
+                },
+                {
+                    "column": "plaid_account_id",
+                    "value": "68a44958-bd66-5609-9694-887ae811fb6f"
+                },
+                {
+                    "column": "plaid_statement_id",
+                    "value": "stmt-upgrade-replicated"
+                },
+                {
+                    "column": "period_year",
+                    "value": 2026
+                },
+                {
+                    "column": "period_month",
+                    "value": 11
+                },
+                {
+                    "column": "posted_on",
+                    "value": "2026-11-30"
+                },
+                {
+                    "column": "document_state",
+                    "value": "stored"
+                },
+                {
+                    "column": "document_bytes",
+                    "value": 2048
+                },
+                {
+                    "carbon": true,
+                    "column": "stored_at",
+                    "value": "2026-12-23 12:20:30.400000"
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidStatement",
+            "id": "57ab6d62-1113-50b6-a57a-f3283c4f2794",
+            "published": {
+                "json": "{\"tableName\":\"plaid_statements\",\"tableData\":{\"document_state\":\"stored\",\"id\":\"57ab6d62-1113-50b6-a57a-f3283c4f2794\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"plaid_account_id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"plaid_statement_id\":\"stmt-upgrade-replicated\",\"period_year\":2026,\"period_month\":11,\"posted_on\":\"2026-11-30\",\"document_bytes\":2048,\"stored_at\":\"2026-12-23 12:20:30\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "57ab6d62-1113-50b6-a57a-f3283c4f2794",
+                "stream": "plaid_statements",
+                "tableData": {
+                    "created_at": "2026-12-23 12:34:56",
+                    "document_bytes": 2048,
+                    "document_state": "stored",
+                    "id": "57ab6d62-1113-50b6-a57a-f3283c4f2794",
+                    "period_month": 11,
+                    "period_year": 2026,
+                    "plaid_account_id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "plaid_item_id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "plaid_statement_id": "stmt-upgrade-replicated",
+                    "posted_on": "2026-11-30",
+                    "stored_at": "2026-12-23 12:20:30",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_statements"
+            },
+            "table": "plaid_statements"
+        },
+        "PlaidTransaction": {
+            "attributes": [
+                {
+                    "column": "id",
+                    "value": "6b347afc-856b-5e67-ae52-a1ab26871b99"
+                },
+                {
+                    "column": "user_id",
+                    "value": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "column": "plaid_account_id",
+                    "value": "68a44958-bd66-5609-9694-887ae811fb6f"
+                },
+                {
+                    "column": "plaid_transaction_id",
+                    "value": "tx-upgrade-replicated"
+                },
+                {
+                    "column": "pending_transaction_id",
+                    "value": null
+                },
+                {
+                    "column": "date",
+                    "value": "2026-12-21"
+                },
+                {
+                    "column": "authorized_date",
+                    "value": null
+                },
+                {
+                    "column": "name",
+                    "value": "Café \"Zoë\" / Ünïcødé — 日本 \\ back"
+                },
+                {
+                    "column": "merchant_name",
+                    "value": "Fixture Coffee & \"Tea\""
+                },
+                {
+                    "column": "amount",
+                    "value": "-1500.2500"
+                },
+                {
+                    "column": "currency_code",
+                    "value": "USD"
+                },
+                {
+                    "column": "currency_is_official",
+                    "value": true
+                },
+                {
+                    "column": "category_primary",
+                    "value": "FOOD_AND_DRINK"
+                },
+                {
+                    "column": "category_detailed",
+                    "value": "FOOD_AND_DRINK_COFFEE"
+                },
+                {
+                    "column": "pending",
+                    "value": false
+                },
+                {
+                    "column": "payment_channel",
+                    "value": "online"
+                },
+                {
+                    "column": "merchant_website",
+                    "value": "fixturecoffee.example/a/b"
+                },
+                {
+                    "column": "merchant_entity_id",
+                    "value": "eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd"
+                },
+                {
+                    "column": "category_confidence",
+                    "value": "HIGH"
+                },
+                {
+                    "carbon": true,
+                    "column": "transaction_datetime",
+                    "value": "2026-12-21 10:15:30.250000"
+                },
+                {
+                    "column": "authorized_datetime",
+                    "value": "2026-12-21 09:00:01"
+                },
+                {
+                    "column": "check_number",
+                    "value": "1042"
+                },
+                {
+                    "column": "account_owner",
+                    "value": "Pat Example"
+                },
+                {
+                    "column": "original_description",
+                    "value": "FIXTURE COFFEE #12 SEATTLE WA 4521 / \"late\""
+                },
+                {
+                    "column": "logo_url",
+                    "value": "https://plaid-merchant-logos.plaid.com/fixture_coffee_1.png"
+                },
+                {
+                    "column": "category_icon_url",
+                    "value": "https://plaid-category-icons.plaid.com/PFC_FOOD_AND_DRINK.png"
+                },
+                {
+                    "column": "location_address",
+                    "value": "12 Pike Street"
+                },
+                {
+                    "column": "location_city",
+                    "value": "Zürich"
+                },
+                {
+                    "column": "location_region",
+                    "value": "ZH"
+                },
+                {
+                    "column": "location_postal_code",
+                    "value": "8001"
+                },
+                {
+                    "column": "location_country",
+                    "value": "CH"
+                },
+                {
+                    "column": "location_store_number",
+                    "value": "12"
+                },
+                {
+                    "column": "location_lat",
+                    "value": "-33.868820"
+                },
+                {
+                    "column": "location_lon",
+                    "value": 151.209295
+                },
+                {
+                    "column": "payment_reference_number",
+                    "value": "REF-0001"
+                },
+                {
+                    "column": "payment_ppd_id",
+                    "value": "PPD-0001"
+                },
+                {
+                    "column": "payment_payee",
+                    "value": "Fixture Coffee Ltd"
+                },
+                {
+                    "column": "payment_payer",
+                    "value": "Pat Example"
+                },
+                {
+                    "column": "payment_by_order_of",
+                    "value": "Pat Example Trust"
+                },
+                {
+                    "column": "payment_method",
+                    "value": "ACH"
+                },
+                {
+                    "column": "payment_processor",
+                    "value": "Fixture Processor"
+                },
+                {
+                    "column": "payment_reason",
+                    "value": "Morning coffee"
+                },
+                {
+                    "column": "counterparties",
+                    "value": "[{\"name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\"\",\"type\":\"merchant\",\"website\":\"fixturecoffee.example\\/a\",\"logo_url\":null,\"entity_id\":\"eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd\",\"confidence_level\":\"VERY_HIGH\"}]"
+                }
+            ],
+            "class": "ClarionApp\\PlaidIntegration\\Models\\PlaidTransaction",
+            "id": "6b347afc-856b-5e67-ae52-a1ab26871b99",
+            "published": {
+                "json": "{\"tableName\":\"plaid_transactions\",\"tableData\":{\"id\":\"6b347afc-856b-5e67-ae52-a1ab26871b99\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_account_id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"plaid_transaction_id\":\"tx-upgrade-replicated\",\"pending_transaction_id\":null,\"date\":\"2026-12-21\",\"authorized_date\":null,\"name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\" \\/ \\u00dcn\\u00efc\\u00f8d\\u00e9 \\u2014 \\u65e5\\u672c \\\\ back\",\"merchant_name\":\"Fixture Coffee & \\\"Tea\\\"\",\"amount\":\"-1500.2500\",\"currency_code\":\"USD\",\"currency_is_official\":true,\"category_primary\":\"FOOD_AND_DRINK\",\"category_detailed\":\"FOOD_AND_DRINK_COFFEE\",\"pending\":false,\"payment_channel\":\"online\",\"merchant_website\":\"fixturecoffee.example\\/a\\/b\",\"merchant_entity_id\":\"eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd\",\"category_confidence\":\"HIGH\",\"transaction_datetime\":\"2026-12-21 10:15:30\",\"authorized_datetime\":\"2026-12-21 09:00:01\",\"check_number\":\"1042\",\"account_owner\":\"Pat Example\",\"original_description\":\"FIXTURE COFFEE #12 SEATTLE WA 4521 \\/ \\\"late\\\"\",\"logo_url\":\"https:\\/\\/plaid-merchant-logos.plaid.com\\/fixture_coffee_1.png\",\"category_icon_url\":\"https:\\/\\/plaid-category-icons.plaid.com\\/PFC_FOOD_AND_DRINK.png\",\"location_address\":\"12 Pike Street\",\"location_city\":\"Z\\u00fcrich\",\"location_region\":\"ZH\",\"location_postal_code\":\"8001\",\"location_country\":\"CH\",\"location_store_number\":\"12\",\"location_lat\":\"-33.868820\",\"location_lon\":\"151.209295\",\"payment_reference_number\":\"REF-0001\",\"payment_ppd_id\":\"PPD-0001\",\"payment_payee\":\"Fixture Coffee Ltd\",\"payment_payer\":\"Pat Example\",\"payment_by_order_of\":\"Pat Example Trust\",\"payment_method\":\"ACH\",\"payment_processor\":\"Fixture Processor\",\"payment_reason\":\"Morning coffee\",\"counterparties\":\"[{\\\"name\\\":\\\"Caf\\\\u00e9 \\\\\\\"Zo\\\\u00eb\\\\\\\"\\\",\\\"type\\\":\\\"merchant\\\",\\\"website\\\":\\\"fixturecoffee.example\\\\\\/a\\\",\\\"logo_url\\\":null,\\\"entity_id\\\":\\\"eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd\\\",\\\"confidence_level\\\":\\\"VERY_HIGH\\\"}]\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "6b347afc-856b-5e67-ae52-a1ab26871b99",
+                "stream": "plaid_transactions",
+                "tableData": {
+                    "account_owner": "Pat Example",
+                    "amount": "-1500.2500",
+                    "authorized_date": null,
+                    "authorized_datetime": "2026-12-21 09:00:01",
+                    "category_confidence": "HIGH",
+                    "category_detailed": "FOOD_AND_DRINK_COFFEE",
+                    "category_icon_url": "https://plaid-category-icons.plaid.com/PFC_FOOD_AND_DRINK.png",
+                    "category_primary": "FOOD_AND_DRINK",
+                    "check_number": "1042",
+                    "counterparties": "[{\"name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\"\",\"type\":\"merchant\",\"website\":\"fixturecoffee.example\\/a\",\"logo_url\":null,\"entity_id\":\"eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd\",\"confidence_level\":\"VERY_HIGH\"}]",
+                    "created_at": "2026-12-23 12:34:56",
+                    "currency_code": "USD",
+                    "currency_is_official": true,
+                    "date": "2026-12-21",
+                    "id": "6b347afc-856b-5e67-ae52-a1ab26871b99",
+                    "location_address": "12 Pike Street",
+                    "location_city": "Zürich",
+                    "location_country": "CH",
+                    "location_lat": "-33.868820",
+                    "location_lon": "151.209295",
+                    "location_postal_code": "8001",
+                    "location_region": "ZH",
+                    "location_store_number": "12",
+                    "logo_url": "https://plaid-merchant-logos.plaid.com/fixture_coffee_1.png",
+                    "merchant_entity_id": "eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd",
+                    "merchant_name": "Fixture Coffee & \"Tea\"",
+                    "merchant_website": "fixturecoffee.example/a/b",
+                    "name": "Café \"Zoë\" / Ünïcødé — 日本 \\ back",
+                    "original_description": "FIXTURE COFFEE #12 SEATTLE WA 4521 / \"late\"",
+                    "payment_by_order_of": "Pat Example Trust",
+                    "payment_channel": "online",
+                    "payment_method": "ACH",
+                    "payment_payee": "Fixture Coffee Ltd",
+                    "payment_payer": "Pat Example",
+                    "payment_ppd_id": "PPD-0001",
+                    "payment_processor": "Fixture Processor",
+                    "payment_reason": "Morning coffee",
+                    "payment_reference_number": "REF-0001",
+                    "pending": false,
+                    "pending_transaction_id": null,
+                    "plaid_account_id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "plaid_transaction_id": "tx-upgrade-replicated",
+                    "transaction_datetime": "2026-12-21 10:15:30",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_transactions"
+            },
+            "table": "plaid_transactions"
+        }
+    },
+    "soft_deletes": [
+        {
+            "id": "6b347afc-856b-5e67-ae52-a1ab26871b99",
+            "model": "PlaidTransaction",
+            "published": {
+                "json": "{\"tableName\":\"plaid_transactions\",\"tableData\":{\"id\":\"6b347afc-856b-5e67-ae52-a1ab26871b99\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_account_id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"plaid_transaction_id\":\"tx-upgrade-replicated\",\"pending_transaction_id\":null,\"date\":\"2026-12-21\",\"authorized_date\":null,\"name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\" \\/ \\u00dcn\\u00efc\\u00f8d\\u00e9 \\u2014 \\u65e5\\u672c \\\\ back\",\"merchant_name\":\"Fixture Coffee & \\\"Tea\\\"\",\"amount\":\"-1500.2500\",\"currency_code\":\"USD\",\"currency_is_official\":true,\"category_primary\":\"FOOD_AND_DRINK\",\"category_detailed\":\"FOOD_AND_DRINK_COFFEE\",\"pending\":false,\"payment_channel\":\"online\",\"merchant_website\":\"fixturecoffee.example\\/a\\/b\",\"merchant_entity_id\":\"eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd\",\"category_confidence\":\"HIGH\",\"transaction_datetime\":\"2026-12-21 10:15:30\",\"authorized_datetime\":\"2026-12-21 09:00:01\",\"check_number\":\"1042\",\"account_owner\":\"Pat Example\",\"original_description\":\"FIXTURE COFFEE #12 SEATTLE WA 4521 \\/ \\\"late\\\"\",\"logo_url\":\"https:\\/\\/plaid-merchant-logos.plaid.com\\/fixture_coffee_1.png\",\"category_icon_url\":\"https:\\/\\/plaid-category-icons.plaid.com\\/PFC_FOOD_AND_DRINK.png\",\"location_address\":\"12 Pike Street\",\"location_city\":\"Z\\u00fcrich\",\"location_region\":\"ZH\",\"location_postal_code\":\"8001\",\"location_country\":\"CH\",\"location_store_number\":\"12\",\"location_lat\":\"-33.868820\",\"location_lon\":\"151.209295\",\"payment_reference_number\":\"REF-0001\",\"payment_ppd_id\":\"PPD-0001\",\"payment_payee\":\"Fixture Coffee Ltd\",\"payment_payer\":\"Pat Example\",\"payment_by_order_of\":\"Pat Example Trust\",\"payment_method\":\"ACH\",\"payment_processor\":\"Fixture Processor\",\"payment_reason\":\"Morning coffee\",\"counterparties\":\"[{\\\"name\\\":\\\"Caf\\\\u00e9 \\\\\\\"Zo\\\\u00eb\\\\\\\"\\\",\\\"type\\\":\\\"merchant\\\",\\\"website\\\":\\\"fixturecoffee.example\\\\\\/a\\\",\\\"logo_url\\\":null,\\\"entity_id\\\":\\\"eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd\\\",\\\"confidence_level\\\":\\\"VERY_HIGH\\\"}]\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\",\"deleted_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "6b347afc-856b-5e67-ae52-a1ab26871b99",
+                "stream": "plaid_transactions",
+                "tableData": {
+                    "account_owner": "Pat Example",
+                    "amount": "-1500.2500",
+                    "authorized_date": null,
+                    "authorized_datetime": "2026-12-21 09:00:01",
+                    "category_confidence": "HIGH",
+                    "category_detailed": "FOOD_AND_DRINK_COFFEE",
+                    "category_icon_url": "https://plaid-category-icons.plaid.com/PFC_FOOD_AND_DRINK.png",
+                    "category_primary": "FOOD_AND_DRINK",
+                    "check_number": "1042",
+                    "counterparties": "[{\"name\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\"\",\"type\":\"merchant\",\"website\":\"fixturecoffee.example\\/a\",\"logo_url\":null,\"entity_id\":\"eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd\",\"confidence_level\":\"VERY_HIGH\"}]",
+                    "created_at": "2026-12-23 12:34:56",
+                    "currency_code": "USD",
+                    "currency_is_official": true,
+                    "date": "2026-12-21",
+                    "deleted_at": "2026-12-23 12:34:56",
+                    "id": "6b347afc-856b-5e67-ae52-a1ab26871b99",
+                    "location_address": "12 Pike Street",
+                    "location_city": "Zürich",
+                    "location_country": "CH",
+                    "location_lat": "-33.868820",
+                    "location_lon": "151.209295",
+                    "location_postal_code": "8001",
+                    "location_region": "ZH",
+                    "location_store_number": "12",
+                    "logo_url": "https://plaid-merchant-logos.plaid.com/fixture_coffee_1.png",
+                    "merchant_entity_id": "eyg8o776k0QmNgVpAmaQj4WgzW9Qzo6O51gdd",
+                    "merchant_name": "Fixture Coffee & \"Tea\"",
+                    "merchant_website": "fixturecoffee.example/a/b",
+                    "name": "Café \"Zoë\" / Ünïcødé — 日本 \\ back",
+                    "original_description": "FIXTURE COFFEE #12 SEATTLE WA 4521 / \"late\"",
+                    "payment_by_order_of": "Pat Example Trust",
+                    "payment_channel": "online",
+                    "payment_method": "ACH",
+                    "payment_payee": "Fixture Coffee Ltd",
+                    "payment_payer": "Pat Example",
+                    "payment_ppd_id": "PPD-0001",
+                    "payment_processor": "Fixture Processor",
+                    "payment_reason": "Morning coffee",
+                    "payment_reference_number": "REF-0001",
+                    "pending": false,
+                    "pending_transaction_id": null,
+                    "plaid_account_id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "plaid_transaction_id": "tx-upgrade-replicated",
+                    "transaction_datetime": "2026-12-21 10:15:30",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_transactions"
+            }
+        },
+        {
+            "id": "21e7f2d6-81a8-55a4-ac6c-e3db1ba32906",
+            "model": "PlaidRecurringStream",
+            "published": {
+                "json": "{\"tableName\":\"plaid_recurring_streams\",\"tableData\":{\"id\":\"21e7f2d6-81a8-55a4-ac6c-e3db1ba32906\",\"user_id\":\"6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6\",\"plaid_item_id\":\"c0ffee15-9a11-4b0d-8e13-000000000159\",\"plaid_account_id\":\"68a44958-bd66-5609-9694-887ae811fb6f\",\"plaid_stream_id\":\"stream-upgrade-replicated\",\"direction\":\"outflow\",\"description\":\"Caf\\u00e9 \\\"Zo\\u00eb\\\" \\/ \\u00dcn\\u00efc\\u00f8d\\u00e9 \\u2014 \\u65e5\\u672c \\\\ back\",\"merchant_name\":null,\"frequency\":\"MONTHLY\",\"category_primary\":\"FOOD_AND_DRINK\",\"category_detailed\":null,\"average_amount\":\"-42.1000\",\"average_currency_code\":\"USD\",\"average_currency_is_official\":true,\"last_amount\":\"42.1000\",\"last_currency_code\":\"USD\",\"last_currency_is_official\":false,\"first_date\":\"2026-01-21\",\"last_date\":\"2026-12-21\",\"predicted_next_date\":null,\"plaid_is_active\":true,\"plaid_status\":\"MATURE\",\"ended_at\":null,\"end_reason\":null,\"transaction_ids\":\"[\\\"6b347afc-856b-5e67-ae52-a1ab26871b99\\\"]\",\"updated_at\":\"2026-12-23 12:34:56\",\"created_at\":\"2026-12-23 12:34:56\",\"deleted_at\":\"2026-12-23 12:34:56\"}}",
+                "key": "21e7f2d6-81a8-55a4-ac6c-e3db1ba32906",
+                "stream": "plaid_recurring_streams",
+                "tableData": {
+                    "average_amount": "-42.1000",
+                    "average_currency_code": "USD",
+                    "average_currency_is_official": true,
+                    "category_detailed": null,
+                    "category_primary": "FOOD_AND_DRINK",
+                    "created_at": "2026-12-23 12:34:56",
+                    "deleted_at": "2026-12-23 12:34:56",
+                    "description": "Café \"Zoë\" / Ünïcødé — 日本 \\ back",
+                    "direction": "outflow",
+                    "end_reason": null,
+                    "ended_at": null,
+                    "first_date": "2026-01-21",
+                    "frequency": "MONTHLY",
+                    "id": "21e7f2d6-81a8-55a4-ac6c-e3db1ba32906",
+                    "last_amount": "42.1000",
+                    "last_currency_code": "USD",
+                    "last_currency_is_official": false,
+                    "last_date": "2026-12-21",
+                    "merchant_name": null,
+                    "plaid_account_id": "68a44958-bd66-5609-9694-887ae811fb6f",
+                    "plaid_is_active": true,
+                    "plaid_item_id": "c0ffee15-9a11-4b0d-8e13-000000000159",
+                    "plaid_status": "MATURE",
+                    "plaid_stream_id": "stream-upgrade-replicated",
+                    "predicted_next_date": null,
+                    "transaction_ids": "[\"6b347afc-856b-5e67-ae52-a1ab26871b99\"]",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                "tableName": "plaid_recurring_streams"
+            }
+        }
+    ]
+}

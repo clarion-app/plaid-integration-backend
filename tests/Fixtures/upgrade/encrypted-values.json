@@ -26,5 +26,15 @@
     "captured_on": {
         "laravel": "11.57.2",
         "php": "8.6.0"
+    },
+    "statement_document": {
+        "attempt_id": "f0f00000-0159-4f00-8f00-000000000002",
+        "document_bytes": 132,
+        "file_base64": "Q1BTMbZ9Fj8gK4KvonW4IseZERerSNwbGWMrlZ7M3Tz/1DHhY2Ol4y6J7krktK8TfmdRoW590smE7b3K/3VCEbBaPgwAAACVeHXQT2j2atLULSVeL8+9JI6Dfd3hILadzp8fX6N3vXCW/QTx/XoGTZTzwiOhZcjFhVT6f/98owLJhkqq/yHx9FHb13pzhnQRueC9k6NK/+8XYKIrwZhqTSUuiYqT3dDToAewaESXJPVPH3sekc2IwowzraSf4JBmWP7D08SuLZaSAyzM7716sc6urKpUEKI/9ovpnM4=",
+        "file_name": "f0f00000-0159-4f00-8f00-000000000002.cps",
+        "owner_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+        "plaid_statement_id": "stmt-upgrade-encrypted",
+        "plaintext": "%PDF-1.4\n% upgrade fixture: a statement encrypted on Laravel 11\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n",
+        "statement_id": "09f59c63-0317-5c25-9ab6-7b31a16f134a"
     }
 }
