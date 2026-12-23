@@ -2,8 +2,14 @@
 
 namespace Tests\RealDatabase;
 
+use ClarionApp\PlaidIntegration\Jobs\FetchMerchantLogoJob;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Queue\Events\JobFailed;
+use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
@@ -69,6 +75,7 @@ class LogoFetchConcurrencyTest extends RealDatabaseTestCase
             foreach ($roles as $role) {
                 $pids[$role] = $this->forkChild($dir, $role, function () use ($dir, $role) {
                     self::awaitGo($dir, $role);
+                    self::releaseOwnLockAfterEveryLogoJob();
 
                     $deadline = microtime(true) + 60;
                     $runs = 0;
@@ -109,5 +116,31 @@ class LogoFetchConcurrencyTest extends RealDatabaseTestCase
         $this->assertSame(0, DB::table('plaid_merchant_logos')->where('attempts', '>', 1)->count(), 'no row was attempted twice');
         $this->assertSame(20, DB::table('plaid_logo_images')->count());
         $this->assertSame(0, DB::table('failed_jobs')->count(), 'no logo job failed');
+    }
+
+    /**
+     * In a worker: let this worker's own unique lock go whenever it has run a
+     * logo job, whichever worker queued it.
+     *
+     * Each worker's cache is its own, so the unique lock a dispatch takes
+     * lives only in the worker that dispatched. Laravel 11 let go of the
+     * running worker's lock after every logo job (a forced release of the
+     * job's key in the running process). Laravel 13 lets go only of the lock
+     * the job itself took, by its owner, and that lock sits in the other
+     * worker's cache when the job came from there. A worker whose job another
+     * worker ran could then queue nothing until the job's uniqueFor ran out,
+     * longer than this test's run, and the workers stalled short of twenty
+     * fetches whenever every one of them had lost a job that way. On a node
+     * the workers share one cache and the owner's release frees the lock, so
+     * this only puts back what a per-process cache loses on 13. The claim is
+     * still the only thing that keeps the fetches to one per address.
+     */
+    private static function releaseOwnLockAfterEveryLogoJob(): void
+    {
+        Event::listen([JobProcessed::class, JobFailed::class], function (JobProcessed|JobFailed $event): void {
+            if ($event->job->resolveName() === FetchMerchantLogoJob::class) {
+                (new UniqueLock(Cache::store()))->release(new FetchMerchantLogoJob());
+            }
+        });
     }
 }

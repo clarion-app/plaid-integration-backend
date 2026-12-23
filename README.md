@@ -273,12 +273,24 @@ This version adds one migration (`2026_12_13_000001_add_link_countries`: the nul
 
 ## Tests
 
+The package declares `laravel/framework ^11.50|^13.0`: live hosts still run Laravel 11, and the package must keep loading there. Its own test harness runs Laravel 13 (`orchestra/testbench` ^11.5, PHPUnit 11.5). Use nothing that exists only in Laravel 12 or 13 (for example `HasVersion4Uuids`, `Builder::fillAndInsert()`, or `Context::remember`/`increment`/`scope`/`except`). The 25 models with UUID ids use `Models\Concerns\HasOrderedUuids`, which keeps Laravel 11's time-prefixed version-4 ids (`Str::orderedUuid()`) on both lines; a new model with a UUID id uses it too, not `HasUuids`.
+
 ```sh
 composer install --no-interaction --no-progress
-COMPOSER_PROCESS_TIMEOUT=0 composer test                                   # fast suite, SQLite :memory:
-PLAID_REAL_DB_STRICT=1 COMPOSER_PROCESS_TIMEOUT=0 composer test:real-db    # real MariaDB, needs Docker
+COMPOSER_PROCESS_TIMEOUT=0 composer test                                   # fast suite, SQLite :memory:, about 20 minutes
+PLAID_REAL_DB_STRICT=1 COMPOSER_PROCESS_TIMEOUT=0 composer test:real-db    # real MariaDB, needs Docker, about 15 minutes
 ```
+
+Both suites take longer than Composer's 300 s script timeout (hence `COMPOSER_PROCESS_TIMEOUT=0`) and longer than a 10-minute shell call; run each in the background with its output in a log. The root `.specify/memory/checks.md` lists both commands; it is the reference for when each must run.
 
 `test:real-db` starts its own throwaway `mariadb:11.8` container, verifies it is empty and isolated, runs the package migrations there, and destroys it. Never point it at an existing database. The `PLAID_REAL_DB_HOST` family of variables exists for CI only.
 
 The fast suite talks to a local `php -S` stand-in for Plaid and a local TLS stand-in for logo addresses (its certificate authority is made at run time with `ext-openssl`). No test needs network access or real Plaid keys, and no test relaxes the address rules.
+
+### Temporary http-queue override
+
+The package does not use `clarion-app/http-queue`, but it reaches it through `clarion-app/backend` → `clarion-app/llm-client`, and http-queue still declares `illuminate/support` and `illuminate/queue` `^11.0|^12.0`, which makes Laravel 13 unresolvable. Until http-queue allows Laravel 13 itself, `composer.json` carries a root-only `package` repository entry that redeclares `clarion-app/http-queue` `dev-main` at commit `5941d07ec5415b5348c7184a2b221dc8e0d9704f`, with the same autoload, service provider and `guzzlehttp/guzzle` constraint as the published package, and only the two illuminate constraints widened to `^11.0|^13.0` (the same entry llm-client carries). Composer reads `repositories` only from the root package, so hosts, other packages and Packagist never see it and keep resolving the real http-queue. It is removed by the change that widens http-queue's own constraint (task 4 of the Laravel 13 upgrade roadmap), together with the same entry in llm-client (and in project-portfolio-backend, if it gains one); do not remove it on its own. Until then the harness tests the pinned commit, not http-queue's latest `main`.
+
+### Upgrade fixtures
+
+`tests/Fixtures/upgrade/*.json` hold what Laravel 11 published, answered, stored and encrypted (replicated payloads, API responses, saved state, encrypted values, ids, the schedule). The tests under `tests/*/Upgrade/` and the two upgrade tests in `tests/RealDatabase/` compare what the package does now against them. They were captured on the Laravel 11 harness by `tests/Fixtures/upgrade/GenerateUpgradeFixtures.php`, which no suite collects: it is run by path, one method at a time (`./vendor/bin/phpunit tests/Fixtures/upgrade/GenerateUpgradeFixtures.php --filter <method>`), and refuses to run on any line but 11. Never regenerate them on 13, and never to make a test pass; on 11, only when a model gains a column. A whole-class run would rewrite the random-valued fixtures (ids, ciphertexts) as well.
