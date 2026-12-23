@@ -3,7 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Models;
 
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -14,7 +14,7 @@ use Illuminate\Database\Eloquent\Model;
  */
 class PlaidLiabilityCheck extends Model
 {
-    use CutsPlaidText, HasUuids;
+    use CutsPlaidText, HasOrderedUuids;
 
     protected $table = 'plaid_liability_checks';
 

@@ -3,7 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Models;
 
 use ClarionApp\EloquentMultiChainBridge\EloquentMultiChainBridge;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -17,7 +17,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  */
 class PlaidStatement extends Model
 {
-    use EloquentMultiChainBridge, HasUuids, SoftDeletes;
+    use EloquentMultiChainBridge, HasOrderedUuids, SoftDeletes;
 
     public const DOCUMENT_STATES = ['waiting', 'stored', 'refused_too_large', 'refused_not_pdf'];
 

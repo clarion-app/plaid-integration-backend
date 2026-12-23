@@ -3,7 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Models;
 
 use ClarionApp\Backend\Models\User;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -18,7 +18,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  */
 class PlaidCredential extends Model
 {
-    use HasUuids, SoftDeletes;
+    use HasOrderedUuids, SoftDeletes;
 
     public const ENVIRONMENTS = ['sandbox', 'production'];
 

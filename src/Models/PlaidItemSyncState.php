@@ -3,7 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Models;
 
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -16,7 +16,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  */
 class PlaidItemSyncState extends Model
 {
-    use HasUuids, SoftDeletes, CutsPlaidText;
+    use HasOrderedUuids, SoftDeletes, CutsPlaidText;
 
     public const STATUS_SYNCING_HISTORY = 'syncing_history';
     public const STATUS_ACTIVE = 'active';

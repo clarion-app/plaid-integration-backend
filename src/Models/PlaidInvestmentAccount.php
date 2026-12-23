@@ -4,7 +4,7 @@ namespace ClarionApp\PlaidIntegration\Models;
 
 use ClarionApp\EloquentMultiChainBridge\EloquentMultiChainBridge;
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -21,7 +21,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  */
 class PlaidInvestmentAccount extends Model
 {
-    use EloquentMultiChainBridge, CutsPlaidText, HasUuids, SoftDeletes;
+    use EloquentMultiChainBridge, CutsPlaidText, HasOrderedUuids, SoftDeletes;
 
     /** The most holdings kept for one account. */
     public const MAX_HOLDINGS = 2000;

@@ -5,7 +5,7 @@ namespace ClarionApp\PlaidIntegration\Models;
 use ClarionApp\EloquentMultiChainBridge\EloquentMultiChainBridge;
 use ClarionApp\PlaidIntegration\Casts\PlainDecimalCast;
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -22,7 +22,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  */
 class PlaidLiability extends Model
 {
-    use EloquentMultiChainBridge, CutsPlaidText, HasUuids, SoftDeletes;
+    use EloquentMultiChainBridge, CutsPlaidText, HasOrderedUuids, SoftDeletes;
 
     /** The most APR entries kept for one card. */
     public const MAX_APRS = 16;

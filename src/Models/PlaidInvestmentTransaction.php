@@ -5,7 +5,7 @@ namespace ClarionApp\PlaidIntegration\Models;
 use ClarionApp\EloquentMultiChainBridge\EloquentMultiChainBridge;
 use ClarionApp\PlaidIntegration\Casts\PlainDecimalCast;
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -17,7 +17,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  */
 class PlaidInvestmentTransaction extends Model
 {
-    use EloquentMultiChainBridge, CutsPlaidText, HasUuids, SoftDeletes;
+    use EloquentMultiChainBridge, CutsPlaidText, HasOrderedUuids, SoftDeletes;
 
     protected $table = 'plaid_investment_transactions';
 

@@ -3,7 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Models;
 
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Model;
  */
 class PlaidConsentStep extends Model
 {
-    use CutsPlaidText, HasUuids;
+    use CutsPlaidText, HasOrderedUuids;
 
     protected $table = 'plaid_consent_steps';
 

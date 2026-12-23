@@ -3,7 +3,7 @@
 namespace ClarionApp\PlaidIntegration\Models;
 
 use ClarionApp\EloquentMultiChainBridge\EloquentMultiChainBridge;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -15,7 +15,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  */
 class PlaidInvestmentReceipt extends Model
 {
-    use EloquentMultiChainBridge, HasUuids, SoftDeletes;
+    use EloquentMultiChainBridge, HasOrderedUuids, SoftDeletes;
 
     protected $table = 'plaid_investment_receipts';
 

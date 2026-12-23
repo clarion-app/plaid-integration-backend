@@ -4,7 +4,7 @@ namespace ClarionApp\PlaidIntegration\Models;
 
 use ClarionApp\PlaidIntegration\Casts\PlainDecimalCast;
 use ClarionApp\PlaidIntegration\Models\Concerns\CutsPlaidText;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use ClarionApp\PlaidIntegration\Models\Concerns\HasOrderedUuids;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -13,7 +13,7 @@ use Illuminate\Database\Eloquent\Model;
  */
 class PlaidBalanceRead extends Model
 {
-    use CutsPlaidText, HasUuids;
+    use CutsPlaidText, HasOrderedUuids;
 
     protected $table = 'plaid_balance_reads';
 
