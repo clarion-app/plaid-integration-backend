@@ -1,0 +1,938 @@
+{
+    "capture_instant": "2026-12-23 12:34:56",
+    "captured_on": {
+        "laravel": "11.57.2",
+        "php": "8.6.0"
+    },
+    "generated": {
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidActionMemo": [
+            {
+                "id": "a3875bd7-2490-4102-9a3f-e9bb8a6bc17a",
+                "microtime_after": 1798017567.388522,
+                "microtime_before": 1798017567.384673
+            },
+            {
+                "id": "a3875bd7-253e-4567-a14b-397be69fb2cd",
+                "microtime_after": 1798017567.388795,
+                "microtime_before": 1798017567.388769
+            },
+            {
+                "id": "a3875bd7-2540-4a3f-8510-cae72f23e58f",
+                "microtime_after": 1798017567.388819,
+                "microtime_before": 1798017567.388799
+            },
+            {
+                "id": "a3875bd7-2543-4e19-88f0-e8411f3859b6",
+                "microtime_after": 1798017567.388838,
+                "microtime_before": 1798017567.388822
+            },
+            {
+                "id": "a3875bd7-2544-475d-8ca1-fb27b75f8df3",
+                "microtime_after": 1798017567.388854,
+                "microtime_before": 1798017567.38884
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidBalanceRead": [
+            {
+                "id": "a3875bd7-2549-47c7-87d3-890b260dd00a",
+                "microtime_after": 1798017567.388907,
+                "microtime_before": 1798017567.388857
+            },
+            {
+                "id": "a3875bd7-254b-4db8-889b-8dcfb4f4470e",
+                "microtime_after": 1798017567.388926,
+                "microtime_before": 1798017567.388911
+            },
+            {
+                "id": "a3875bd7-254d-45f3-b8cf-9ef99dc6cc4c",
+                "microtime_after": 1798017567.388943,
+                "microtime_before": 1798017567.388929
+            },
+            {
+                "id": "a3875bd7-254f-4fec-9272-39e271311fd2",
+                "microtime_after": 1798017567.388958,
+                "microtime_before": 1798017567.388945
+            },
+            {
+                "id": "a3875bd7-2550-429d-9a63-8b6c0e305fd6",
+                "microtime_after": 1798017567.388973,
+                "microtime_before": 1798017567.38896
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidBankFetch": [
+            {
+                "id": "a3875bd7-2554-4e4f-bac3-ef0a9f6e8266",
+                "microtime_after": 1798017567.389015,
+                "microtime_before": 1798017567.388975
+            },
+            {
+                "id": "a3875bd7-2556-41fe-a9ca-1a5e2ed69484",
+                "microtime_after": 1798017567.389033,
+                "microtime_before": 1798017567.389018
+            },
+            {
+                "id": "a3875bd7-2558-465b-a32a-0e1c84719bfa",
+                "microtime_after": 1798017567.389049,
+                "microtime_before": 1798017567.389035
+            },
+            {
+                "id": "a3875bd7-2559-438b-a0a2-896c4917e0d9",
+                "microtime_after": 1798017567.389063,
+                "microtime_before": 1798017567.389051
+            },
+            {
+                "id": "a3875bd7-255b-4b88-8c33-a1f89cf0b178",
+                "microtime_after": 1798017567.389078,
+                "microtime_before": 1798017567.389066
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidConsentStep": [
+            {
+                "id": "a3875bd7-255f-413f-9e3c-27a4935c58ec",
+                "microtime_after": 1798017567.389119,
+                "microtime_before": 1798017567.38908
+            },
+            {
+                "id": "a3875bd7-2560-4e0f-819d-29d8ea9963f7",
+                "microtime_after": 1798017567.389136,
+                "microtime_before": 1798017567.389122
+            },
+            {
+                "id": "a3875bd7-2562-4a3f-b099-326b6c454d26",
+                "microtime_after": 1798017567.389152,
+                "microtime_before": 1798017567.389139
+            },
+            {
+                "id": "a3875bd7-2564-4728-ad34-ecc054725b54",
+                "microtime_after": 1798017567.389167,
+                "microtime_before": 1798017567.389154
+            },
+            {
+                "id": "a3875bd7-2565-4a66-90ea-70ab2f577a0d",
+                "microtime_after": 1798017567.389181,
+                "microtime_before": 1798017567.389169
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidCredential": [
+            {
+                "id": "a3875bd7-2576-4482-a8a2-73cfcc7e4a0f",
+                "microtime_after": 1798017567.389358,
+                "microtime_before": 1798017567.389184
+            },
+            {
+                "id": "a3875bd7-2579-4bb6-b0ff-d420bfc51502",
+                "microtime_after": 1798017567.389381,
+                "microtime_before": 1798017567.389363
+            },
+            {
+                "id": "a3875bd7-257b-41bd-95fa-a87a83d5f06a",
+                "microtime_after": 1798017567.389399,
+                "microtime_before": 1798017567.389384
+            },
+            {
+                "id": "a3875bd7-257c-430d-9fb9-605641fb59dc",
+                "microtime_after": 1798017567.389415,
+                "microtime_before": 1798017567.389402
+            },
+            {
+                "id": "a3875bd7-257e-4db6-9be9-0cc102eb68e2",
+                "microtime_after": 1798017567.389431,
+                "microtime_before": 1798017567.389418
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidInstitution": [
+            {
+                "id": "a3875bd7-2583-4301-8eb3-784bff11eff3",
+                "microtime_after": 1798017567.389486,
+                "microtime_before": 1798017567.389433
+            },
+            {
+                "id": "a3875bd7-2585-47a9-b067-63888268e1cb",
+                "microtime_after": 1798017567.389504,
+                "microtime_before": 1798017567.38949
+            },
+            {
+                "id": "a3875bd7-2587-4e97-9ab0-5862c3555ad3",
+                "microtime_after": 1798017567.38952,
+                "microtime_before": 1798017567.389507
+            },
+            {
+                "id": "a3875bd7-2588-482f-9809-e03b7948faea",
+                "microtime_after": 1798017567.38954,
+                "microtime_before": 1798017567.389523
+            },
+            {
+                "id": "a3875bd7-258b-4a6e-a9e5-ae4b227e5178",
+                "microtime_after": 1798017567.389562,
+                "microtime_before": 1798017567.389543
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidInstitutionLogo": [
+            {
+                "id": "a3875bd7-2590-4d85-8ca0-2977edc43318",
+                "microtime_after": 1798017567.389611,
+                "microtime_before": 1798017567.389565
+            },
+            {
+                "id": "a3875bd7-2592-4494-b465-1f9c8e665bd5",
+                "microtime_after": 1798017567.389628,
+                "microtime_before": 1798017567.389614
+            },
+            {
+                "id": "a3875bd7-2593-4365-ad4f-090fea13aaa4",
+                "microtime_after": 1798017567.389644,
+                "microtime_before": 1798017567.389631
+            },
+            {
+                "id": "a3875bd7-2595-42f8-9efb-0a7bc3d9d0e5",
+                "microtime_after": 1798017567.389659,
+                "microtime_before": 1798017567.389646
+            },
+            {
+                "id": "a3875bd7-2596-4b19-b493-07ac23547fdd",
+                "microtime_after": 1798017567.389673,
+                "microtime_before": 1798017567.389661
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidInstitutionPoll": [
+            {
+                "id": "a3875bd7-259a-4012-919f-887a32232607",
+                "microtime_after": 1798017567.389712,
+                "microtime_before": 1798017567.389675
+            },
+            {
+                "id": "a3875bd7-259c-4217-ad06-70189a722b73",
+                "microtime_after": 1798017567.389727,
+                "microtime_before": 1798017567.389714
+            },
+            {
+                "id": "a3875bd7-259d-4e77-b5fb-8cad9aff551c",
+                "microtime_after": 1798017567.389741,
+                "microtime_before": 1798017567.389729
+            },
+            {
+                "id": "a3875bd7-259e-4524-a535-4065ad5e6128",
+                "microtime_after": 1798017567.389756,
+                "microtime_before": 1798017567.389743
+            },
+            {
+                "id": "a3875bd7-25a0-4051-93af-b7116e4ecd11",
+                "microtime_after": 1798017567.38977,
+                "microtime_before": 1798017567.389758
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidInvestmentAccount": [
+            {
+                "id": "a3875bd7-25a4-40f4-b45f-4533fc80b619",
+                "microtime_after": 1798017567.389814,
+                "microtime_before": 1798017567.389772
+            },
+            {
+                "id": "a3875bd7-25a6-496a-8664-2c2bf2009dd3",
+                "microtime_after": 1798017567.389831,
+                "microtime_before": 1798017567.389817
+            },
+            {
+                "id": "a3875bd7-25a7-42b1-8819-74fde6b8b0c9",
+                "microtime_after": 1798017567.389846,
+                "microtime_before": 1798017567.389833
+            },
+            {
+                "id": "a3875bd7-25a9-4893-88c0-bb6a1e9a0baf",
+                "microtime_after": 1798017567.38986,
+                "microtime_before": 1798017567.389848
+            },
+            {
+                "id": "a3875bd7-25aa-44be-a5a8-35ad989e0ea4",
+                "microtime_after": 1798017567.389874,
+                "microtime_before": 1798017567.389862
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidInvestmentCheck": [
+            {
+                "id": "a3875bd7-25ae-4650-b72e-26015d523090",
+                "microtime_after": 1798017567.389914,
+                "microtime_before": 1798017567.389877
+            },
+            {
+                "id": "a3875bd7-25b0-4c0d-a985-a58b25967900",
+                "microtime_after": 1798017567.389931,
+                "microtime_before": 1798017567.389917
+            },
+            {
+                "id": "a3875bd7-25b1-44b3-b787-1581f6c9d7bf",
+                "microtime_after": 1798017567.389946,
+                "microtime_before": 1798017567.389933
+            },
+            {
+                "id": "a3875bd7-25b3-4ea9-b4ca-d397b44ccf41",
+                "microtime_after": 1798017567.389961,
+                "microtime_before": 1798017567.389949
+            },
+            {
+                "id": "a3875bd7-25b4-4fdd-9717-22562942c77e",
+                "microtime_after": 1798017567.389975,
+                "microtime_before": 1798017567.389963
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidInvestmentReceipt": [
+            {
+                "id": "a3875bd7-25b9-4b88-9b2c-2371a95ba0d4",
+                "microtime_after": 1798017567.390019,
+                "microtime_before": 1798017567.389978
+            },
+            {
+                "id": "a3875bd7-25ba-427c-97b5-22e6f5e8fe1d",
+                "microtime_after": 1798017567.390035,
+                "microtime_before": 1798017567.390022
+            },
+            {
+                "id": "a3875bd7-25bc-42e8-a737-6eaca6af296e",
+                "microtime_after": 1798017567.390051,
+                "microtime_before": 1798017567.390038
+            },
+            {
+                "id": "a3875bd7-25bd-41c1-bb90-d324897db552",
+                "microtime_after": 1798017567.390065,
+                "microtime_before": 1798017567.390053
+            },
+            {
+                "id": "a3875bd7-25bf-4b00-a8c2-b48d359c8e1f",
+                "microtime_after": 1798017567.39008,
+                "microtime_before": 1798017567.390068
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidInvestmentTransaction": [
+            {
+                "id": "a3875bd7-25c3-4495-a068-39b338860f87",
+                "microtime_after": 1798017567.390123,
+                "microtime_before": 1798017567.390082
+            },
+            {
+                "id": "a3875bd7-25c5-4522-a86b-abf1d15cbdba",
+                "microtime_after": 1798017567.39014,
+                "microtime_before": 1798017567.390126
+            },
+            {
+                "id": "a3875bd7-25c6-4177-b6e4-eb0939445baf",
+                "microtime_after": 1798017567.390155,
+                "microtime_before": 1798017567.390142
+            },
+            {
+                "id": "a3875bd7-25c8-4f67-8ecc-e0a60dfc4b4e",
+                "microtime_after": 1798017567.39017,
+                "microtime_before": 1798017567.390158
+            },
+            {
+                "id": "a3875bd7-25c9-45c2-8837-4b0dcaada241",
+                "microtime_after": 1798017567.390185,
+                "microtime_before": 1798017567.390172
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidItemHealthPoll": [
+            {
+                "id": "a3875bd7-25cd-454d-8719-dfe02734f754",
+                "microtime_after": 1798017567.390222,
+                "microtime_before": 1798017567.390187
+            },
+            {
+                "id": "a3875bd7-25cf-461d-9148-d05b46b329e4",
+                "microtime_after": 1798017567.390238,
+                "microtime_before": 1798017567.390225
+            },
+            {
+                "id": "a3875bd7-25d0-428f-b07d-ba13f16c8d14",
+                "microtime_after": 1798017567.390252,
+                "microtime_before": 1798017567.39024
+            },
+            {
+                "id": "a3875bd7-25d2-4325-9aa3-de77143c92a1",
+                "microtime_after": 1798017567.390267,
+                "microtime_before": 1798017567.390255
+            },
+            {
+                "id": "a3875bd7-25d3-4b10-ae97-8249b21ba3cb",
+                "microtime_after": 1798017567.39028,
+                "microtime_before": 1798017567.390269
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidItemSecret": [
+            {
+                "id": "a3875bd7-25d7-4cc3-b681-ace3034e810c",
+                "microtime_after": 1798017567.390319,
+                "microtime_before": 1798017567.390283
+            },
+            {
+                "id": "a3875bd7-25d8-4ba8-9b19-9b1a697a334c",
+                "microtime_after": 1798017567.390335,
+                "microtime_before": 1798017567.390322
+            },
+            {
+                "id": "a3875bd7-25da-40c9-9b02-799400219c9d",
+                "microtime_after": 1798017567.390349,
+                "microtime_before": 1798017567.390337
+            },
+            {
+                "id": "a3875bd7-25db-4255-b60d-30b1a67ea962",
+                "microtime_after": 1798017567.390364,
+                "microtime_before": 1798017567.390352
+            },
+            {
+                "id": "a3875bd7-25dd-4551-9339-64817d062c87",
+                "microtime_after": 1798017567.390378,
+                "microtime_before": 1798017567.390366
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidItemSyncState": [
+            {
+                "id": "a3875bd7-25e1-477e-afca-434c6f4dd5c1",
+                "microtime_after": 1798017567.390419,
+                "microtime_before": 1798017567.39038
+            },
+            {
+                "id": "a3875bd7-25e2-4fe5-bd58-83d125144beb",
+                "microtime_after": 1798017567.390436,
+                "microtime_before": 1798017567.390422
+            },
+            {
+                "id": "a3875bd7-25e4-4cb6-911e-1b5edaa9d1b4",
+                "microtime_after": 1798017567.390452,
+                "microtime_before": 1798017567.390438
+            },
+            {
+                "id": "a3875bd7-25e6-49f4-bd86-b5226da92f2d",
+                "microtime_after": 1798017567.390467,
+                "microtime_before": 1798017567.390454
+            },
+            {
+                "id": "a3875bd7-25e7-4036-a0ee-c526ba5b469f",
+                "microtime_after": 1798017567.390481,
+                "microtime_before": 1798017567.390469
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidLiability": [
+            {
+                "id": "a3875bd7-25eb-42d7-8ffa-948cd7428b3d",
+                "microtime_after": 1798017567.390525,
+                "microtime_before": 1798017567.390484
+            },
+            {
+                "id": "a3875bd7-25ed-4c91-ab3f-22579c398dff",
+                "microtime_after": 1798017567.390543,
+                "microtime_before": 1798017567.390528
+            },
+            {
+                "id": "a3875bd7-25ef-488c-8c68-959ab10e711f",
+                "microtime_after": 1798017567.390559,
+                "microtime_before": 1798017567.390545
+            },
+            {
+                "id": "a3875bd7-25f0-41e1-9206-36f995c27655",
+                "microtime_after": 1798017567.390574,
+                "microtime_before": 1798017567.390561
+            },
+            {
+                "id": "a3875bd7-25f2-42f4-ba4e-f06a636ea779",
+                "microtime_after": 1798017567.390589,
+                "microtime_before": 1798017567.390576
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidLiabilityCheck": [
+            {
+                "id": "a3875bd7-25f5-4aee-ae8b-ee14135fc94c",
+                "microtime_after": 1798017567.390626,
+                "microtime_before": 1798017567.390591
+            },
+            {
+                "id": "a3875bd7-25f7-4d9e-85b8-9c23fcbfa685",
+                "microtime_after": 1798017567.390642,
+                "microtime_before": 1798017567.390629
+            },
+            {
+                "id": "a3875bd7-25f9-4337-b7d5-b880755f86eb",
+                "microtime_after": 1798017567.390656,
+                "microtime_before": 1798017567.390644
+            },
+            {
+                "id": "a3875bd7-25fa-4868-aa6f-d0bfd397fcc2",
+                "microtime_after": 1798017567.390671,
+                "microtime_before": 1798017567.390659
+            },
+            {
+                "id": "a3875bd7-25fb-4c6d-959f-08395f6ca79c",
+                "microtime_after": 1798017567.390685,
+                "microtime_before": 1798017567.390673
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidLogoImage": [
+            {
+                "id": "a3875bd7-25ff-44a2-b382-e759ed523e39",
+                "microtime_after": 1798017567.390723,
+                "microtime_before": 1798017567.390687
+            },
+            {
+                "id": "a3875bd7-2601-4ccd-ae7e-21a85d976dc7",
+                "microtime_after": 1798017567.390739,
+                "microtime_before": 1798017567.390726
+            },
+            {
+                "id": "a3875bd7-2602-4b3d-a204-8845d5cf0db3",
+                "microtime_after": 1798017567.390753,
+                "microtime_before": 1798017567.390741
+            },
+            {
+                "id": "a3875bd7-2604-4b0b-a339-b44685b25043",
+                "microtime_after": 1798017567.390767,
+                "microtime_before": 1798017567.390756
+            },
+            {
+                "id": "a3875bd7-2605-4547-9851-4395eb010aae",
+                "microtime_after": 1798017567.390781,
+                "microtime_before": 1798017567.390769
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidMerchantLogo": [
+            {
+                "id": "a3875bd7-2609-4154-b7f6-72b09835997b",
+                "microtime_after": 1798017567.390817,
+                "microtime_before": 1798017567.390783
+            },
+            {
+                "id": "a3875bd7-260a-4aaa-a70a-512963c89845",
+                "microtime_after": 1798017567.390832,
+                "microtime_before": 1798017567.39082
+            },
+            {
+                "id": "a3875bd7-260c-45ec-a869-9ac4dc9941e5",
+                "microtime_after": 1798017567.390847,
+                "microtime_before": 1798017567.390835
+            },
+            {
+                "id": "a3875bd7-260d-4381-ab4e-ef973f4fbbb4",
+                "microtime_after": 1798017567.390861,
+                "microtime_before": 1798017567.390849
+            },
+            {
+                "id": "a3875bd7-260e-4b70-bad8-ba63c1f4cdc8",
+                "microtime_after": 1798017567.390874,
+                "microtime_before": 1798017567.390863
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidProductRefusal": [
+            {
+                "id": "a3875bd7-2612-4a77-9cbf-6d23945784b2",
+                "microtime_after": 1798017567.39091,
+                "microtime_before": 1798017567.390877
+            },
+            {
+                "id": "a3875bd7-2613-4e2c-a438-32b4a1bb85ec",
+                "microtime_after": 1798017567.390926,
+                "microtime_before": 1798017567.390913
+            },
+            {
+                "id": "a3875bd7-2615-461a-bf1f-8df6514bb40c",
+                "microtime_after": 1798017567.39094,
+                "microtime_before": 1798017567.390928
+            },
+            {
+                "id": "a3875bd7-2616-4091-8cee-56be9ba0eefa",
+                "microtime_after": 1798017567.390953,
+                "microtime_before": 1798017567.390942
+            },
+            {
+                "id": "a3875bd7-2618-4dc7-b108-ce1db8b28974",
+                "microtime_after": 1798017567.390967,
+                "microtime_before": 1798017567.390955
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidRecurringCheck": [
+            {
+                "id": "a3875bd7-261b-404b-bb64-4a74f0f51c40",
+                "microtime_after": 1798017567.391002,
+                "microtime_before": 1798017567.390969
+            },
+            {
+                "id": "a3875bd7-261d-4df1-9f2e-f155856fdaca",
+                "microtime_after": 1798017567.391018,
+                "microtime_before": 1798017567.391005
+            },
+            {
+                "id": "a3875bd7-261e-4387-9e92-bfdb328cde56",
+                "microtime_after": 1798017567.391032,
+                "microtime_before": 1798017567.39102
+            },
+            {
+                "id": "a3875bd7-2620-4e1a-a6da-517cec205d53",
+                "microtime_after": 1798017567.391046,
+                "microtime_before": 1798017567.391034
+            },
+            {
+                "id": "a3875bd7-2621-415b-8be5-ecde071f0055",
+                "microtime_after": 1798017567.39106,
+                "microtime_before": 1798017567.391048
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidRecurringStream": [
+            {
+                "id": "a3875bd7-2625-4a11-be55-6cad314e574e",
+                "microtime_after": 1798017567.391104,
+                "microtime_before": 1798017567.391062
+            },
+            {
+                "id": "a3875bd7-2627-4e5d-9319-36ab3fdebc43",
+                "microtime_after": 1798017567.391121,
+                "microtime_before": 1798017567.391107
+            },
+            {
+                "id": "a3875bd7-2629-436f-8511-c30e6c65cd9c",
+                "microtime_after": 1798017567.391136,
+                "microtime_before": 1798017567.391123
+            },
+            {
+                "id": "a3875bd7-262a-48f2-b30e-3ac76bf0a2fd",
+                "microtime_after": 1798017567.391152,
+                "microtime_before": 1798017567.391139
+            },
+            {
+                "id": "a3875bd7-262c-48ae-806a-e24f3a0f0148",
+                "microtime_after": 1798017567.391166,
+                "microtime_before": 1798017567.391154
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidSecurity": [
+            {
+                "id": "a3875bd7-2630-475a-b474-cbacf488d65c",
+                "microtime_after": 1798017567.391209,
+                "microtime_before": 1798017567.391169
+            },
+            {
+                "id": "a3875bd7-2631-4b5c-b8cc-72b111c49002",
+                "microtime_after": 1798017567.391225,
+                "microtime_before": 1798017567.391211
+            },
+            {
+                "id": "a3875bd7-2633-4fa1-801e-4e11dc0aca92",
+                "microtime_after": 1798017567.39124,
+                "microtime_before": 1798017567.391227
+            },
+            {
+                "id": "a3875bd7-2634-422b-afac-50273e8c81c6",
+                "microtime_after": 1798017567.391254,
+                "microtime_before": 1798017567.391242
+            },
+            {
+                "id": "a3875bd7-2636-4a9f-b970-97153622af48",
+                "microtime_after": 1798017567.391269,
+                "microtime_before": 1798017567.391257
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidStatement": [
+            {
+                "id": "a3875bd7-263a-46cf-8491-339b81031d72",
+                "microtime_after": 1798017567.391312,
+                "microtime_before": 1798017567.391271
+            },
+            {
+                "id": "a3875bd7-263c-49c0-9c31-da3fa372415f",
+                "microtime_after": 1798017567.391328,
+                "microtime_before": 1798017567.391315
+            },
+            {
+                "id": "a3875bd7-263d-4603-8d16-958368bb141d",
+                "microtime_after": 1798017567.391343,
+                "microtime_before": 1798017567.391331
+            },
+            {
+                "id": "a3875bd7-263f-4213-a84d-a17be4dfd123",
+                "microtime_after": 1798017567.391358,
+                "microtime_before": 1798017567.391346
+            },
+            {
+                "id": "a3875bd7-2640-49cc-9056-e430941e3565",
+                "microtime_after": 1798017567.391372,
+                "microtime_before": 1798017567.39136
+            }
+        ],
+        "ClarionApp\\PlaidIntegration\\Models\\PlaidStatementCheck": [
+            {
+                "id": "a3875bd7-2644-426c-baf8-a204036e50b3",
+                "microtime_after": 1798017567.39141,
+                "microtime_before": 1798017567.391375
+            },
+            {
+                "id": "a3875bd7-2645-45f2-bef3-3badd0992b11",
+                "microtime_after": 1798017567.391426,
+                "microtime_before": 1798017567.391413
+            },
+            {
+                "id": "a3875bd7-2647-4142-b8e3-b4920bdcbe70",
+                "microtime_after": 1798017567.391441,
+                "microtime_before": 1798017567.391428
+            },
+            {
+                "id": "a3875bd7-2648-447a-aff6-1a8f39af9ce9",
+                "microtime_after": 1798017567.391456,
+                "microtime_before": 1798017567.391443
+            },
+            {
+                "id": "a3875bd7-264a-40a2-8ab0-a0ed30ec7596",
+                "microtime_after": 1798017567.39147,
+                "microtime_before": 1798017567.391458
+            }
+        ]
+    },
+    "hand_set": {
+        "detail_backfill": "pending",
+        "id": "a3875bd7-5fb3-4e46-a2fe-3f41e340d55c",
+        "table": "plaid_item_sync_states",
+        "why": "pre-139 link after its migration"
+    },
+    "links": [
+        {
+            "access_token": "access-sandbox-SENTINEL-137-a",
+            "cursor": "cursor-upgrade-a",
+            "id": "b8ad514b-3948-43f8-a041-0ec18cf20717",
+            "key": "a",
+            "plaid_account_id": "acc-upgrade-a",
+            "plaid_item_id": "item-upgrade-a",
+            "secret_id": "a3875bd7-4ac1-48ed-add5-1351eb36ac76",
+            "sync_state_id": "a3875bd7-4af9-4721-ac9d-f20d299b344f"
+        },
+        {
+            "access_token": "access-sandbox-SENTINEL-137-b",
+            "cursor": "cursor-upgrade-b",
+            "id": "32d41cd6-ede9-409b-883e-99a6fc314df6",
+            "key": "b",
+            "plaid_account_id": "acc-upgrade-b",
+            "plaid_item_id": "item-upgrade-b",
+            "secret_id": "a3875bd7-5f9f-402d-841f-bc699856c372",
+            "sync_state_id": "a3875bd7-5fb3-4e46-a2fe-3f41e340d55c"
+        }
+    ],
+    "owner": {
+        "client_id": "SENTINEL-CLIENT-ID-137",
+        "credential_id": "a3875bd7-445a-4686-9a66-bf464e29065d",
+        "environment": "sandbox",
+        "id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+        "secret": "SENTINEL-PLAID-SECRET-137"
+    },
+    "rows": {
+        "insert_order": [
+            "users",
+            "plaid_credentials",
+            "plaid_items",
+            "plaid_accounts",
+            "plaid_item_secrets",
+            "plaid_item_sync_states"
+        ],
+        "tables": {
+            "plaid_accounts": [
+                {
+                    "available_balance": 100,
+                    "balance_realtime_at": null,
+                    "balance_updated_at": "2026-12-23 12:34:56",
+                    "closed_at": null,
+                    "created_at": "2026-12-23 12:34:56",
+                    "credit_limit": null,
+                    "currency_code": "USD",
+                    "currency_is_official": 1,
+                    "current_balance": 110,
+                    "deleted_at": null,
+                    "id": "6acf8f8e-f211-59f1-bb70-55e8f4f08c4f",
+                    "mask": "1101",
+                    "name": "Fixture Checking",
+                    "official_name": null,
+                    "plaid_account_id": "acc-upgrade-a",
+                    "plaid_item_id": "b8ad514b-3948-43f8-a041-0ec18cf20717",
+                    "subtype": "checking",
+                    "type": "depository",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "available_balance": 100,
+                    "balance_realtime_at": null,
+                    "balance_updated_at": "2026-12-23 12:34:56",
+                    "closed_at": null,
+                    "created_at": "2026-12-23 12:34:56",
+                    "credit_limit": null,
+                    "currency_code": "USD",
+                    "currency_is_official": 1,
+                    "current_balance": 110,
+                    "deleted_at": null,
+                    "id": "935e7f97-759f-522b-afdd-b4589dd3461b",
+                    "mask": "1102",
+                    "name": "Fixture Checking",
+                    "official_name": null,
+                    "plaid_account_id": "acc-upgrade-b",
+                    "plaid_item_id": "32d41cd6-ede9-409b-883e-99a6fc314df6",
+                    "subtype": "checking",
+                    "type": "depository",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                }
+            ],
+            "plaid_credentials": [
+                {
+                    "client_id": "eyJpdiI6IjltdGhwenN5c3V0OVV6SUxwaE9Ha2c9PSIsInZhbHVlIjoidEFHUUFOVUJJTlFSK2VPVWI3MzF0cDNEckFTNmVXa0RxZDVsS2ZyQ0wrWT0iLCJtYWMiOiI0OTE3MWZhYzNkNjExNjQ2YTIwNzI1YjFkMGVkYjhkNDUwYjgyNjY0ZTZkMjE3NWU0ZDczYmFiYzU0ZWNlZDI2IiwidGFnIjoiIn0=",
+                    "created_at": "2026-12-23 12:34:56",
+                    "deleted_at": null,
+                    "environment": "sandbox",
+                    "id": "a3875bd7-445a-4686-9a66-bf464e29065d",
+                    "key_fingerprint": "184b57e5b48d6f8eecc9bbca10d1b8a16da7906b000f384648b6b9acadbd37f4",
+                    "redirect_uri": null,
+                    "secret": "eyJpdiI6InhOMXRhb3NuaFE1QytkdEVEOWUyZ1E9PSIsInZhbHVlIjoicHZsalM4K050amdpQnpuTWFiNTBLbzVnSmZONnJHaEVsZVFSalhvTmhNND0iLCJtYWMiOiJhOTY4OWUyZjRjNWI4ODI5NmRlNWFmZWM4MGEyZTEwYjFjNmM3ZDQ5ODVhYTEyMzRhNjhkN2ZjODgzZGQwZTA3IiwidGFnIjoiIn0=",
+                    "secret_updated_at": "2026-12-23 12:34:56",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                }
+            ],
+            "plaid_item_secrets": [
+                {
+                    "access_token": "eyJpdiI6IlJKTFluRXo4akcxRVZSOGF3K3BmS0E9PSIsInZhbHVlIjoiUEJLSjgrVk1RQ085VWo0a0ZsTXJicUcwUU5KN2J4M0RsOVVuYisxUk0rbz0iLCJtYWMiOiI2M2YyYzllYjIxZDhiYzcxODQ5ODBkNWMyYWRmNWExM2MyZDQ0MTU1OTljNmI4NWZmYjc5MWYyYmMzZDE2ZTIzIiwidGFnIjoiIn0=",
+                    "created_at": "2026-12-23 12:34:56",
+                    "deleted_at": null,
+                    "id": "a3875bd7-4ac1-48ed-add5-1351eb36ac76",
+                    "plaid_item_id": "b8ad514b-3948-43f8-a041-0ec18cf20717",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "access_token": "eyJpdiI6InhlUnFTRVdwUHlCMTlMWlUxbmNYV3c9PSIsInZhbHVlIjoidjJuUU05UVpENXJPR0hrK0ExamV4K213T1ZCTGVjL0RLRTA3WC8rbHVnST0iLCJtYWMiOiIwNzU4NmJlMmM2NjE2Y2RmYTEyOWIxYWRkOTAwNzlhZDlkZmEzZjA0MjljMDJiYWNiZmUxZTNmNjg5MWJlY2NjIiwidGFnIjoiIn0=",
+                    "created_at": "2026-12-23 12:34:56",
+                    "deleted_at": null,
+                    "id": "a3875bd7-5f9f-402d-841f-bc699856c372",
+                    "plaid_item_id": "32d41cd6-ede9-409b-883e-99a6fc314df6",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                }
+            ],
+            "plaid_item_sync_states": [
+                {
+                    "attention_reason": null,
+                    "created_at": "2026-12-23 12:34:56",
+                    "cursor": "cursor-upgrade-a",
+                    "deleted_at": null,
+                    "detail_backfill": "done",
+                    "detail_backfill_started_at": null,
+                    "id": "a3875bd7-4af9-4721-ac9d-f20d299b344f",
+                    "last_attempt_at": "2026-12-23 12:34:56",
+                    "last_error_code": null,
+                    "last_error_message": null,
+                    "last_success_at": "2026-12-23 12:34:56",
+                    "next_retry_at": null,
+                    "plaid_item_id": "b8ad514b-3948-43f8-a041-0ec18cf20717",
+                    "readiness_deadline": "2026-12-23 12:44:56",
+                    "removal_keep_data": null,
+                    "removal_requested_at": null,
+                    "retry_count": 0,
+                    "revoke_unconfirmed": 0,
+                    "status": "active",
+                    "sync_finished_at": "2026-12-23 12:34:56",
+                    "sync_heartbeat_at": "2026-12-23 12:34:56",
+                    "sync_requested_at": "2026-12-23 12:34:56",
+                    "sync_started_at": "2026-12-23 12:34:56",
+                    "transactions_change_seq": 0,
+                    "transactions_changed_at": null,
+                    "update_status": "HISTORICAL_UPDATE_COMPLETE",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "attention_reason": null,
+                    "created_at": "2026-12-23 12:34:56",
+                    "cursor": "cursor-upgrade-b",
+                    "deleted_at": null,
+                    "detail_backfill": "pending",
+                    "detail_backfill_started_at": null,
+                    "id": "a3875bd7-5fb3-4e46-a2fe-3f41e340d55c",
+                    "last_attempt_at": "2026-12-23 12:34:56",
+                    "last_error_code": null,
+                    "last_error_message": null,
+                    "last_success_at": "2026-12-23 12:34:56",
+                    "next_retry_at": null,
+                    "plaid_item_id": "32d41cd6-ede9-409b-883e-99a6fc314df6",
+                    "readiness_deadline": "2026-12-23 12:44:56",
+                    "removal_keep_data": null,
+                    "removal_requested_at": null,
+                    "retry_count": 0,
+                    "revoke_unconfirmed": 0,
+                    "status": "active",
+                    "sync_finished_at": "2026-12-23 12:34:56",
+                    "sync_heartbeat_at": "2026-12-23 12:34:56",
+                    "sync_requested_at": "2026-12-23 12:34:56",
+                    "sync_started_at": "2026-12-23 12:34:56",
+                    "transactions_change_seq": 0,
+                    "transactions_changed_at": null,
+                    "update_status": "HISTORICAL_UPDATE_COMPLETE",
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                }
+            ],
+            "plaid_items": [
+                {
+                    "bank_last_failure_at": null,
+                    "bank_last_success_at": null,
+                    "consent_expires_at": null,
+                    "consented_products": "transactions",
+                    "consented_products_at": null,
+                    "country_codes": "US",
+                    "created_at": "2026-12-23 12:34:56",
+                    "deleted_at": null,
+                    "disconnected_at": null,
+                    "health_checked_at": null,
+                    "health_problem": null,
+                    "id": "b8ad514b-3948-43f8-a041-0ec18cf20717",
+                    "institution_id": "ins_upgrade_a",
+                    "institution_name": "Upgrade Fixture Bank A",
+                    "key_fingerprint": "184b57e5b48d6f8eecc9bbca10d1b8a16da7906b000f384648b6b9acadbd37f4",
+                    "plaid_item_id": "item-upgrade-a",
+                    "recurring_received_at": null,
+                    "repaired_at": null,
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                },
+                {
+                    "bank_last_failure_at": null,
+                    "bank_last_success_at": null,
+                    "consent_expires_at": null,
+                    "consented_products": "transactions",
+                    "consented_products_at": null,
+                    "country_codes": "US",
+                    "created_at": "2026-12-23 12:34:56",
+                    "deleted_at": null,
+                    "disconnected_at": null,
+                    "health_checked_at": null,
+                    "health_problem": null,
+                    "id": "32d41cd6-ede9-409b-883e-99a6fc314df6",
+                    "institution_id": "ins_upgrade_b",
+                    "institution_name": "Upgrade Fixture Bank B",
+                    "key_fingerprint": "184b57e5b48d6f8eecc9bbca10d1b8a16da7906b000f384648b6b9acadbd37f4",
+                    "plaid_item_id": "item-upgrade-b",
+                    "recurring_received_at": null,
+                    "repaired_at": null,
+                    "updated_at": "2026-12-23 12:34:56",
+                    "user_id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6"
+                }
+            ],
+            "users": [
+                {
+                    "created_at": "2026-12-23 12:34:56",
+                    "deleted_at": null,
+                    "email": "upgrade-fixture-owner@example.test",
+                    "email_verified_at": null,
+                    "id": "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                    "name": "Upgrade Fixture Owner",
+                    "password": "not-a-real-hash",
+                    "remember_token": null,
+                    "updated_at": "2026-12-23 12:34:56"
+                }
+            ]
+        }
+    },
+    "uuid7_examples": [
+        "01a2a232-ca9f-78f1-a45b-c7391d636d6d",
+        "01a2a232-ca9f-7c28-a45b-c7391e331284",
+        "01a2a232-ca9f-7c6a-a45b-c7391e70ab2f"
+    ]
+}

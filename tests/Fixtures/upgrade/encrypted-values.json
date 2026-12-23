@@ -1,0 +1,30 @@
+{
+    "access_material": [
+        {
+            "ciphertext": "eyJpdiI6IjJiZXZORWdOSVNndlBWVUJxUUFzc3c9PSIsInZhbHVlIjoiWHpRYW5CdGJ2eUJxYnptc0w5VWM0OTZBTzNmcmhPRWlUODJHM3FOVHZLcz0iLCJtYWMiOiJlNTU4ZjJiYmNiNDlkOTYwZThmYmRkOTNiNmE5YWRjOGUzZTBlZGU3NWE5YzFiMDEzMGQ3OWU4MDRiNjYwM2IxIiwidGFnIjoiIn0=",
+            "column": "client_id",
+            "id": "a3875bf3-afd9-4dd6-ba29-23ddf76f03e7",
+            "plaintext": "SENTINEL-CLIENT-ID-137",
+            "table": "plaid_credentials"
+        },
+        {
+            "ciphertext": "eyJpdiI6InY3dWphbVNBeHBYenVjRjh1YzZmNVE9PSIsInZhbHVlIjoick9TYzNjZWE4TEdBK0gwVVNQT01NOWgvNWNXaWZsVHF3d0p4bFUvcEpDTT0iLCJtYWMiOiI0ZGYyNjQwMWZjNGJkYjRmYTY4YTkyZWMyYzY5MzE4M2ZmYzEzMDYwN2M4YWMzZmFkYWY3M2JkY2ZhNzBiZjlkIiwidGFnIjoiIn0=",
+            "column": "secret",
+            "id": "a3875bf3-afd9-4dd6-ba29-23ddf76f03e7",
+            "plaintext": "SENTINEL-PLAID-SECRET-137",
+            "table": "plaid_credentials"
+        },
+        {
+            "ciphertext": "eyJpdiI6Ilp0MU9PL2hFN01BNXMxNk92K0t2d2c9PSIsInZhbHVlIjoiT1ZRMndXYUxtQmFydk1BaDZDZ3RiNGhmcThJeklGaFdmSHUwVllMRno3RT0iLCJtYWMiOiJiODY3MTQ4N2YyN2ZmOWI0ZjQzZTlkYjlhYWVmNzUwMTY2MDAwZjUxNDcwZTU1OGJmZmZlYTliMWExN2MzNmYzIiwidGFnIjoiIn0=",
+            "column": "access_token",
+            "id": "a3875bf3-b6c2-41a7-bff6-60afe1c8f88b",
+            "plaintext": "access-sandbox-SENTINEL-137",
+            "table": "plaid_item_secrets"
+        }
+    ],
+    "app_key": "base64:cGxhaWQtYmFja2VuZC11cGdyYWRlLWZpeHR1cmUtayE=",
+    "captured_on": {
+        "laravel": "11.57.2",
+        "php": "8.6.0"
+    }
+}

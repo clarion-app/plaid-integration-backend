@@ -1,0 +1,85 @@
+{
+    "captured_on": {
+        "laravel": "11.57.2",
+        "php": "8.6.0"
+    },
+    "functions": {
+        "account": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "acc-upgrade-0001"
+            ],
+            "value": "e8566a7e-1e0f-55dc-a5b7-796e0a4c2215"
+        },
+        "institution": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "ins_upgrade_0001"
+            ],
+            "value": "517082d6-61dd-55ec-9a26-0c27423d27ec"
+        },
+        "institutionLogo": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "ins_upgrade_0001"
+            ],
+            "value": "41bfe6b7-b596-5eee-8c1c-553ad12ba18c"
+        },
+        "investmentAccount": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "acc-upgrade-invest-0001"
+            ],
+            "value": "398a7e55-62d9-5dfa-a453-bc8ebd2169ef"
+        },
+        "investmentReceipt": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "acc-upgrade-invest-0001"
+            ],
+            "value": "96059498-4870-5b74-b29f-a87faee9c3d4"
+        },
+        "investmentTransaction": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "invtx-upgrade-0001"
+            ],
+            "value": "8e0aa906-979a-5650-b4b1-2e4f6600fe19"
+        },
+        "liability": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "acc-upgrade-credit-0001"
+            ],
+            "value": "f2305942-a9d2-52c0-8be9-a14430bc6e8a"
+        },
+        "recurringStream": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "stream-upgrade-0001"
+            ],
+            "value": "b99e25f9-07b5-56da-b848-5a57952c08ca"
+        },
+        "security": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "sec-upgrade-0001"
+            ],
+            "value": "465a3102-4470-5895-ae0c-dca0a42fdcb6"
+        },
+        "statement": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "stmt-upgrade-0001"
+            ],
+            "value": "ec74c0e7-48b9-5a87-ab6f-1c73426cd4fe"
+        },
+        "transaction": {
+            "inputs": [
+                "6a0c3f52-8d1e-4b7a-9c25-11a2b3c4d5e6",
+                "tx-upgrade-0001"
+            ],
+            "value": "fa0f55ee-4478-5625-9088-bec11715f062"
+        }
+    }
+}
