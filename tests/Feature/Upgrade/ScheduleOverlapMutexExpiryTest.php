@@ -4,6 +4,7 @@ namespace Tests\Feature\Upgrade;
 
 use Illuminate\Cache\DatabaseStore;
 use Illuminate\Cache\FileStore;
+use Illuminate\Foundation\Application;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -115,11 +116,25 @@ class ScheduleOverlapMutexExpiryTest extends TestCase
             $rows = DB::table('cache_locks')->get()->map(fn ($row) => [$row->key, (int) $row->expiration])->all();
             $this->assertSame([[$key, $expiresAt]], $rows, 'fixture sanity: the mutex is the one cache_locks row, under the store prefix and the recorded name, expiring after the recorded minutes');
         } else {
-            $owner = Cache::store()->getStore()->get($key);
+            $owner = Cache::store()->getStore()->get(self::fileStoreLockKey($key));
             $this->assertIsString($owner, 'fixture sanity: the mutex is held in the file store under the recorded name');
             $this->assertNotSame('', $owner);
             $this->assertNotEmpty(File::allFiles($this->fileStorePath), 'fixture sanity: the file store wrote it into its own directory');
         }
+    }
+
+    /**
+     * The key a file store keeps a lock of the given name under. Laravel 11's
+     * FileStore::lock() keeps it under the name itself; Laravel 13's puts
+     * "file-store-lock:" in front of the name. Any other framework line fails
+     * here, so its naming is looked at before this check is trusted.
+     */
+    private static function fileStoreLockKey(string $name): string
+    {
+        return match ((int) explode('.', Application::VERSION)[0]) {
+            11 => $name,
+            13 => 'file-store-lock:'.$name,
+        };
     }
 
     /**
